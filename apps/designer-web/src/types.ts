@@ -268,6 +268,7 @@ export interface Run {
     assistant_message?: string;
     library_ids: string[];
     specification?: HtmlSpec | null;
+    artifacts?: RunArtifacts;
     error?: {
         code: string;
         detail: string;
