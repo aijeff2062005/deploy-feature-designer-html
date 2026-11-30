@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Check, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Minus, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatChoiceSubmission, isLocalDismissChoice, isUpdateChoice, type AgentChoicePrompt } from "./agentChoices";
 
@@ -17,12 +17,14 @@ export function AgentChoiceCard({
     const [useCustom, setUseCustom] = useState(false);
     const [customText, setCustomText] = useState("");
     const [pendingConfirmText, setPendingConfirmText] = useState("");
+    const [minimized, setMinimized] = useState(false);
 
     useEffect(() => {
         setSelected([]);
         setUseCustom(false);
         setCustomText("");
         setPendingConfirmText("");
+        setMinimized(false);
     }, [prompt]);
 
     const toggleOption = (value: string) => {
@@ -52,23 +54,47 @@ export function AgentChoiceCard({
         onSubmit(message);
     };
 
+    const headActions = (
+        <div className="agent-choice-head-actions">
+            <button
+                type="button"
+                className="agent-choice-minimize"
+                onClick={() => setMinimized((v) => !v)}
+                aria-label={minimized ? "Mở rộng khung câu hỏi" : "Thu nhỏ khung câu hỏi"}
+                title={minimized ? "Mở rộng khung câu hỏi" : "Thu nhỏ khung câu hỏi"}
+                aria-expanded={!minimized}
+            >
+                {minimized ? <Plus size={14} /> : <Minus size={14} />}
+            </button>
+            <button
+                type="button"
+                className="agent-choice-close"
+                onClick={onDismiss}
+                aria-label="Ẩn khung lựa chọn"
+                title="Ẩn khung lựa chọn"
+            >
+                <X size={14} />
+            </button>
+        </div>
+    );
+
     if (pendingConfirmText) {
         return (
-            <section className="agent-choice-card is-single" aria-label="Xác nhận người thực hiện cập nhật">
+            <section
+                className={`agent-choice-card is-single${minimized ? " is-minimized" : ""}`}
+                aria-label="Xác nhận người thực hiện cập nhật"
+            >
                 <header className="agent-choice-head">
-                    <div className="agent-choice-title-wrap">
-                        <strong>Bạn muốn ai thực hiện cập nhật này?</strong>
-                        <small className="agent-choice-confirm-summary">{pendingConfirmText}</small>
-                    </div>
-                    <button
-                        type="button"
-                        className="agent-choice-close"
-                        onClick={onDismiss}
-                        aria-label="Ẩn khung lựa chọn"
-                        title="Ẩn khung lựa chọn"
+                    <div
+                        className="agent-choice-title-wrap"
+                        onClick={minimized ? () => setMinimized(false) : undefined}
                     >
-                        <X size={14} />
-                    </button>
+                        <strong>Bạn muốn ai thực hiện cập nhật này?</strong>
+                        <small className="agent-choice-confirm-summary">
+                            {minimized ? "Đã thu nhỏ — bấm + để mở lại" : pendingConfirmText}
+                        </small>
+                    </div>
+                    {headActions}
                 </header>
                 <div className="agent-choice-list" role="radiogroup">
                     <button
@@ -107,23 +133,24 @@ export function AgentChoiceCard({
 
     return (
         <section
-            className={`agent-choice-card ${prompt.multi ? "is-multi" : "is-single"}`}
+            className={`agent-choice-card ${prompt.multi ? "is-multi" : "is-single"}${minimized ? " is-minimized" : ""}`}
             aria-label="Lựa chọn nhanh cho agent"
         >
             <header className="agent-choice-head">
-                <div className="agent-choice-title-wrap">
-                    <strong>{prompt.question}</strong>
-                    <small>{prompt.multi ? "Có thể chọn nhiều phương án" : "Chọn 1 phương án"}</small>
-                </div>
-                <button
-                    type="button"
-                    className="agent-choice-close"
-                    onClick={onDismiss}
-                    aria-label="Ẩn khung lựa chọn"
-                    title="Ẩn khung lựa chọn"
+                <div
+                    className="agent-choice-title-wrap"
+                    onClick={minimized ? () => setMinimized(false) : undefined}
                 >
-                    <X size={14} />
-                </button>
+                    <strong>{prompt.question}</strong>
+                    <small>
+                        {minimized
+                            ? `Đã thu nhỏ (${prompt.options.length} lựa chọn) — bấm + để mở lại`
+                            : prompt.multi
+                              ? "Có thể chọn nhiều phương án"
+                              : "Chọn 1 phương án"}
+                    </small>
+                </div>
+                {headActions}
             </header>
 
             <div className="agent-choice-list" role={prompt.multi ? "group" : "radiogroup"}>

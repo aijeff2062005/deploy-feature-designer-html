@@ -85,6 +85,52 @@ def _sanitize_workflow_markdown(text: str) -> str:
     return cleaned
 
 
+def _infer_section_for_rows(rows_text: str) -> str:
+    """Infer target workflow heading when a patch places table rows inside append_to_section."""
+    if re.search(r"\bAF-\d+", rows_text, re.IGNORECASE):
+        return "Alternative Flows"
+    if re.search(r"\bE-\d+", rows_text, re.IGNORECASE):
+        return "Exception Flows"
+    if re.search(r"\bES-\d+", rows_text, re.IGNORECASE):
+        return "End States"
+    return "Main Flow"
+
+
+def _append_rows_to_section(updated: str, section_name: str, addition: str) -> tuple[str, bool]:
+    """Append unique markdown rows/lines to the matching workflow heading."""
+    if not addition.strip():
+        return updated, False
+    heading_re = re.compile(rf"(?im)^(#{{1,3}}\s+[^\n]*{re.escape(section_name.strip())}[^\n]*\n)")
+    match = heading_re.search(updated)
+    if not match:
+        return updated, False
+    next_heading = re.search(r"(?m)^#{1,3}\s+", updated[match.end() :])
+    insert_at = match.end() + next_heading.start() if next_heading else len(updated)
+    section_body = updated[match.end() : insert_at]
+    # Filter out table header/separator rows if the target section already has a table, and skip duplicate lines.
+    existing_lines = {line.strip() for line in section_body.splitlines() if line.strip()}
+    new_lines: list[str] = []
+    for line in addition.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped in existing_lines:
+            continue
+        if section_body.strip() and (
+            re.match(r"^\|\s*(?:Step|ID)\s*\|", stripped, re.IGNORECASE)
+            or re.match(r"^\|\s*:?---", stripped)
+        ):
+            continue
+        new_lines.append(line)
+    if not new_lines:
+        return updated, False
+    before = updated[:insert_at].rstrip()
+    after = updated[insert_at:].lstrip("\n")
+    joined = "\n".join(new_lines)
+    next_text = f"{before}\n{joined}\n\n{after}" if after else f"{before}\n{joined}\n"
+    return next_text, next_text != updated
+
+
 def _apply_workflow_patches(
     previous: str, patches: list[WorkflowPatch]
 ) -> tuple[str, bool]:
@@ -93,6 +139,7 @@ def _apply_workflow_patches(
     changed = False
     for patch in patches:
         replacement = _sanitize_workflow_markdown(patch.replace or "")
+        matched_find = False
         if patch.find:
             target = patch.find
             if target in updated:
@@ -100,32 +147,63 @@ def _apply_workflow_patches(
                 if next_text != updated:
                     updated = next_text
                     changed = True
-                continue
-        if patch.append_to_section and replacement.strip():
-            section_name = re.escape(patch.append_to_section.strip())
-            heading_re = re.compile(
-                rf"(?im)^(#{{1,3}}\s+[^\n]*{section_name}[^\n]*\n)"
-            )
-            match = heading_re.search(updated)
-            if match:
-                next_heading = re.search(
-                    r"(?m)^#{1,3}\s+", updated[match.end() :]
+                matched_find = True
+        if patch.append_to_section:
+            raw_append = patch.append_to_section.strip()
+            # Handle malformed patches where the model put a heading + table rows inside append_to_section.
+            if "\n" in raw_append or "|" in raw_append:
+                lines = [ln for ln in raw_append.splitlines() if ln.strip()]
+                heading_line = next((ln for ln in lines if re.match(r"^#{1,3}\s+", ln.strip())), "")
+                row_lines = "\n".join(ln for ln in lines if not re.match(r"^#{1,3}\s+", ln.strip()))
+                sec_name = (
+                    re.sub(r"^#{1,3}\s+(?:\d+\.\s*)?", "", heading_line).split("(")[0].strip()
+                    if heading_line
+                    else _infer_section_for_rows(row_lines)
                 )
-                insert_at = (
-                    match.end() + next_heading.start()
-                    if next_heading
-                    else len(updated)
-                )
-                before = updated[:insert_at].rstrip()
-                after = updated[insert_at:].lstrip("\n")
-                addition = replacement.strip()
-                updated = (
-                    f"{before}\n{addition}\n\n{after}"
-                    if after
-                    else f"{before}\n{addition}\n"
-                )
-                changed = True
+                updated, appended = _append_rows_to_section(updated, sec_name, row_lines)
+                if appended:
+                    changed = True
+            elif not matched_find and replacement.strip():
+                updated, appended = _append_rows_to_section(updated, raw_append, replacement)
+                if appended:
+                    changed = True
     return updated, changed
+
+
+_BR_ID_RE = re.compile(r"\bBR-[A-Z0-9-]+\b", re.IGNORECASE)
+
+
+def _preserve_dropped_active_br_rows(
+    previous: str, updated: str, active_br_ids: set[str]
+) -> str:
+    """Keep rows referencing active Business Rules if a full rewrite accidentally drops them."""
+    if not previous.strip() or not updated.strip() or not active_br_ids:
+        return updated
+    old_refs = {m.upper() for m in _BR_ID_RE.findall(previous)} & active_br_ids
+    new_refs = {m.upper() for m in _BR_ID_RE.findall(updated)}
+    dropped = old_refs - new_refs
+    if not dropped:
+        return updated
+
+    rows_by_section: dict[str, list[str]] = {}
+    for line in previous.splitlines():
+        s = line.strip()
+        if not s.startswith("|"):
+            continue
+        line_refs = {m.upper() for m in _BR_ID_RE.findall(s)}
+        if not (line_refs & dropped):
+            continue
+        sec_name = _infer_section_for_rows(s)
+        rows_by_section.setdefault(sec_name, []).append(line)
+
+    result = updated
+    for sec_name, rows in rows_by_section.items():
+        result, _ = _append_rows_to_section(result, sec_name, "\n".join(rows))
+
+    final_refs = {m.upper() for m in _BR_ID_RE.findall(result)}
+    if dropped - final_refs:
+        return previous
+    return result
 
 
 async def wf_merge_callback(
@@ -149,14 +227,9 @@ async def wf_merge_callback(
     previous_content = str(wf.get("workflow_md_content") or "")
     preserved: list[str] = []
     content_changed = False
-    if parsed.workflow_patches and previous_content.strip():
-        patched_content, patch_changed = _apply_workflow_patches(
-            previous_content, parsed.workflow_patches
-        )
-        if patch_changed:
-            wf["workflow_md_content"] = patched_content
-            content_changed = True
-    elif parsed.workflow_md_content and parsed.workflow_md_content.strip():
+    full_candidate = ""
+    full_changed = False
+    if parsed.workflow_md_content and parsed.workflow_md_content.strip():
         from managers.control.bpmn import _heading_section, parse_workflow_steps
 
         sanitized_md = _sanitize_workflow_markdown(parsed.workflow_md_content.strip())
@@ -181,8 +254,39 @@ async def wf_merge_callback(
                     )
                 else:
                     updated_content = updated_content.rstrip() + f"\n\n{exc_block}\n"
-        wf["workflow_md_content"] = updated_content
-        content_changed = updated_content != previous_content
+        active_br_ids = {
+            str(item.get("id") or "").strip().upper()
+            for item in (artifacts.get("business_rules") or [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        }
+        updated_content = _preserve_dropped_active_br_rows(
+            previous_content, updated_content, active_br_ids
+        )
+        full_candidate = updated_content
+        full_changed = updated_content != previous_content
+
+    patched_content = ""
+    patch_changed = False
+    if parsed.workflow_patches and previous_content.strip():
+        patched_content, patch_changed = _apply_workflow_patches(
+            previous_content, parsed.workflow_patches
+        )
+
+    if full_changed and patch_changed:
+        full_rows = full_candidate.count("\n|")
+        patch_rows = patched_content.count("\n|")
+        if full_rows > patch_rows or len(full_candidate) >= len(patched_content):
+            wf["workflow_md_content"] = full_candidate
+            content_changed = True
+        else:
+            wf["workflow_md_content"] = patched_content
+            content_changed = True
+    elif full_changed:
+        wf["workflow_md_content"] = full_candidate
+        content_changed = True
+    elif patch_changed:
+        wf["workflow_md_content"] = patched_content
+        content_changed = True
     if parsed.artifact_id:
         aid = parsed.artifact_id.strip()
         if 1 <= len(aid) <= 64 and "{" not in aid and "}" not in aid and "\n" not in aid:
@@ -295,11 +399,38 @@ async def wf_extractor_inject(
     fd = trim_feature_definition(
         callback_context.state.get("artifacts", {}).get("feature_definition", {})
     )
+    state = callback_context.state
+    wf_flags = {
+        fid: info
+        for fid, info in (state.get("flags", {}).get("wf", {}) or {}).items()
+        if isinstance(info, dict) and str(info.get("status") or "").upper() != "PASS"
+    }
+    change_review = state.get("_ba_change_review") or {}
+    last_val = state.get("last_validation") or {}
+    review_checks = [
+        item
+        for item in (change_review.get("failed_checks") or last_val.get("errors") or [])
+        if isinstance(item, dict)
+        and (
+            "workflow" in (item.get("affected_sections") or [])
+            or str(item.get("section") or "").lower() in {"workflow", "sec-03", ""}
+        )
+    ]
+    failed_block = ""
+    if wf_flags or review_checks:
+        failed_block = (
+            "\n\n=== FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS ===\n"
+            + json.dumps(
+                {"wf_flags": wf_flags, "package_checks": review_checks},
+                ensure_ascii=False,
+            )
+        )
     insert_context(
         llm_request,
         f"=== FEATURE DEFINITION ===\n{json.dumps(fd, ensure_ascii=False)}\n\n"
         f"=== BUSINESS RULES ===\n{json.dumps(br, ensure_ascii=False)}\n\n"
-        f"=== CURRENT WORKFLOW ===\n{json.dumps(wf, ensure_ascii=False)}",
+        f"=== CURRENT WORKFLOW ===\n{json.dumps(wf, ensure_ascii=False)}"
+        f"{failed_block}",
     )
     return None
 
@@ -477,7 +608,8 @@ _wf_extractor = LlmAgent(
     instruction=(
         "Trích xuất/cập nhật workflow markdown NGẮN GỌN cho **một** luồng/story tại một thời điểm. "
         "CHỈ TRẢ PHẦN THAY ĐỔI (DELTA): Nếu tin nhắn user KHÔNG thêm/sửa bước, BR ref, exception hay end state nào (chỉ hỏi, xác nhận, hoặc yêu cầu xem preview), trả `{}` (để trống `workflow_md_content` và `workflow_patches`). "
-        "Nếu `CURRENT WORKFLOW` đã có nội dung và user chỉ sửa/thêm vài dòng, BR ref, exception hoặc end state, HÃY DÙNG `workflow_patches` (find/replace hoặc append_to_section) thay vì viết lại toàn bộ `workflow_md_content`. Chỉ trả full `workflow_md_content` khi tạo mới từ đầu hoặc tái cấu trúc phần lớn tài liệu. "
+        "Khi user yêu cầu sửa lỗi Validation/Review hoặc chọn phương án `Sửa ...` / `Bổ sung ...` (hoặc có mục trong `FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS` như thiếu tham chiếu BR trong workflow `V-02` hoặc thiếu End State `WF-F6`), BẮT BUỘC phải tổng hợp và chèn đầy đủ các bước/nhánh/BR Ref/End State còn thiếu từ `BUSINESS RULES` và `FEATURE DEFINITION` vào workflow ngay trong lượt này. "
+        "Chỉ dùng MỘT trong hai cách: hoặc `workflow_patches`, hoặc `workflow_md_content` — KHÔNG trả đồng thời cả hai. Nếu dùng `workflow_patches`, `append_to_section` CHỈ chứa tên tiêu đề ngắn (vd `'Alternative Flows'`, `'End States'`), còn các dòng bảng mới đặt trong `replace`. Nếu thay đổi nhiều nơi hoặc thêm nhánh mới, ưu tiên trả toàn bộ `workflow_md_content` đầy đủ. "
         "Artifact workflow có thể chứa NHIỀU workflow. Khi sửa một WF-ID bằng `workflow_md_content`, phải giữ nguyên đầy đủ mọi WF-ID khác và mọi bước/BR Ref hiện có; không được thay toàn bộ artifact bằng riêng luồng đang sửa. "
         "Main Flow, Alternative Flows VÀ Exception Flows ĐỀU PHẢI dùng chung định dạng bảng Markdown 5 cột: "
         "`Step | Actor | Action | BR | Gateway` "
@@ -527,7 +659,7 @@ _wf_discussion = LlmAgent(
         "Không dùng mã flag kỹ thuật (WF-F1…) trong câu trả lời User. "
         "Nhắc OQ/Assumptions nếu có. "
         "After every Workflow change, read PACKAGE CHANGE REVIEW (deterministic checks) and review all existing workflows, BR references, User Stories, BPMN, and UI Touchpoints. Treat current artifact data and deterministic checks as the source of truth; prior assistant prose is not proof that a change was saved. Report concrete findings and affected sections. If failed_checks is non-empty, do not claim the package is okay and do not ask the user to Validate; guide them to fix the listed findings. Only when failed_checks is empty may you say the package is ready for the user to move to User Stories (or Validate after all 4 sections are complete). Never claim that Validate has already run. "
-        "TUYỆT ĐỐI KHÔNG đưa lựa chọn dạng 'Chạy Validate' / 'Validate ngay' vào `AGENT_CHOICES_JSON` vì tin nhắn chat không thể kích hoạt nút Validate (nút Validate nằm ở thanh công cụ và chỉ dùng sau khi hoàn thành cả 4 section). Khi Workflow đã đạt, chỉ gợi ý chuyển sang **User Stories (SEC-04)** hoặc **Preview BPMN**. "
+        "TUYỆT ĐỐI KHÔNG đưa lựa chọn dạng 'Chạy Validate' / 'Validate ngay' vào `AGENT_CHOICES_JSON` vì tin nhắn chat không thể kích hoạt nút Validate (nút Validate nằm ở thanh công cụ và chỉ dùng sau khi hoàn thành cả 4 section). Khi `PACKAGE CHANGE REVIEW.failed_checks` còn lỗi, TUYỆT ĐỐI KHÔNG phát `AGENT_CHOICES_JSON` gợi ý 'Xem Preview BPMN' hoặc 'Chuyển sang User Stories (SEC-04)'. Chỉ khi `failed_checks` rỗng mới gợi ý chuyển sang **User Stories (SEC-04)** hoặc **Preview BPMN**. "
         "When FEATURE DEFINITION.continuity.has_successor is true, include an explicit End States table with IDs and describe each distinct terminal branch separately. The validator requires a one-to-one mapping: every continuity.handoffs record must map to one End State, and each End State ID may map to only one handoff. If several roles or conditions share a broad success outcome, split it into separate End State rows with unique IDs. Generate unused technical IDs from the workflow itself; do not ask the user to provide IDs when branch conditions/destinations are clear. Keep successor detailed screens outside this feature's scope. "
         "Keep continuity `exit_state_id` (handoff outcome identity) separate from `workflow_end_state_id` (the referenced ID in the Workflow End States). Preserve user-provided End State IDs; never rename them or overwrite `exit_state_id` to force a match. The extractor must return the full one-to-one `handoff_mappings` list; mappings are saved atomically only if every index is present, every target ID is unique, and each exact ID exists once in the saved Markdown. Only report WF-F6 from the deterministic package review. "
         "When the existing workflow lacks distinct End States for clearly distinct handoff branches, update the workflow and mapping together; do not leave a many-to-one mapping or tell the user to enter codes. If a destination or branch condition is genuinely ambiguous, ask about that business meaning, not a technical ID. Never claim a mapping or BR reference was saved unless it appears in CURRENT WORKFLOW and the deterministic review confirms the result. "

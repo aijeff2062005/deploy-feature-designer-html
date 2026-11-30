@@ -5186,20 +5186,45 @@
 /* ── Agent Choice Card (Antigravity-style above composer) ── */
 .agent-choice-card {
   margin-bottom: 10px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--violet) 38%, var(--border-strong));
   background: var(--bg-surface);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+.agent-choice-card.is-minimized {
+  padding: 8px 12px;
+  gap: 0;
+}
+.agent-choice-card.is-minimized .agent-choice-head {
+  align-items: center;
+}
+.agent-choice-card.is-minimized .agent-choice-title-wrap {
+  cursor: pointer;
+}
+.agent-choice-card.is-minimized .agent-choice-title-wrap strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-choice-card.is-minimized .agent-choice-list,
+.agent-choice-card.is-minimized .agent-choice-foot {
+  display: none;
 }
 .agent-choice-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+}
+.agent-choice-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 .agent-choice-title-wrap {
   display: flex;
@@ -5217,6 +5242,7 @@
   font-size: 11px;
   color: var(--text-muted);
 }
+.agent-choice-minimize,
 .agent-choice-close {
   width: 24px;
   height: 24px;
@@ -5229,6 +5255,7 @@
   place-items: center;
   flex-shrink: 0;
 }
+.agent-choice-minimize:hover,
 .agent-choice-close:hover {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
@@ -5237,6 +5264,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 185px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .agent-choice-opt,
 .agent-choice-other {

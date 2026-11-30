@@ -89,3 +89,105 @@ def test_workflow_sanitizer_and_bpmn_fallback() -> None:
     assert "## Main Flow" in cleaned
     steps = parse_workflow_steps(cleaned)
     assert len(steps) >= 2
+
+
+def test_wf_merge_prefers_full_content_over_partial_heading_patch() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_merge_callback
+
+    prev_md = (
+        "## Main Flow\n\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+        "| **Step 1** | `ACT-GUEST` | Open login | `BR-01` | `None` |\n"
+        "| **Step 2** | `ACT-GUEST` | Click login | `BR-01` | `None` |\n"
+        "| **Step 3** | `ACT-SYS` | Verify | `BR-01` | `None -> ES-01` |\n\n"
+        "### 2. Alternative Flows (Old)\n\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+        "| `AF-01` | `ACT-GUEST` | Register | `BR-02` | `None` |\n"
+    )
+    full_md = prev_md.replace("### 2. Alternative Flows (Old)", "### 2. Alternative Flows (New)") + (
+        "| `AF-10` | `ACT-SYS` | Redirect on expiry | `BR-VELO-AUTH-002` | `None` |\n"
+    )
+    payload = (
+        '{"workflow_md_content": '
+        + __import__("json").dumps(full_md)
+        + ', "workflow_patches": [{"find": "### 2. Alternative Flows (Old)", '
+        '"replace": "### 2. Alternative Flows (New)", '
+        '"append_to_section": "### 2. Alternative Flows (New)\\n| `AF-10` | `ACT-SYS` | Redirect on expiry | `BR-VELO-AUTH-002` | `None` |"}]}'
+    )
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 5,
+            "artifacts": {"workflow": {"workflow_md_content": prev_md}},
+            "sections_status": {"workflow": "completed"},
+        }
+    )
+    resp = SimpleNamespace(content=types.Content(role="model", parts=[types.Part(text=payload)]))
+    asyncio.run(wf_merge_callback(ctx, resp))
+    saved = ctx.state["artifacts"]["workflow"]["workflow_md_content"]
+    assert "BR-VELO-AUTH-002" in saved
+    assert "`AF-10`" in saved
+
+
+def test_merge_business_rules_removes_ids() -> None:
+    from agents.sub_graph.business_rules.merge import merge_business_rules
+    from agents.sub_graph.business_rules.schemas import BusinessRuleItem, BusinessRulesData
+
+    current = [
+        {"id": "BR-01", "statement": "Keep me", "source": "PO"},
+        {"id": "BR-VELO-AUTH-002", "statement": "Delete me", "source": "PO"},
+        {"id": "BR-VELO-AUTH-003", "statement": "Delete me too", "source": "PO"},
+    ]
+    delta = BusinessRulesData(
+        business_rules=[BusinessRuleItem(id="BR-04", statement="New rule", source="System")],
+        remove_ids=["br-velo-auth-002", "BR-VELO-AUTH-003"],
+    )
+    merged = merge_business_rules(current, delta)
+    ids = [r["id"] for r in merged]
+    assert ids == ["BR-01", "BR-04"]
+
+
+def test_wf_merge_preserves_active_br_refs_on_rewrite() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_merge_callback
+
+    prev_md = (
+        "## Main Flow\n\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+        "| **Step 1** | `ACT-GUEST` | Open login | `BR-01` | `None` |\n"
+        "| **Step 2** | `ACT-GUEST` | Click login | `BR-01` | `None` |\n"
+        "| **Step 3** | `ACT-SYS` | Verify | `BR-01` | `None -> ES-01` |\n\n"
+        "### 2. Alternative Flows\n\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+        "| `AF-10` | `ACT-SYS` | Redirect on expiry | `BR-VELO-AUTH-002` | `None` |\n"
+        "| `AF-11` | `ACT-SYS` | Restore context | `BR-VELO-AUTH-003` | `None` |\n"
+    )
+    truncated_md = prev_md.replace(
+        "| `AF-11` | `ACT-SYS` | Restore context | `BR-VELO-AUTH-003` | `None` |\n", ""
+    )
+    payload = '{"workflow_md_content": ' + __import__("json").dumps(truncated_md) + "}"
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 6,
+            "artifacts": {
+                "business_rules": [
+                    {"id": "BR-01"},
+                    {"id": "BR-VELO-AUTH-002"},
+                    {"id": "BR-VELO-AUTH-003"},
+                ],
+                "workflow": {"workflow_md_content": prev_md},
+            },
+            "sections_status": {"workflow": "completed"},
+        }
+    )
+    resp = SimpleNamespace(content=types.Content(role="model", parts=[types.Part(text=payload)]))
+    asyncio.run(wf_merge_callback(ctx, resp))
+    saved = ctx.state["artifacts"]["workflow"]["workflow_md_content"]
+    assert "BR-VELO-AUTH-002" in saved
+    assert "BR-VELO-AUTH-003" in saved

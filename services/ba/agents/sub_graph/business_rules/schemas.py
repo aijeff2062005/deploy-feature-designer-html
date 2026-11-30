@@ -33,3 +33,10 @@ class BusinessRulesData(BaseModel):
             "Gộp theo id; không xóa rules cũ trừ khi User yêu cầu rõ."
         ),
     )
+    remove_ids: list[str] | None = Field(
+        None,
+        description=(
+            "Danh sách ID các Business Rules cần XÓA khỏi artifact khi User yêu cầu xóa/bỏ rule không còn dùng "
+            "(VD: ['BR-02', 'BR-03'])."
+        ),
+    )

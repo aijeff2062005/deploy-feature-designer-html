@@ -1556,7 +1556,7 @@ function writeJsonStorage(key, value) {
 
 const dismissedChoiceKeys = new Set(readJsonStorage(CHOICE_DISMISSED_KEY, []));
 const lastAnsweredQuestionBySec = readJsonStorage(CHOICE_LAST_QUESTION_KEY, {});
-let activeChoiceState = { key: '', answers: {}, pendingConfirmText: '' };
+let activeChoiceState = { key: '', answers: {}, pendingConfirmText: '', minimized: false };
 
 function markChoiceHandled(msgKey, secId, signature) {
   dismissedChoiceKeys.add(msgKey);
@@ -1686,13 +1686,25 @@ function renderAgentChoiceCard() {
       lastMsg.text,
       isTier1Completed ? [] : sec.flags,
       isTier1Completed ? {} : sectionStates[sec.id]?.flagValues,
+      sec.id,
     );
   }
   const isFixFallback = String(batch?.signature || '').startsWith('fix:');
+  const hasUnresolvedSecFail = !isTier1Completed && (sec.flags || []).some((f) => {
+    const st = flagStatusOf(sectionStates[sec.id]?.flagValues?.[f.id]);
+    return st === 'FAIL' || st === 'NOT_YET_REASONABLE';
+  });
+  const prevUserMsg = messages.length >= 2 ? messages[messages.length - 2] : null;
+  const justSubmittedSameFix = Boolean(
+    isFixFallback &&
+    prevUserMsg?.sender === 'user' &&
+    lastAnsweredQuestionBySec[sec.id] === batch?.signature
+  );
   if (
     !batch ||
     isProceduralChoicePrompt(batch) ||
-    (!isFixFallback && lastAnsweredQuestionBySec[sec.id] === batch.signature)
+    justSubmittedSameFix ||
+    ((!isFixFallback || !hasUnresolvedSecFail) && lastAnsweredQuestionBySec[sec.id] === batch.signature)
   ) {
     card.hidden = true;
     card.innerHTML = '';
@@ -1700,13 +1712,36 @@ function renderAgentChoiceCard() {
   }
 
   if (activeChoiceState.key !== msgKey) {
-    activeChoiceState = { key: msgKey, answers: {}, pendingConfirmText: '' };
+    activeChoiceState = { key: msgKey, answers: {}, pendingConfirmText: '', minimized: false };
   }
+  const isMinimized = Boolean(activeChoiceState.minimized);
+  const renderHeadActions = () => `
+    <div class="agent-choice-head-actions">
+      <button type="button" class="agent-choice-minimize" aria-label="${isMinimized ? 'Mở rộng khung câu hỏi' : 'Thu nhỏ khung câu hỏi'}" title="${isMinimized ? 'Mở rộng khung câu hỏi' : 'Thu nhỏ khung câu hỏi'}" aria-expanded="${!isMinimized}">${isMinimized ? '+' : '−'}</button>
+      <button type="button" class="agent-choice-close" aria-label="Ẩn khung lựa chọn" title="Ẩn khung lựa chọn">✕</button>
+    </div>
+  `;
+  const bindHeadActions = () => {
+    card.querySelector('.agent-choice-minimize')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      activeChoiceState.minimized = !activeChoiceState.minimized;
+      renderAgentChoiceCard();
+    });
+    if (isMinimized) {
+      card.querySelector('.agent-choice-title-wrap')?.addEventListener('click', () => {
+        activeChoiceState.minimized = false;
+        renderAgentChoiceCard();
+      });
+    }
+    card.querySelector('.agent-choice-close')?.addEventListener('click', dismissCard);
+  };
 
   const dismissCard = () => {
     markChoiceHandled(msgKey, sec.id, batch.signature);
     activeChoiceState.pendingConfirmText = '';
+    activeChoiceState.minimized = false;
     card.hidden = true;
+    card.classList.remove('is-minimized');
     card.innerHTML = '';
   };
 
@@ -1714,13 +1749,14 @@ function renderAgentChoiceCard() {
     card.hidden = false;
     card.classList.remove('is-multi');
     card.classList.add('is-single');
+    card.classList.toggle('is-minimized', isMinimized);
     card.innerHTML = `
       <div class="agent-choice-head">
         <div class="agent-choice-title-wrap">
           <strong>Bạn muốn ai thực hiện cập nhật này?</strong>
-          <small class="agent-choice-confirm-summary">${escapeHtml(activeChoiceState.pendingConfirmText)}</small>
+          <small class="agent-choice-confirm-summary">${isMinimized ? 'Đã thu nhỏ — bấm + để mở lại' : escapeHtml(activeChoiceState.pendingConfirmText)}</small>
         </div>
-        <button type="button" class="agent-choice-close" aria-label="Ẩn khung lựa chọn" title="Ẩn khung lựa chọn">✕</button>
+        ${renderHeadActions()}
       </div>
       <div class="agent-choice-list" role="radiogroup">
         <button type="button" class="agent-choice-opt" data-confirm-actor="agent">
@@ -1737,7 +1773,7 @@ function renderAgentChoiceCard() {
         <button type="button" class="agent-choice-back">← Quay lại</button>
       </div>
     `;
-    card.querySelector('.agent-choice-close')?.addEventListener('click', dismissCard);
+    bindHeadActions();
     card.querySelector('.agent-choice-back')?.addEventListener('click', () => {
       activeChoiceState.pendingConfirmText = '';
       renderAgentChoiceCard();
@@ -1766,6 +1802,7 @@ function renderAgentChoiceCard() {
   card.hidden = false;
   card.classList.toggle('is-multi', isBatch || Boolean(singlePrompt.multi));
   card.classList.toggle('is-single', !isBatch && !singlePrompt.multi);
+  card.classList.toggle('is-minimized', isMinimized);
 
   const renderQuestionBlock = (q, qIdx) => {
     const ans = getChoiceAnswerState(qIdx);
@@ -1802,9 +1839,9 @@ function renderAgentChoiceCard() {
     <div class="agent-choice-head">
       <div class="agent-choice-title-wrap">
         <strong>${isBatch ? `Có ${questions.length} quyết định nghiệp vụ cần chốt` : escapeHtml(singlePrompt.question)}</strong>
-        <small>${isBatch ? 'Chọn phương án cho từng câu rồi gửi 1 lần' : (singlePrompt.multi ? 'Có thể chọn nhiều phương án' : 'Chọn 1 phương án')}</small>
+        <small>${isMinimized ? `Đã thu nhỏ (${isBatch ? `${questions.length} câu hỏi` : `${singlePrompt.options.length} lựa chọn`}) — bấm + để mở lại` : (isBatch ? 'Chọn phương án cho từng câu rồi gửi 1 lần' : (singlePrompt.multi ? 'Có thể chọn nhiều phương án' : 'Chọn 1 phương án'))}</small>
       </div>
-      <button type="button" class="agent-choice-close" aria-label="Ẩn khung lựa chọn" title="Ẩn khung lựa chọn">✕</button>
+      ${renderHeadActions()}
     </div>
     <div class="${isBatch ? 'agent-choice-batch' : ''}">
       ${questions.map((q, idx) => renderQuestionBlock(q, idx)).join('')}
@@ -1846,7 +1883,7 @@ function renderAgentChoiceCard() {
     void handleSendWithAction(null, { fromChoiceCard: true });
   };
 
-  card.querySelector('.agent-choice-close')?.addEventListener('click', dismissCard);
+  bindHeadActions();
   card.querySelector('.agent-choice-skip')?.addEventListener('click', dismissCard);
   card.querySelector('.agent-choice-submit')?.addEventListener('click', submitChoice);
   card.querySelector('.agent-choice-select-all')?.addEventListener('click', () => {
@@ -1929,12 +1966,12 @@ function closeValidationFixModal() {
   overlay.innerHTML = '';
 }
 
-function runAgentFixForSection(idx, errors) {
+function runAgentFixForSection(idx, errors, directive = '') {
   closeValidationFixModal();
   const targetSec = SECTIONS[idx];
   if (!targetSec) return;
   selectSection(idx);
-  const promptText = buildAgentFixPrompt(targetSec, errors);
+  const promptText = buildAgentFixPrompt(targetSec, errors, directive);
   if (!promptText) return;
   setTimeout(() => {
     chatInput.value = promptText;
@@ -1950,6 +1987,29 @@ function openValidationFixModal() {
     closeValidationFixModal();
     return;
   }
+
+  const crossCardsHtml = grouped.crossSectionErrors.length ? `
+    <section class="val-fix-section-card" data-val-sec="cross-section">
+      <div class="val-fix-section-head">
+        <div class="val-fix-section-title">
+          <span class="val-fix-sec-code">LIÊN KẾT</span>
+          <span>Lỗi liên-section — Chọn 1 hướng xử lý</span>
+          <span class="section-val-err">${grouped.crossSectionErrors.length} lỗi</span>
+        </div>
+      </div>
+      ${grouped.crossSectionErrors.map(({ error: err, options }, errIdx) => `
+        <div class="val-fix-item">
+          <strong>${escapeHtml(err.check_id || '')} ${escapeHtml(err.name || 'Lỗi Validation')}</strong>
+          <span>${escapeHtml(err.detail || '')}</span>
+          <div class="val-fix-actions" style="margin-top: 8px; flex-wrap: wrap;">
+            ${options.map((opt, optIdx) => `
+              <button type="button" class="val-banner-btn${opt.primary ? ' is-primary' : ''}" data-cross-err-idx="${errIdx}" data-cross-opt-idx="${optIdx}">${escapeHtml(opt.label)}</button>
+            `).join('')}
+          </div>
+        </div>
+      `).join('')}
+    </section>
+  ` : '';
 
   const cardsHtml = grouped.errorSections.map(({ sec, index, errors }) => {
     const itemsHtml = errors.map((err) => `
@@ -1998,6 +2058,7 @@ function openValidationFixModal() {
         <button type="button" class="val-fix-close" aria-label="Đóng">✕</button>
       </div>
       <div class="val-fix-body">
+        ${crossCardsHtml}
         ${cardsHtml}
         ${warnHtml}
       </div>
@@ -2018,6 +2079,16 @@ function openValidationFixModal() {
     void handleValidate();
   });
 
+  overlay.querySelectorAll('[data-cross-err-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const errIdx = Number(btn.dataset.crossErrIdx);
+      const optIdx = Number(btn.dataset.crossOptIdx);
+      const entry = grouped.crossSectionErrors[errIdx];
+      const opt = entry?.options?.[optIdx];
+      if (!entry || !opt) return;
+      runAgentFixForSection(opt.sectionIndex, [entry.error], opt.directive);
+    });
+  });
   overlay.querySelectorAll('[data-fix-manual]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.fixManual);

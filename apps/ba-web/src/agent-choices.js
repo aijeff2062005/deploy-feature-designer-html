@@ -135,14 +135,16 @@ export function isUpdateChoice(text) {
 
 const FIX_LIST_CUE_RE = /(cần sửa|cần khắc phục|vấn đề sau|cần xử lý|cần cập nhật|cần điều chỉnh|lỗi hiện tại|cần hoàn thiện)/i;
 const SUGGESTION_CUE_RE = /(gợi ý|còn thiếu|cần xem xét|cần bổ sung|nên bổ sung|đề xuất|khuyến nghị|thiếu sót)/i;
+const COMPLETED_ACTION_CUE_RE = /(tôi đã\s+(?:rà soát|thực hiện|cập nhật|bổ sung|sửa|hoàn tất|chỉnh sửa|thêm)|đã thực hiện các cập nhật|dưới đây là nội dung\s+.*đã được cập nhật|các cập nhật đã thực hiện)/i;
+const DETERMINISTIC_SPLIT_RE = /\n?\*\*Deterministic\b[\s\S]*?\bpackage review:\*\*/i;
 
 /**
  * Fallback: when the agent lists fix/suggestion items or the section still has failed flags
  * without emitting AGENT_CHOICES_JSON, build a multi-select Choice Card so the user can
  * pick items and choose "Để Agent tự làm" vs "Để tôi tự làm".
  */
-export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagValues = {}) {
-  const text = stripAgentChoicesTag(lastMsgText);
+export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagValues = {}, activeSectionId = '') {
+  const fullText = stripAgentChoicesTag(lastMsgText);
   const options = [];
   const seenLabels = new Set();
   let usedFix = false;
@@ -165,12 +167,60 @@ export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagVal
     });
   };
 
-  if (text) {
+  let text = fullText;
+  const detMatch = fullText.match(DETERMINISTIC_SPLIT_RE);
+  if (detMatch && typeof detMatch.index === 'number') {
+    const prosePart = fullText.slice(0, detMatch.index).trim();
+    const detPart = fullText.slice(detMatch.index);
+    if (/Required checks remain/i.test(detPart)) {
+      const detLines = detPart.split('\n');
+      let inRequired = false;
+      for (const line of detLines) {
+        const trimmed = line.trim();
+        if (/^Required checks remain/i.test(trimmed)) {
+          inRequired = true;
+          continue;
+        }
+        if (/^Warnings:/i.test(trimmed)) {
+          inRequired = false;
+          continue;
+        }
+        if (!inRequired) continue;
+        const m = trimmed.match(/^-\s+\*\*([^*]+)\*\*\s*(.*)$/);
+        if (!m) continue;
+        const rawHead = cleanText(m[1]).replace(/[:.]+$/, '');
+        const rawDetail = cleanText(m[2]);
+        // Skip downstream IMPACT-REVIEW items (they belong to downstream sections, not the active section).
+        if (/^IMPACT-REVIEW\b/i.test(rawHead) && activeSectionId && !rawDetail.toLowerCase().includes(activeSectionId.toLowerCase())) {
+          continue;
+        }
+        pushOption(rawHead, rawDetail, 'fix');
+        if (options.length >= 6) break;
+      }
+      text = '';
+    } else if (/No blocking package findings were detected/i.test(detPart) && COMPLETED_ACTION_CUE_RE.test(prosePart)) {
+      text = '';
+    } else {
+      text = prosePart;
+    }
+  }
+
+  if (options.length === 0 && text) {
     const lines = text.split('\n');
     let captureMode = null;
     for (const line of lines) {
       const trimmed = line.trim();
       const isHeading = /^#{1,4}\s+/.test(trimmed) || /^\*\*\d+[.)]\s+/.test(trimmed);
+      if (COMPLETED_ACTION_CUE_RE.test(trimmed)) {
+        // The prose before this line was explaining what the agent already fixed in this turn.
+        if (captureMode === 'fix') {
+          options.length = 0;
+          seenLabels.clear();
+          usedFix = false;
+        }
+        captureMode = null;
+        continue;
+      }
       if (FIX_LIST_CUE_RE.test(trimmed)) {
         captureMode = 'fix';
         continue;
@@ -206,7 +256,7 @@ export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagVal
     }
   }
 
-  if (options.length === 0 && text && FIX_LIST_CUE_RE.test(text)) {
+  if (options.length === 0 && text && FIX_LIST_CUE_RE.test(text) && !COMPLETED_ACTION_CUE_RE.test(text)) {
     const lines = text.split('\n');
     for (const line of lines) {
       const m = line.match(/^\s*\d+[.)]\s+(.+)$/);
