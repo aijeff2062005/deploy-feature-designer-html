@@ -9,6 +9,16 @@ def merge_business_rules(
     current: list[dict], delta: BusinessRulesData
 ) -> list[dict]:
     rules = [dict(r) for r in current]
+    remove_set = {
+        str(rid).strip().upper()
+        for rid in (delta.remove_ids or [])
+        if str(rid).strip()
+    }
+    if remove_set:
+        rules = [
+            r for r in rules
+            if str(r.get("id", "")).strip().upper() not in remove_set
+        ]
     if not delta.business_rules:
         return rules
     by_id = {str(r.get("id", "")): r for r in rules if r.get("id")}

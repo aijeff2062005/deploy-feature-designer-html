@@ -18,11 +18,13 @@ def create_br_extractor_node():
         instruction=(
             "Trích xuất business rules từ tin nhắn user theo chế độ DELTA. "
             "CHỈ trả về các rule được thêm mới hoặc sửa trong lượt này; KHÔNG lặp lại các rule cũ không đổi (backend tự merge theo id). "
-            "Nếu user không thêm/sửa rule nào, trả `{\"business_rules\": []}`. "
+            "Nếu user không thêm/sửa/xóa rule nào, trả `{\"business_rules\": [], \"remove_ids\": []}`. "
             "Khi user yêu cầu sửa lỗi cờ trong FAILED BR FLAGS (ví dụ technical constraint hoặc rule mơ hồ), "
             "hãy viết lại các rule liên quan và trả chúng trong `business_rules`. "
-            "Trả JSON với business_rules: [{id, statement, source}]. "
-            "Không xóa rule cũ trừ khi user yêu cầu sửa id cụ thể."
+            "Khi user yêu cầu XÓA/BỎ các rule cụ thể (hoặc sửa lỗi Validation bằng cách bỏ rule không còn dùng), "
+            "hãy trả danh sách ID chính xác của các rule đó trong `remove_ids: [\"BR-...\"]` và KHÔNG đưa các rule bị xóa vào `business_rules`. "
+            "Trả JSON với `business_rules: [{id, statement, source}]` và `remove_ids: [...]`. "
+            "Không xóa rule cũ trừ khi user yêu cầu xóa/bỏ id cụ thể."
         ),
         output_schema=BusinessRulesData,
         before_model_callback=[

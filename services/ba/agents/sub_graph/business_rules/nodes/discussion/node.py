@@ -20,6 +20,7 @@ def create_br_discussion_node():
             "Xác nhận rules theo CHECKLIST (ưu tiên required=true). "
             "Không dùng mã flag (BR-F1…) với User. "
             "Nhắc OQ/Assumptions nếu có. "
+            "Chỉ khẳng định đã xóa hoặc cập nhật Business Rule khi thay đổi đó thực sự có trong danh sách `BUSINESS RULES` hiện tại. "
             "Gợi ý rule còn thiếu từ Feature Definition khi phù hợp.\n\n"
             + USER_CHOICES_INSTRUCTION
         ),
