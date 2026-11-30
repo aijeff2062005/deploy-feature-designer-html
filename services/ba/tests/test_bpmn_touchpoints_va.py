@@ -25,6 +25,7 @@ from managers.control.bpmn import (
     build_bpmn_xml,
     can_generate_bpmn,
     ensure_bpmn_artifact,
+    parse_workflow_steps,
 )
 from managers.control.export import build_export_envelope
 from managers.control.session import persist_control_delta
@@ -208,8 +209,6 @@ def test_bpmn_does_not_invent_actors_outside_fd():
 
 
 def test_aligned_table_rule_row_is_not_a_step():
-    from managers.control.bpmn import parse_workflow_steps
-
     md = (
         "## Main Flow\n"
         "| Step | Actor | Action | BR |\n"
@@ -219,6 +218,29 @@ def test_aligned_table_rule_row_is_not_a_step():
     )
     steps = parse_workflow_steps(md)["steps"]
     assert [s["action"] for s in steps] == ["Create material request", "Approve request"]
+
+
+def test_main_flow_keeps_nested_branch_headings_and_stops_at_next_section():
+    md = (
+        "# 1. Main Flow – WF-AUTH-001\n"
+        "## Nhánh A\n"
+        "| Step | Actor | Action |\n"
+        "|------|-------|--------|\n"
+        "| 1 | ACT-USER | Open app |\n"
+        "| 2 | ACT-APP | Show welcome |\n"
+        "## Nhánh B\n"
+        "| Step | Actor | Action |\n"
+        "|------|-------|--------|\n"
+        "| 3 | ACT-USER | Sign in |\n"
+        "# 2. Exception Flows\n"
+        "| Step | Actor | Action |\n"
+        "|------|-------|--------|\n"
+        "| E-01 | ACT-APP | Show error |\n"
+    )
+
+    parsed = parse_workflow_steps(md)
+
+    assert [step["step"] for step in parsed["steps"]] == ["1", "2", "3"]
 
 
 def test_touchpoints_schema_and_envelope():

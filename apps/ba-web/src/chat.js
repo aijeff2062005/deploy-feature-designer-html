@@ -866,51 +866,43 @@ function bindWorkspaceHeader() {
 }
 
 function renderBpmnWorkspace(wsEl, data, state) {
+  const centerStage = document.getElementById('bpmnCenterStage');
+  const chatStream = document.getElementById('chatStream');
+  const chatPanel = document.querySelector('main.chat-panel');
+  const isBpmnCenter = state.status !== 'locked';
+  if (centerStage) centerStage.hidden = !isBpmnCenter;
+  if (chatStream) chatStream.hidden = isBpmnCenter;
+  if (chatPanel) chatPanel.classList.toggle('bpmn-center-mode', isBpmnCenter);
   if (state.status === 'locked') {
-    wsEl.innerHTML = emptyWorkspaceHint('BPMN mở sau khi hoàn tất tuần tự FD → BR → WF → UC.');
+    wsEl.innerHTML = emptyWorkspaceHint('BPMN is available after FD, BR, WF, and UC are complete.');
     return;
   }
   const xml = data.bpmn_xml_content || '';
+  if (centerStage) centerStage.innerHTML = `
+    <div class="bpmn-center-heading">BPMN diagram</div>
+    ${xml ? '<div class="bpmn-preview" id="bpmnPreviewCanvas" role="img" aria-label="BPMN diagram preview"></div>' : emptyWorkspaceHint('BPMN has not been generated yet. Complete UC, then choose Regenerate diagram or Export BPMN.')}
+  `;
   wsEl.innerHTML = `
     <div class="field-group">
       <label class="field-label">BPMN Reference</label>
       <div class="ws-meta-row">
-        <span class="ws-meta-pill">${escapeHtml(data.artifact_id || 'BPMN-…')}</span>
-        <span class="ws-meta-pill">v${escapeHtml(data.version || '—')}</span>
+        <span class="ws-meta-pill">${escapeHtml(data.artifact_id || 'BPMN')}</span>
+        <span class="ws-meta-pill">v${escapeHtml(data.version || 'unknown')}</span>
         <span class="ws-meta-pill">${escapeHtml(data.source || 'deterministic')}</span>
         <span class="ws-meta-pill">${escapeHtml(data.layout_engine || (String(xml).includes('exporterVersion') ? 'elk' : 'diy'))}</span>
       </div>
     </div>
-    <div class="field-group">
-      <label class="field-label">BPMN diagram</label>
-      ${xml
-        ? `<div class="bpmn-preview-wrap${bpmnExpanded ? ' is-expanded' : ''}" id="bpmnPreviewWrap">
-             <div class="bpmn-preview-toolbar">
-               <button type="button" class="bpmn-expand-btn" id="btnBpmnExpand" aria-label="${bpmnExpanded ? 'Collapse BPMN' : 'Expand BPMN'}">${bpmnExpanded ? 'Collapse' : 'Expand'}</button>
-             </div>
-             <div class="bpmn-preview" id="bpmnPreviewCanvas" role="img" aria-label="BPMN diagram preview"></div>
-           </div>
-           <p class="bpmn-preview-hint">Read-only preview (pan / zoom). Use Regenerate diagram to rebuild layout into session state; Export only downloads the current XML.</p>`
-        : emptyWorkspaceHint('Chưa sinh BPMN. Hoàn tất UC rồi bấm Regenerate diagram hoặc Export BPMN.')}
-    </div>
+    <p class="bpmn-preview-hint">Read-only preview (pan / zoom). Use Regenerate diagram to rebuild layout into session state; Export only downloads the current XML.</p>
     <div class="ws-bpmn-actions">
-      <button class="btn btn-cyan" type="button" id="btnWsExportBpmn" ${xml || canGenerateBpmn ? '' : 'disabled'}>Tải file .bpmn</button>
-      <button class="btn" type="button" id="btnWsRegenBpmn" ${canGenerateBpmn && !isReadonlyFeature() ? '' : 'disabled'} title="${isReadonlyFeature() ? 'Feature is EXPORTED — BPMN regenerate is locked' : 'Rebuild diagram (ELK if available) and refresh preview'}">Regenerate diagram</button>
+      <button class="btn btn-cyan" type="button" id="btnWsExportBpmn" ${xml || canGenerateBpmn ? '' : 'disabled'}>Download .bpmn</button>
+      <button class="btn" type="button" id="btnWsRegenBpmn" ${canGenerateBpmn && !isReadonlyFeature() ? '' : 'disabled'} title="${isReadonlyFeature() ? 'Feature is EXPORTED; BPMN regenerate is locked' : 'Rebuild diagram (ELK if available) and refresh preview'}">Regenerate diagram</button>
     </div>
   `;
   const btn = document.getElementById('btnWsExportBpmn');
   if (btn) btn.addEventListener('click', handleExportBpmn);
   const regen = document.getElementById('btnWsRegenBpmn');
   if (regen) regen.addEventListener('click', handleRegenerateBpmn);
-  const expandBtn = document.getElementById('btnBpmnExpand');
-  if (expandBtn) expandBtn.addEventListener('click', toggleBpmnExpand);
-  document.body.classList.toggle('bpmn-expanded', Boolean(xml && bpmnExpanded));
-  if (xml) {
-    const canvas = document.getElementById('bpmnPreviewCanvas');
-    renderBpmnDiagram(canvas, xml).then(() => {
-      if (bpmnExpanded) resizeBpmnPreview();
-    });
-  }
+  if (xml) renderBpmnDiagram(document.getElementById('bpmnPreviewCanvas'), xml);
 }
 
 function toggleBpmnExpand() {
@@ -2346,6 +2338,12 @@ function renderWorkflowVisual(md) {
 
 function renderWorkspace() {
   destroyBpmnPreview();
+  const centerStage = document.getElementById('bpmnCenterStage');
+  const chatStream = document.getElementById('chatStream');
+  const chatPanel = document.querySelector('main.chat-panel');
+  if (centerStage) centerStage.hidden = true;
+  if (chatStream) chatStream.hidden = false;
+  if (chatPanel) chatPanel.classList.remove('bpmn-center-mode');
   const sec = SECTIONS[activeSectionIndex];
   const state = sectionStates[sec.id];
   const data = state.data || {};

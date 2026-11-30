@@ -1,5 +1,5 @@
 # BA module standalone: postgres + gateway + core/portal + BA (api, web).
-name: platform
+name: ai-factory
 include:
   - path: infra/compose.yml
     env_file: .env

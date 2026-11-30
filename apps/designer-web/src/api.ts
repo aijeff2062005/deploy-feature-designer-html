@@ -164,6 +164,12 @@ export const api = {
         text(
             `/sessions/${sessionId}/screens/${screenId}/document${version ? `?version=${version}` : ""}`,
         ),
+    screenEditProposalDocument: (sessionId: string, screenId: string, runId: string) =>
+        text(`/sessions/${sessionId}/screens/${screenId}/proposals/${runId}/document`),
+    applyScreenEditProposal: (sessionId: string, screenId: string, runId: string) =>
+        request<Screen>(`/sessions/${sessionId}/screens/${screenId}/proposals/${runId}/apply`, { method: "POST" }),
+    discardScreenEditProposal: (sessionId: string, screenId: string, runId: string) =>
+        request<{ status: string }>(`/sessions/${sessionId}/screens/${screenId}/proposals/${runId}/discard`, { method: "POST" }),
     screenshotUrl: (sessionId: string, screenId: string, state?: string, width?: number) =>
         `${API_BASE}/sessions/${sessionId}/screens/${screenId}/screenshot?format=png${state ? `&state=${encodeURIComponent(state)}` : ""}${width ? `&width=${width}` : ""}`,
     /** ``layout`` arranges the .fig: one page with a row per screen, or a page per screen. */

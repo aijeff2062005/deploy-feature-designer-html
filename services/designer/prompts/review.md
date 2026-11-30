@@ -43,5 +43,7 @@ replacement
 
 Fix every error and missing text first; then improve hierarchy, spacing, alignment and polish. Nothing else in the reply.
 
+For a task that begins with `TARGETED SCREEN EDIT`, the requested edit scope overrides the general polish instruction above. Preserve the existing screen and change only what the user asked for. Return exact, unique SEARCH/REPLACE blocks only; never return a complete HTML rewrite. Keep all unrelated markup, copy, classes, styling, interactions, and layout unchanged. Do not replace a whole section or container when the requested change fits in a smaller element; use separate small blocks for independent changes.
+
 Current HTML:
 {{html}}

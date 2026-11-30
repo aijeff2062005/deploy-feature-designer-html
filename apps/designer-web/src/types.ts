@@ -245,6 +245,12 @@ export interface TokenUsage {
 export interface RunArtifacts {
     token_usage?: TokenUsage;
     exact_assets?: ExactAsset[];
+    screen_edit_candidates?: {
+        status: "building" | "pending" | "partially_resolved" | "applied" | "discarded";
+        base_versions: Record<string, number>;
+        html_by_screen: Record<string, string>;
+        screen_statuses?: Record<string, "applied" | "discarded">;
+    };
     [key: string]: unknown;
 }
 

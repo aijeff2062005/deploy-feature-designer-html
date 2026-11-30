@@ -33,6 +33,29 @@ READY_JS = """() => window.__designer && [...document.querySelectorAll('style')]
   .some(s => s.textContent.includes('-webkit-font-smoothing'))"""
 CSS_JS = """() => [...document.querySelectorAll('style:not([type]):not(#designer-states)')]
   .map(s => s.textContent).filter(t => t.includes('tailwindcss')).join('\\n')"""
+LAYOUT_JS = r"""() => {
+  const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const selectors = 'h1,h2,h3,h4,h5,h6,button,a,input,select,textarea,label,[role="button"]';
+  const seen = new Map();
+  const elements = [...document.querySelectorAll(selectors)].flatMap((el) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    if (!rect.width || !rect.height || style.display === 'none' || style.visibility === 'hidden') return [];
+    const text = normalize(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder'));
+    const signature = [el.tagName.toLowerCase(), text].join('|');
+    const occurrence = seen.get(signature) || 0;
+    seen.set(signature, occurrence + 1);
+    return [{
+      key: `${signature}|${occurrence}`,
+      text,
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    }];
+  });
+  return { viewportWidth: innerWidth, viewportHeight: innerHeight, elements };
+}"""
 
 
 @dataclass
@@ -44,6 +67,7 @@ class RenderResult:
     findings: list[dict[str, Any]] = field(default_factory=list)
     text: str = ""
     css: str = ""
+    layout: dict[str, Any] = field(default_factory=dict)
     states: list[str] = field(default_factory=list)
     console: list[str] = field(default_factory=list)
 
@@ -162,6 +186,7 @@ class Renderer:
             result = RenderResult(width=width, height=height, console=console)
             result.states = await page.evaluate("() => window.__designer.states")
             result.css = await page.evaluate(CSS_JS)
+            result.layout = await page.evaluate(LAYOUT_JS)
             if lint:
                 report = await page.evaluate(LINT_JS, {"mobile": width <= 480, "axe": axe,
                                                        "strictTouchTargets": strict_touch_targets,

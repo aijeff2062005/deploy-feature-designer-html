@@ -111,6 +111,66 @@ async def save_screen(request: Request, session_id: UUID, screen_id: str, body: 
     )
 
 
+@router.post("/sessions/{session_id}/screens/{screen_id}/proposals/{run_id}/apply", response_model=ScreenView)
+async def apply_screen_edit_proposal(request: Request, session_id: UUID, screen_id: str, run_id: UUID) -> ScreenView:
+    """Commit a completed AI screen edit proposal as a new screen version."""
+    screen_id = _screen_id(screen_id)
+    await _session(request, session_id)
+    run = await request.app.state.store.get_run(run_id)
+    if run is None or run.session_id != session_id:
+        raise not_found("Screen edit proposal")
+    data = await request.app.state.store.get_run_data(run.id, run.revision, "screen_edit_candidates") or {}
+    html_by_screen = data.get("html_by_screen") or {}
+    base_versions = data.get("base_versions") or {}
+    statuses = data.get("screen_statuses") or {}
+    if data.get("status") not in {"pending", "partially_resolved"} or screen_id not in html_by_screen:
+        raise AppError("SCREEN_EDIT_PROPOSAL_UNAVAILABLE", "Proposal is no longer available", "Reload the screen and check the latest edit result.", 409)
+    if statuses.get(screen_id) in {"applied", "discarded"}:
+        raise AppError("SCREEN_EDIT_PROPOSAL_RESOLVED", "Proposal has already been resolved", "Reload the screen to see the latest result.", 409)
+    screen = await _screen(request, session_id, screen_id)
+    result = await request.app.state.store.save_screen(
+        session_id, screen_id,
+        ScreenWrite(
+            name=screen.name, platform=screen.platform, html=html_by_screen[screen_id],
+            note=f"AI edit proposal {run_id}", expected_version=base_versions.get(screen_id),
+        ),
+        run_id=run.id, updated_by=current_username(),
+    )
+    statuses[screen_id] = "applied"
+    del html_by_screen[screen_id]
+    remaining = [key for key in html_by_screen if statuses.get(key) not in {"applied", "discarded"}]
+    data["screen_statuses"] = statuses
+    data["html_by_screen"] = html_by_screen
+    data["status"] = "partially_resolved" if remaining else "applied"
+    await request.app.state.store.set_run_data(run.id, run.revision, "screen_edit_candidates", data)
+    return result
+
+
+@router.post("/sessions/{session_id}/screens/{screen_id}/proposals/{run_id}/discard")
+async def discard_screen_edit_proposal(request: Request, session_id: UUID, screen_id: str, run_id: UUID) -> dict[str, str]:
+    """Discard a staged AI edit without changing the current screen version."""
+    screen_id = _screen_id(screen_id)
+    await _session(request, session_id)
+    run = await request.app.state.store.get_run(run_id)
+    if run is None or run.session_id != session_id:
+        raise not_found("Screen edit proposal")
+    data = await request.app.state.store.get_run_data(run.id, run.revision, "screen_edit_candidates") or {}
+    html_by_screen = data.get("html_by_screen") or {}
+    statuses = data.get("screen_statuses") or {}
+    if data.get("status") not in {"pending", "partially_resolved"} or screen_id not in html_by_screen:
+        raise AppError("SCREEN_EDIT_PROPOSAL_UNAVAILABLE", "Proposal is no longer available", "Reload the screen and check the latest edit result.", 409)
+    if statuses.get(screen_id) in {"applied", "discarded"}:
+        raise AppError("SCREEN_EDIT_PROPOSAL_RESOLVED", "Proposal has already been resolved", "Reload the screen to see the latest result.", 409)
+    statuses[screen_id] = "discarded"
+    del html_by_screen[screen_id]
+    remaining = [key for key in data.get("base_versions", {}) if statuses.get(key) not in {"applied", "discarded"}]
+    data["html_by_screen"] = html_by_screen
+    data["screen_statuses"] = statuses
+    data["status"] = "partially_resolved" if remaining else "discarded"
+    await request.app.state.store.set_run_data(run.id, run.revision, "screen_edit_candidates", data)
+    return {"status": "discarded"}
+
+
 @router.delete("/sessions/{session_id}/screens/{screen_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_screen(request: Request, session_id: UUID, screen_id: str) -> Response:
     await _session(request, session_id)
@@ -133,6 +193,28 @@ async def screen_document(request: Request, session_id: UUID, screen_id: str, ve
     ds = await design_context(request.app.state.store, session)
     document = build_document(
         await inline_assets(screen.html or "", session.project_id), vendor_base=vendor_base(request), title=screen.name, theme_css=ds.theme_css, fonts=ds.fonts
+    )
+    return Response(document, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/sessions/{session_id}/screens/{screen_id}/proposals/{run_id}/document")
+async def screen_edit_proposal_document(
+    request: Request, session_id: UUID, screen_id: str, run_id: UUID,
+) -> Response:
+    """Render a pending edit proposal with the same document shell as a saved screen."""
+    screen = await _screen(request, session_id, screen_id)
+    run = await request.app.state.store.get_run(run_id)
+    if run is None or run.session_id != session_id:
+        raise not_found("Screen edit proposal")
+    data = await request.app.state.store.get_run_data(run.id, run.revision, "screen_edit_candidates") or {}
+    html = (data.get("html_by_screen") or {}).get(screen.id)
+    if data.get("status") not in {"pending", "partially_resolved"} or not html:
+        raise not_found("Screen edit proposal")
+    session = await request.app.state.store.get_session(session_id)
+    ds = await design_context(request.app.state.store, session)
+    document = build_document(
+        await inline_assets(html, session.project_id), vendor_base=vendor_base(request),
+        title=screen.name, theme_css=ds.theme_css, fonts=ds.fonts,
     )
     return Response(document, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
 

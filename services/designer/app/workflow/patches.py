@@ -37,6 +37,7 @@ class Edit:
     failed: list[str] = field(default_factory=list)
     ok: bool = False
     rewrite: bool = False
+    patches: list[tuple[str, str]] = field(default_factory=list)
 
 
 def apply_reply(html: str, reply: str) -> Edit:
@@ -54,6 +55,7 @@ def apply_reply(html: str, reply: str) -> Edit:
         if search and result.html.count(search) == 1:
             result.html = result.html.replace(search, replace, 1)
             result.applied += 1
+            result.patches.append((search, replace))
             continue
         # Tolerate whitespace differences: match on collapsed whitespace, replace the original span.
         pattern = r"\s+".join(map(re.escape, search.split()))
@@ -62,6 +64,7 @@ def apply_reply(html: str, reply: str) -> Edit:
             m = matches[0]
             result.html = result.html[: m.start()] + replace + result.html[m.end():]
             result.applied += 1
+            result.patches.append((search, replace))
         else:
             result.failed.append(search[:120] + (" (not found)" if not matches else f" ({len(matches)} matches)"))
     return result

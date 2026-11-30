@@ -1,5 +1,5 @@
 # Designer module standalone: postgres + gateway + core/portal + Designer (api, web).
-name: platform
+name: ai-factory
 include:
   - path: infra/compose.yml
     env_file: .env

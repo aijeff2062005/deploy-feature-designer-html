@@ -57,6 +57,7 @@ def _slug(text: str, fallback: str) -> str:
 def _heading_section(content: str, heading: str) -> str | None:
     lines = content.splitlines()
     start = None
+    section_level = None
     # Accept ordered headings while keeping each parsed section isolated.
     heading_name = re.escape(heading)
     if heading.casefold() == "end states":
@@ -70,13 +71,20 @@ def _heading_section(content: str, heading: str) -> str | None:
     for i, raw in enumerate(lines):
         if pattern.match(raw.strip()):
             start = i + 1
+            section_level = len(re.match(r"^#{1,3}", raw.strip()).group(0))
             break
     if start is None:
         return None
     end = len(lines)
     for j in range(start, len(lines)):
-        if re.match(r"^#{1,3}\s+\S", lines[j].strip()) and not pattern.match(
-            lines[j].strip()
+        next_heading = re.match(r"^(#{1,3})\s+\S", lines[j].strip())
+        # Keep lower-level headings (for example, "## Nhánh A") inside a
+        # top-level Main Flow section. Only a peer or parent heading starts
+        # the next section.
+        if (
+            next_heading
+            and len(next_heading.group(1)) <= section_level
+            and not pattern.match(lines[j].strip())
         ):
             end = j
             break
