@@ -8,6 +8,7 @@ from typing import Any
 from managers.control.bpmn import (
     _heading_section, _lane_actors, _referenced_steps, _row_value,
     _slug, _step_ref, _workflow_table_rows, parse_workflow_steps,
+    WORKFLOW_TASK_TYPES,
 )
 
 
@@ -54,6 +55,10 @@ def explicit_workflow_issues(markdown: str) -> list[str]:
     ids += [_canonical(_row_value(row, "id")) for row in tables["ends"]]
     known = set(ids)
     issues = [f"Duplicate Workflow ID: {key}." for key, n in Counter(ids).items() if n > 1]
+    for step in tables["steps"]:
+        task_type = step.get("task_type", "")
+        if task_type and task_type.casefold() not in WORKFLOW_TASK_TYPES:
+            issues.append(f"Invalid Task Type at {step['step']}: {task_type}. Use userTask or serviceTask.")
     adjacency: dict[str, set[str]] = defaultdict(set)
     for source, target, _, _ in _connections(tables):
         source, target = _canonical(source), _canonical(target)
@@ -129,7 +134,8 @@ def explicit_workflow_graph(
     for step in steps:
         key = _canonical(step["step"])
         actor = step["_lane"]
-        nid = node("Task_" + _step_ref(key), "userTask", step["action"], actor)
+        task_type = WORKFLOW_TASK_TYPES.get(step.get("task_type", "").casefold(), "userTask")
+        nid = node("Task_" + _step_ref(key), task_type, step["action"], actor)
         node_for[key] = nid
         outgoing = [c for c in connections if _canonical(c[0]) == key]
         # A technical failure is handled by a boundary error event rather than

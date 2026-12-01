@@ -262,10 +262,13 @@ def _extract_first_step_table(content: str) -> str:
     return "\n".join(table_lines)
 
 
+WORKFLOW_TASK_TYPES = {"usertask": "userTask", "servicetask": "serviceTask"}
+
+
 def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
     """Extract main-flow steps, exceptions, and end states from markdown.
 
-    Table columns: ``Step | Actor | Action | BR | Gateway`` (Gateway optional).
+    Table columns: ``Step | Actor | Action | BR | Gateway``, optionally followed by ``Task Type``.
     """
     content = str(workflow_md or "")
     main_section = _heading_section(content, "Main Flow")
@@ -279,6 +282,7 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
     steps: list[dict[str, str]] = []
     main_lines = main.splitlines()
     branch_group = ""
+    has_task_type = False
     for line_index, raw in enumerate(main_lines):
         line = raw.strip()
         if not line:
@@ -294,9 +298,10 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
             if not cells or _is_separator_row(cells):
                 continue
             if _is_table_header(main_lines, line_index):
+                has_task_type = len(cells) == 6 and _header_key(cells[5]) == "task type"
                 continue
             step_no = cells[0]
-            if not _step_ref(step_no) or len(cells) != 5:
+            if not _step_ref(step_no) or len(cells) not in ((5, 6) if has_task_type else (5,)):
                 continue
             actor = cells[1] if len(cells) > 1 else ""
             action = cells[2] if len(cells) > 2 else step_no
@@ -309,6 +314,7 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
                     "action": action,
                     "br_ref": br_ref,
                     "gateway": gateway,
+                    "task_type": _clean_cell(cells[5]) if len(cells) == 6 else "",
                     "group": branch_group,
                 }
             )
@@ -719,7 +725,7 @@ def assemble_flow_graph(
             f"Task_{index}",
             "task",
             actor,
-            element="userTask",
+            element=WORKFLOW_TASK_TYPES.get(step.get("task_type", "").casefold(), "userTask"),
             name=step.get("action") or step.get("step") or f"Step {index}",
         )
         task_ids.append(task_id)

@@ -53,7 +53,7 @@ class WorkflowData(BaseModel):
         description=(
             "Full workflow markdown. Bắt buộc có các section dạng bảng: "
             "Nếu tài liệu có Sequence Flows (Source Step, Target), Alternative Flows (ID, Source Step, Branch Condition, Target), Exception Flows (ID, Source Step, Branch Condition, Handling, Target, BR), End States (ID, Source Step, Branch Condition, End State), giữ cấu trúc này và đủ mọi dòng, không chuyển sang format cũ dưới đây. "
-            "## Main Flow (bảng | Step | Actor | Action | BR | Gateway |, BẮT BUỘC ≥3 bước; mỗi dòng chỉ 1 hành động của 1 Actor — tách riêng bước User thao tác và bước System xử lý/xác thực/bàn giao), "
+            "## Main Flow (bảng | Step | Actor | Action | BR | Gateway | Task Type |, BẮT BUỘC ≥3 bước; mỗi dòng chỉ 1 hành động của 1 Actor. Task Type: userTask cho thao tác của người dùng, serviceTask cho bước hệ thống tự xử lý; nếu chưa rõ thì để trống. Giữ Task Type hiện có khi sửa bảng), "
             "## Alternative Flows (bảng | Step | Actor | Action | BR | Gateway |, ghi riêng từng nhánh phụ thực sự có trong nghiệp vụ), "
             "## Exception Flows (BẮT BUỘC dùng bảng | Step | Actor | Action | BR | Gateway |, không dùng bullet list), "
             "## End States (bảng | ID | Description | Branch Condition |, đủ ES-xx cho mọi nhánh). "

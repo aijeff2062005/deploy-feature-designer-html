@@ -15,7 +15,8 @@ import { initColumnResize } from './column-resize.js';
 import { escapeHtml, formatChatMarkdown } from './markdown.js';
 import { extractAgentChoices, extractFeedbackFixChoices, formatBatchSubmission, formatChoiceSubmission, isLocalDismissChoice, isProceduralChoicePrompt, isUpdateChoice, stripAgentChoicesTag } from './agent-choices.js';
 import { buildAgentFixPrompt, groupValidationFindings } from './validation-fix.js';
-import { destroyBpmnPreview, renderBpmnDiagram, resizeBpmnPreview } from './bpmn-viewer.js';
+import { destroyBpmnPreview, fitBpmnPreview, renderBpmnDiagram, resizeBpmnPreview } from './bpmn-viewer.js';
+import { createBpmnStoryViews } from './bpmn-story-views.js';
 import { renderApprovedWikiDocs } from './wiki-docs-list.js';
 
 // ── Section Definitions ──────────────────────────────────────
@@ -865,11 +866,19 @@ function bindWorkspaceHeader() {
   });
 }
 
+let bpmnViewSelection = { sessionId: '', key: 'overview' };
+
 function renderBpmnWorkspace(wsEl, data, state) {
   const centerStage = document.getElementById('bpmnCenterStage');
   const chatStream = document.getElementById('chatStream');
   const chatPanel = document.querySelector('main.chat-panel');
   const xml = data.bpmn_xml_content || '';
+  const stories = xml ? createBpmnStoryViews(xml, sectionStates.use_cases?.data?.use_cases) : [];
+  const views = [
+    { key: 'overview', label: 'Tổng quan' },
+    ...stories.map(story => ({ ...story, key: `story:${story.id}` })),
+    { key: 'full', label: 'Toàn bộ BPMN' },
+  ];
   const isBpmnCenter = state.status !== 'locked' || Boolean(xml);
   if (centerStage) centerStage.hidden = !isBpmnCenter;
   if (chatStream) chatStream.hidden = isBpmnCenter;
@@ -879,8 +888,16 @@ function renderBpmnWorkspace(wsEl, data, state) {
     return;
   }
   if (centerStage) centerStage.innerHTML = `
-    <div class="bpmn-center-heading">BPMN diagram</div>
-    ${xml ? '<div class="bpmn-preview" id="bpmnPreviewCanvas" role="img" aria-label="BPMN diagram preview"></div>' : emptyWorkspaceHint('BPMN has not been generated yet. Complete UC, then choose Regenerate diagram or Export BPMN.')}
+    <div class="bpmn-center-heading bpmn-canvas-heading">
+      BPMN diagram
+      ${xml ? '<button type="button" class="btn" id="btnFitBpmn">Vừa khung</button>' : ''}
+    </div>
+    ${xml ? `
+      ${stories.length ? `<nav class="bpmn-view-tabs" aria-label="Chế độ xem BPMN">${views.map(view => `
+        <button type="button" class="btn" data-bpmn-view="${escapeHtml(view.key)}" title="${escapeHtml(view.label)}">${escapeHtml(view.label)}</button>
+      `).join('')}</nav>` : ''}
+      <div class="bpmn-preview" id="bpmnPreviewCanvas" aria-label="BPMN diagram preview"></div>
+    ` : emptyWorkspaceHint('BPMN has not been generated yet. Complete UC, then choose Regenerate diagram or Export BPMN.')}
   `;
   wsEl.innerHTML = `
     <div class="field-group">
@@ -894,13 +911,25 @@ function renderBpmnWorkspace(wsEl, data, state) {
     </div>
     ${xml ? `
       <label class="bpmn-preview-hint"><input type="checkbox" id="bpmnShowLabels"> Hiện nhãn điều kiện và lỗi</label>
-      <p class="bpmn-preview-hint">Bấm vào task, đường nối hoặc sự kiện để đọc đầy đủ nội dung.</p>
+      <p class="bpmn-preview-hint" id="bpmnSelectionHint">Bấm vào task, đường nối hoặc sự kiện để đọc đầy đủ nội dung.</p>
       <p class="bpmn-preview-hint" id="bpmnSelectionDetails" aria-live="polite"></p>
+      <details class="bpmn-view-transitions" id="bpmnBranchList" hidden></details>
     ` : ''}
     <div class="ws-bpmn-actions">
       <button class="btn btn-cyan" type="button" id="btnWsExportBpmn" ${xml || canGenerateBpmn ? '' : 'disabled'}>Download .bpmn</button>
       <button class="btn" type="button" id="btnWsRegenBpmn" ${canGenerateBpmn && !isReadonlyFeature() ? '' : 'disabled'} title="${isReadonlyFeature() ? 'Feature is EXPORTED; BPMN regenerate is locked' : 'Rebuild diagram (ELK if available) and refresh preview'}">Regenerate diagram</button>
     </div>
+    ${stories.length ? `
+      <nav class="bpmn-view-list" aria-label="Luồng đang xem">
+        <span class="field-label">Luồng đang xem</span>
+        ${views.map(view => `
+          <button type="button" class="btn" data-bpmn-view="${escapeHtml(view.key)}">
+            <span>${escapeHtml(view.label)}</span>${view.tasks ? `<small>${view.tasks.size} bước</small>` : ''}
+          </button>
+        `).join('')}
+      </nav>
+      <div id="bpmnStoryTransitions"></div>
+    ` : ''}
   `;
   const btn = document.getElementById('btnWsExportBpmn');
   if (btn) btn.addEventListener('click', handleExportBpmn);
@@ -909,13 +938,78 @@ function renderBpmnWorkspace(wsEl, data, state) {
   if (xml) {
     const canvas = document.getElementById('bpmnPreviewCanvas');
     const showLabels = wsEl.querySelector('#bpmnShowLabels');
+    const fit = centerStage.querySelector('#btnFitBpmn');
+    fit.addEventListener('click', fitBpmnPreview);
+    let labelPreference;
     const selectionDetails = wsEl.querySelector('#bpmnSelectionDetails');
-    const render = () => renderBpmnDiagram(canvas, xml, {
-      showBranchLabels: showLabels.checked,
-      selectionDetails,
+    const branchList = wsEl.querySelector('#bpmnBranchList');
+    const buttons = [...centerStage.querySelectorAll('[data-bpmn-view]'), ...wsEl.querySelectorAll('[data-bpmn-view]')];
+    const transitionPanel = wsEl.querySelector('#bpmnStoryTransitions');
+    const defaultKey = stories.length ? 'overview' : 'full';
+    const render = key => {
+      const selected = views.find(view => view.key === key) || views.find(view => view.key === defaultKey);
+      bpmnViewSelection = { sessionId, key: selected.key };
+      for (const button of buttons) {
+        button.setAttribute('aria-pressed', String(button.dataset.bpmnView === selected.key));
+      }
+      selectionDetails.textContent = '';
+      if (transitionPanel) {
+        transitionPanel.innerHTML = selected.transitions?.length ? `
+          <details class="bpmn-view-transitions">
+            <summary>Bước nối ngoài phạm vi (${selected.transitions.length})</summary>
+            <ul>${selected.transitions.map(edge => `
+              <li><strong>${edge.incoming ? 'Vào' : 'Ra'}</strong> ·
+                ${escapeHtml(edge.from.name)} → ${escapeHtml(edge.to.name)}
+                ${edge.label ? `<small>${escapeHtml(edge.label)}</small>` : ''}
+              </li>`).join('')}
+            </ul>
+          </details>` : '';
+      }
+      const showOverview = selected.key === 'overview';
+      fit.hidden = showOverview;
+      showLabels.parentElement.hidden = showOverview;
+      branchList.hidden = true;
+      showLabels.checked = labelPreference ?? Boolean(selected.tasks);
+      wsEl.querySelector('#bpmnSelectionHint').hidden = showOverview;
+      canvas.classList.toggle('bpmn-overview', showOverview);
+      if (!showOverview) {
+        renderBpmnDiagram(canvas, selected.getXml ? selected.getXml() : xml, {
+          showBranchLabels: showLabels.checked,
+          selectionDetails,
+          branchList,
+          transitions: selected.transitions,
+          relayout: selected.key === 'full' && data.source === 'deterministic_workflow',
+        });
+        return;
+      }
+      destroyBpmnPreview();
+      delete canvas.dataset.bpmnReady;
+      delete canvas.dataset.bpmnError;
+      canvas.innerHTML = `
+        <div class="bpmn-overview-map">
+          <div class="bpmn-overview-root">Luồng nghiệp vụ</div>
+          <div class="bpmn-overview-branches">
+            ${stories.map(story => `
+              <button type="button" data-bpmn-view="${escapeHtml(`story:${story.id}`)}" class="bpmn-overview-card">
+                <span class="bpmn-overview-marker" aria-hidden="true">+</span>
+                <span><strong>${escapeHtml(story.label)}</strong><small>${escapeHtml(story.id)} · ${story.tasks.size} bước</small></span>
+              </button>
+            `).join('')}
+          </div>
+        </div>`;
+      for (const button of canvas.querySelectorAll('[data-bpmn-view]')) {
+        button.addEventListener('click', () => {
+          render(button.dataset.bpmnView);
+          buttons.find(tab => tab.dataset.bpmnView === button.dataset.bpmnView)?.focus();
+        });
+      }
+    };
+    for (const button of buttons) button.addEventListener('click', () => render(button.dataset.bpmnView));
+    showLabels.addEventListener('change', () => {
+      labelPreference = showLabels.checked;
+      render(bpmnViewSelection.key);
     });
-    showLabels.addEventListener('change', render);
-    render();
+    render(bpmnViewSelection.sessionId === sessionId ? bpmnViewSelection.key : defaultKey);
   }
 }
 

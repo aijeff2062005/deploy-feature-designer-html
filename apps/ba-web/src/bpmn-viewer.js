@@ -4,6 +4,8 @@
  */
 
 import NavigatedViewer from 'bpmn-js/lib/NavigatedViewer';
+import { routeBpmnEdges } from './bpmn-edge-router.js';
+import { placeBpmnPreviewLabels } from './bpmn-preview-labels.js';
 import 'bpmn-js/dist/assets/diagram-js.css';
 import 'bpmn-js/dist/assets/bpmn-js.css';
 import 'bpmn-js/dist/assets/bpmn-font/css/bpmn-embedded.css';
@@ -38,6 +40,9 @@ const FLOW_NODES = new Set([
 
 let viewer = null;
 let importGen = 0;
+const READABLE_ZOOM = 0.65;
+const VIEW_PADDING = 28;
+let labelExtent = [];
 
 function fitTaskLabel(name, width, height, measure) {
   // Leave room above the centered text for the task icon and below for markers.
@@ -66,6 +71,7 @@ function fitTaskLabel(name, width, height, measure) {
 function preparePreview(xml, showBranchLabels) {
   const preview = new DOMParser().parseFromString(xml, 'application/xml');
   const fullNames = new Map();
+  const conditions = new Map();
   const byId = new Map(Array.from(preview.getElementsByTagNameNS(BPMN_NS, '*'),
     element => [element.getAttribute('id'), element]));
   const changeName = (element, name) => {
@@ -73,11 +79,26 @@ function preparePreview(xml, showBranchLabels) {
     if (name) element.setAttribute('name', name);
     else element.removeAttribute('name');
   };
-  if (!showBranchLabels) {
-    for (const type of ['sequenceFlow', 'boundaryEvent']) {
-      for (const element of preview.getElementsByTagNameNS(BPMN_NS, type)) {
-        if (element.getAttribute('name')) changeName(element, '');
-      }
+  const namedFlows = Array.from(preview.getElementsByTagNameNS(BPMN_NS, 'sequenceFlow'))
+    .filter(flow => flow.getAttribute('name')?.trim());
+  const flowConditions = new Map();
+  for (const flow of namedFlows) {
+    const source = flow.getAttribute('sourceRef');
+    const name = flow.getAttribute('name').trim();
+    if (!flowConditions.has(source)) flowConditions.set(source, new Set());
+    flowConditions.get(source).add(name);
+    if (showBranchLabels) conditions.set(flow.id, name);
+    changeName(flow, '');
+  }
+  for (const boundary of preview.getElementsByTagNameNS(BPMN_NS, 'boundaryEvent')) {
+    const name = boundary.getAttribute('name')?.trim();
+    if (!name) continue;
+    if (showBranchLabels && !flowConditions.get(boundary.id)?.has(name)) conditions.set(boundary.id, name);
+    changeName(boundary, '');
+  }
+  for (const gateway of byId.values()) {
+    if (gateway && gateway.localName.endsWith('Gateway') && /^(XOR|AND)$/i.test(gateway.getAttribute('name') || '')) {
+      changeName(gateway, '');
     }
   }
   const text = document.createElement('canvas').getContext('2d');
@@ -99,6 +120,7 @@ function preparePreview(xml, showBranchLabels) {
   return {
     previewXml: fullNames.size ? new XMLSerializer().serializeToString(preview) : xml,
     fullNames,
+    conditions,
   };
 }
 
@@ -107,14 +129,37 @@ export function resizeBpmnPreview() {
   try {
     const canvas = viewer.get('canvas');
     canvas.resized();
-    canvas.zoom('fit-viewport', 'auto');
   } catch {
     /* viewport may be 0 during layout */
   }
 }
 
+export function fitBpmnPreview() {
+  if (viewer) frameBpmn(viewer.get('canvas'));
+}
+
+function frameBpmn(canvas, minimumZoom = 0) {
+  const { inner, outer } = canvas.viewbox(false);
+  if (!outer.width || !outer.height) return;
+  const left = Math.min(inner.x, ...labelExtent.map(rect => rect.x)) - VIEW_PADDING;
+  const top = Math.min(inner.y, ...labelExtent.map(rect => rect.y)) - VIEW_PADDING;
+  const right = Math.max(inner.x + inner.width, ...labelExtent.map(rect => rect.x + rect.width)) + VIEW_PADDING;
+  const bottom = Math.max(inner.y + inner.height, ...labelExtent.map(rect => rect.y + rect.height)) + VIEW_PADDING;
+  const fit = Math.min(1, outer.width / (right - left), outer.height / (bottom - top));
+  const scale = Math.max(minimumZoom, fit);
+  const width = outer.width / scale;
+  const height = outer.height / scale;
+  canvas.viewbox({
+    x: left - Math.max(0, width - (right - left)) / 2,
+    y: top - Math.max(0, height - (bottom - top)) / 2,
+    width,
+    height,
+  });
+}
+
 export function destroyBpmnPreview() {
   importGen += 1;
+  labelExtent = [];
   if (!viewer) return;
   try {
     viewer.destroy();
@@ -124,8 +169,12 @@ export function destroyBpmnPreview() {
   viewer = null;
 }
 
-export async function renderBpmnDiagram(container, xml, { showBranchLabels = true, selectionDetails } = {}) {
+export async function renderBpmnDiagram(container, xml, {
+  showBranchLabels = true, selectionDetails, branchList, transitions = [], relayout = false,
+} = {}) {
   const gen = ++importGen;
+  labelExtent = [];
+  if (branchList) branchList.hidden = true;
   if (viewer) {
     try {
       viewer.destroy();
@@ -141,7 +190,7 @@ export async function renderBpmnDiagram(container, xml, { showBranchLabels = tru
   container.replaceChildren();
 
   try {
-    const { previewXml, fullNames } = preparePreview(ensureBpmnDi(xml), showBranchLabels);
+    const { previewXml, fullNames, conditions } = preparePreview(ensureBpmnDi(xml, relayout), showBranchLabels);
     if (gen !== importGen) return;
 
     const instance = new NavigatedViewer({ container });
@@ -154,10 +203,11 @@ export async function renderBpmnDiagram(container, xml, { showBranchLabels = tru
         const selected = element.labelTarget || element;
         selectionDetails.textContent = fullNames.get(selected.id) || selected.businessObject?.name || '';
       });
+      labelExtent = placeBpmnPreviewLabels(instance, conditions, transitions, selectionDetails, branchList);
     }
 
     try {
-      instance.get('canvas').zoom('fit-viewport', 'auto');
+      frameBpmn(instance.get('canvas'), READABLE_ZOOM);
     } catch {
       /* viewport may be 0 during layout */
     }
@@ -182,7 +232,7 @@ export async function renderBpmnDiagram(container, xml, { showBranchLabels = tru
   }
 }
 
-export function ensureBpmnDi(xml) {
+export function ensureBpmnDi(xml, relayout = false) {
   const text = String(xml || '').trim();
   if (!text) {
     throw new Error('Empty BPMN XML');
@@ -191,6 +241,10 @@ export function ensureBpmnDi(xml) {
   const parseError = doc.querySelector('parsererror');
   if (parseError) {
     throw new Error('BPMN XML is not well-formed');
+  }
+  if (relayout && doc.getElementsByTagNameNS(BPMN_NS, 'process').length === 1
+      && doc.getElementsByTagNameNS(BPMN_NS, 'participant').length <= 1) {
+    for (const diagram of Array.from(doc.getElementsByTagNameNS(BPMNDI_NS, 'BPMNDiagram'))) diagram.remove();
   }
   if (doc.getElementsByTagNameNS(BPMNDI_NS, 'BPMNDiagram').length > 0) {
     return text;
@@ -220,6 +274,7 @@ function injectDiagramInterchange(doc) {
   const outgoing = new Map();
   const incoming = new Map();
   const flows = [];
+  const boundaryHosts = new Map();
 
   for (const child of process.children) {
     const local = child.localName;
@@ -227,6 +282,7 @@ function injectDiagramInterchange(doc) {
     if (!id) continue;
     if (FLOW_NODES.has(local)) {
       nodes.push({ id, local });
+      if (local === 'boundaryEvent') boundaryHosts.set(id, child.getAttribute('attachedToRef'));
       if (!outgoing.has(id)) outgoing.set(id, []);
       if (!incoming.has(id)) incoming.set(id, []);
     } else if (local === 'sequenceFlow') {
@@ -246,6 +302,11 @@ function injectDiagramInterchange(doc) {
     throw new Error('BPMN process has no flow nodes');
   }
 
+  // The attached boundary inherits its host's position in the execution order.
+  for (const [boundary, host] of boundaryHosts) {
+    outgoing.get(host)?.push(boundary);
+    incoming.get(boundary)?.push(host);
+  }
   const placed = layoutNodes(nodes, outgoing, incoming);
   const processId = process.getAttribute('id') || 'Process_1';
 
@@ -253,25 +314,71 @@ function injectDiagramInterchange(doc) {
   diagram.setAttribute('id', 'BPMNDiagram_preview');
   const plane = doc.createElementNS(BPMNDI_NS, 'bpmndi:BPMNPlane');
   plane.setAttribute('id', 'BPMNPlane_preview');
-  plane.setAttribute('bpmnElement', processId);
+  const lanes = Array.from(process.getElementsByTagNameNS(BPMN_NS, 'lane'));
+  const participant = Array.from(defs.getElementsByTagNameNS(BPMN_NS, 'participant'))
+    .find(el => el.getAttribute('processRef') === processId);
+  const collaboration = participant?.parentElement;
+  plane.setAttribute('bpmnElement', collaboration?.id || processId);
+
+  function addShape(id, box, horizontal = false) {
+    const shape = doc.createElementNS(BPMNDI_NS, 'bpmndi:BPMNShape');
+    shape.setAttribute('id', `${id}_di`);
+    shape.setAttribute('bpmnElement', id);
+    if (horizontal) shape.setAttribute('isHorizontal', 'true');
+    const bounds = doc.createElementNS(DC_NS, 'dc:Bounds');
+    for (const [attr, value] of Object.entries({ x: box.x, y: box.y, width: box.w, height: box.h })) {
+      bounds.setAttribute(attr, String(value));
+    }
+    shape.append(bounds);
+    plane.append(shape);
+    return shape;
+  }
+
+  if (lanes.length && participant) {
+    const laneGroups = lanes.map(lane => ({
+      id: lane.id,
+      ids: Array.from(lane.getElementsByTagNameNS(BPMN_NS, 'flowNodeRef'), ref => ref.textContent.trim()),
+    }));
+    const assigned = new Set(laneGroups.flatMap(lane => lane.ids));
+    laneGroups[0].ids.push(...nodes.map(node => node.id).filter(id => !assigned.has(id)));
+    const pool = { x: 0, y: 0, w: Math.max(...Array.from(placed.values(), box => box.x + box.w)) + 85, h: 0 };
+    const laneShapes = [];
+    for (const lane of laneGroups) {
+      const rows = new Map();
+      for (const id of lane.ids) {
+        const box = placed.get(id);
+        if (!box || boundaryHosts.has(id)) continue;
+        const row = rows.get(box.x) || 0;
+        box.y = pool.h + 56 + row * 142;
+        rows.set(box.x, row + 1);
+      }
+      const height = 112 + Math.max(1, ...rows.values()) * 142;
+      laneShapes.push([lane.id, { x: 30, y: pool.h, w: pool.w - 30, h: height }]);
+      pool.h += height;
+    }
+    addShape(participant.id, pool, true);
+    for (const [id, box] of laneShapes) addShape(id, box, true);
+  }
+  const attachedCounts = new Map();
+  for (const [id, host] of boundaryHosts) {
+    const box = placed.get(id);
+    const hostBox = placed.get(host);
+    if (!box || !hostBox) continue;
+    const index = attachedCounts.get(host) || 0;
+    attachedCounts.set(host, index + 1);
+    box.x = hostBox.x + box.w * (index + 0.5);
+    box.y = hostBox.y + hostBox.h - box.h / 2;
+  }
 
   for (const node of nodes) {
     const box = placed.get(node.id);
-    const shape = doc.createElementNS(BPMNDI_NS, 'bpmndi:BPMNShape');
-    shape.setAttribute('id', `${node.id}_di`);
-    shape.setAttribute('bpmnElement', node.id);
+    const shape = addShape(node.id, box);
     if (node.local.toLowerCase().includes('gateway')) {
       shape.setAttribute('isMarkerVisible', 'true');
     }
-    const bounds = doc.createElementNS(DC_NS, 'dc:Bounds');
-    bounds.setAttribute('x', String(box.x));
-    bounds.setAttribute('y', String(box.y));
-    bounds.setAttribute('width', String(box.w));
-    bounds.setAttribute('height', String(box.h));
-    shape.appendChild(bounds);
-    plane.appendChild(shape);
   }
 
+  const routes = routeBpmnEdges(placed, flows, boundaryHosts);
   for (const flow of flows) {
     const src = placed.get(flow.source);
     const tgt = placed.get(flow.target);
@@ -279,7 +386,7 @@ function injectDiagramInterchange(doc) {
     const edge = doc.createElementNS(BPMNDI_NS, 'bpmndi:BPMNEdge');
     edge.setAttribute('id', `${flow.id}_di`);
     edge.setAttribute('bpmnElement', flow.id);
-    for (const [x, y] of edgeWaypoints(src, tgt)) {
+    for (const [x, y] of routes.get(flow.id)) {
       const wp = doc.createElementNS(DI_NS, 'di:waypoint');
       wp.setAttribute('x', String(x));
       wp.setAttribute('y', String(y));
@@ -303,11 +410,11 @@ function nodeSize(localName) {
   const name = localName.toLowerCase();
   if (name.includes('gateway')) return { w: 50, h: 50 };
   if (name.includes('event')) return { w: 36, h: 36 };
-  return { w: 100, h: 80 };
+  return { w: 155, h: 76 };
 }
 
 function layoutNodes(nodes, outgoing, incoming) {
-  const colWidth = 170;
+  const colWidth = 250;
   const rowHeight = 130;
   const originX = 80;
   const originY = 80;
@@ -352,16 +459,4 @@ function layoutNodes(nodes, outgoing, incoming) {
     });
   }
   return placed;
-}
-
-function edgeWaypoints(src, tgt) {
-  const sx = src.x + src.w;
-  const sy = Math.round(src.y + src.h / 2);
-  const tx = tgt.x;
-  const ty = Math.round(tgt.y + tgt.h / 2);
-  if (Math.abs(sy - ty) < 4) {
-    return [[sx, sy], [tx, ty]];
-  }
-  const mx = Math.round((sx + tx) / 2);
-  return [[sx, sy], [mx, sy], [mx, ty], [tx, ty]];
 }

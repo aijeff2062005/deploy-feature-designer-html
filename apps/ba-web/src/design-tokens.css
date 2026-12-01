@@ -1299,6 +1299,186 @@ body.col-resizing input {
   position: relative;
 }
 
+.bpmn-view-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.bpmn-canvas-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bpmn-canvas-heading [hidden] { display: none; }
+#bpmnSelectionDetails { white-space: pre-line; }
+
+.bpmn-transition-marker {
+  box-sizing: border-box;
+  height: 22px;
+  overflow: hidden;
+  border: 1px solid #7559c8;
+  border-radius: 10px;
+  padding: 1px 6px;
+  background: #f1ecff;
+  color: #432792;
+  font: 600 12px system-ui, sans-serif;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bpmn-condition-marker {
+  border-color: #b8c5d5;
+  background: #fff;
+  color: #26344a;
+  text-overflow: ellipsis;
+}
+
+.bpmn-view-tabs .btn {
+  flex: 0 0 auto;
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bpmn-view-tabs .btn[aria-pressed="true"],
+.bpmn-view-list .btn[aria-pressed="true"] {
+  background: var(--accent-violet);
+  color: #fff;
+}
+
+.bpmn-view-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 16px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.bpmn-view-list .btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  white-space: normal;
+}
+
+.bpmn-view-list small {
+  flex: 0 0 auto;
+}
+
+.bpmn-view-transitions {
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.bpmn-view-transitions summary { cursor: pointer; }
+.bpmn-view-transitions ul { padding-inline-start: 1.3rem; }
+.bpmn-view-transitions li + li { margin-top: 8px; }
+.bpmn-view-transitions small { display: block; }
+
+.bpmn-preview.bpmn-overview { overflow: auto; }
+
+.bpmn-overview-map {
+  display: grid;
+  grid-template-columns: minmax(8rem, auto) minmax(0, 25rem);
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 24px;
+  color: #201846;
+}
+
+.bpmn-overview-root,
+.bpmn-overview-card {
+  border: 1px solid #9582ea;
+  border-radius: 8px;
+  background: #ede8ff;
+  font: inherit;
+  font-weight: 600;
+}
+
+.bpmn-overview-root { padding: 12px; text-align: center; }
+
+.bpmn-overview-branches {
+  display: grid;
+  position: relative;
+}
+
+.bpmn-overview-card {
+  --branch-offset: 32px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 4px var(--branch-offset);
+  padding: 7px 10px;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.bpmn-overview-card::before,
+.bpmn-overview-card::after {
+  position: absolute;
+  content: '';
+  pointer-events: none;
+  background: #7768a2;
+}
+
+.bpmn-overview-card::before {
+  left: calc(-1 * var(--branch-offset));
+  top: 50%;
+  height: 1px;
+  width: var(--branch-offset);
+}
+
+.bpmn-overview-card::after {
+  left: calc(-1 * var(--branch-offset) / 2);
+  width: 1px;
+  top: -6px;
+  bottom: -6px;
+}
+
+.bpmn-overview-branches::before {
+  position: absolute;
+  content: '';
+  top: 50%;
+  width: 16px;
+  height: 1px;
+  background: #7768a2;
+}
+
+.bpmn-overview-card::before { left: -16px; width: 16px; }
+.bpmn-overview-card:only-child::before { left: calc(-1 * var(--branch-offset)); width: var(--branch-offset); }
+.bpmn-overview-card:first-child::after { top: 50%; }
+.bpmn-overview-card:last-child::after { bottom: 50%; }
+.bpmn-overview-card:only-child::after { display: none; }
+.bpmn-overview-card:hover { background: #e1d6ff; }
+.bpmn-overview-card small { display: block; color: #514478; font-size: 11px; }
+.bpmn-overview-marker {
+  display: grid;
+  flex: 0 0 20px;
+  place-items: center;
+  height: 20px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+
+@media (max-width: 680px) {
+  .bpmn-overview-map { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .bpmn-overview-branches::before { display: none; }
+}
+
 .bpmn-preview-wrap.is-expanded {
   position: fixed;
   inset: 0;
