@@ -312,10 +312,6 @@ def build_validation_report(
             lines.append(f"- **{f.get('check_id') or ''} {f['name']}**{page_bit}: {f['detail']}")
             if f.get("suggestion"):
                 lines.append(f"  Gợi ý: {f['suggestion']}")
-        if warnings:
-            lines.append("\n**Warnings:**")
-            for w in warnings:
-                lines.append(f"- {w['name']}: {w['detail']}")
         lines.append(
             "\nWiki findings: sửa **wiki** (hoặc package) rồi **re-Validate**. "
             "BA chat có thể ACK check_id nhưng không overwrite wiki."
@@ -330,10 +326,6 @@ def build_validation_report(
                 "\n**Passed checks:** "
                 + ", ".join(item.get("check_id") or item.get("name") or "" for item in passed_checks)
             )
-        if warnings:
-            lines.append("\n**Warnings (optional — không chặn export):**")
-            for w in warnings:
-                lines.append(f"- {w['name']}: {w['detail']}")
         if evidence:
             lines.append("\n**Wiki evidence (current approved):**")
             shown = evidence[:12]

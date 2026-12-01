@@ -39,3 +39,33 @@ def test_full_rewrite_reply():
     new = "<main>" + "<p>đoạn văn</p>" * 30 + "</main>"
     edit = apply_reply(HTML, new)
     assert edit.rewrite and edit.html == new
+
+
+def test_targeted_edit_layout_drift_requires_selected_targets():
+    from app.workflow.designer import _targeted_edit_layout_drift
+
+    before = {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "elements": [
+            {"key": "btn-cancel", "text": "Yêu cầu hủy phòng & Hoàn tiền", "left": 16, "top": 726, "width": 358, "height": 48},
+            {"key": "title", "text": "Chi tiết phiếu đặt phòng", "left": 16, "top": 20, "width": 200, "height": 28},
+        ],
+    }
+    after = {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "elements": [
+            {"key": "btn-cancel", "text": "Yêu cầu hủy phòng & Hoàn tiền", "left": 16, "top": 832, "width": 358, "height": 48},
+            {"key": "title", "text": "Chi tiết phiếu đặt phòng", "left": 16, "top": 20, "width": 200, "height": 28},
+        ],
+    }
+
+    # Text-only screen edit (no selected element): moving the requested button is allowed.
+    assert _targeted_edit_layout_drift(before, after, []) == []
+
+    # Selected element edit: moving the selected button is allowed, while moving untargeted title is flagged.
+    assert _targeted_edit_layout_drift(before, after, [{"text": "Yêu cầu hủy phòng & Hoàn tiền"}]) == []
+    drifted = _targeted_edit_layout_drift(before, after, [{"text": "Chi tiết phiếu đặt phòng"}])
+    assert len(drifted) == 1
+    assert drifted[0]["text"] == "Yêu cầu hủy phòng & Hoàn tiền"

@@ -200,7 +200,7 @@ function Frame({
                     ref={frameRef}
                     title="screen"
                     sandbox="allow-scripts allow-forms allow-popups"
-                    srcDoc={doc}
+                    srcDoc={noScrollDoc(doc)}
                     style={{ width, height, transform: `scale(${scale})` }}
                 />
             </div>
@@ -308,7 +308,7 @@ function ExportMenu({ screen, state }: { screen?: Screen; state: string }) {
 
 /** Hide scrollbars without overflow:hidden so scrollHeight stays accurate. */
 function noScrollDoc(doc: string): string {
-    const tag = "<style>html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important}html,body{scrollbar-width:none!important}</style>";
+    const tag = "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
     return doc.includes("</head>") ? doc.replace("</head>", `${tag}</head>`) : tag + doc;
 }
 

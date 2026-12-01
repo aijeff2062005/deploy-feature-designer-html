@@ -191,3 +191,83 @@ def test_wf_merge_preserves_active_br_refs_on_rewrite() -> None:
     saved = ctx.state["artifacts"]["workflow"]["workflow_md_content"]
     assert "BR-VELO-AUTH-002" in saved
     assert "BR-VELO-AUTH-003" in saved
+
+
+def test_wf_extractor_inject_does_not_short_circuit_duplicate_handoffs() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_extractor_inject
+
+    md = (
+        "## Main Flow\n\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+        "| **Step 1** | `ACT-GUEST` | Open | `BR-01` | `None` |\n"
+        "| **Step 2** | `ACT-GUEST` | Click | `BR-01` | `None` |\n"
+        "| **Step 3** | `ACT-SYS` | Finish | `BR-01` | `None -> ES-01` |\n\n"
+        "## End States\n\n"
+        "| ID | Description | Branch Condition |\n"
+        "| :--- | :--- | :--- |\n"
+        "| **`ES-01`** | Checked In | Branch 1 |\n"
+        "| **`ES-04`** | Cancelled | Branch 2 |\n"
+    )
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 2,
+            "artifacts": {
+                "feature_definition": {
+                    "continuity": {
+                        "has_successor": True,
+                        "handoffs": [
+                            {"exit_state_id": "SEC-01-EXIT-01", "workflow_end_state_id": "ES-01"},
+                            {"exit_state_id": "SEC-01-EXIT-01", "workflow_end_state_id": "ES-01"},
+                        ],
+                    }
+                },
+                "workflow": {},
+            },
+            "sections_status": {"workflow": "in_progress"},
+        }
+    )
+    req = SimpleNamespace(
+        contents=[types.Content(role="user", parts=[types.Part(text=md)])],
+        config=types.GenerateContentConfig(),
+    )
+    result = asyncio.run(wf_extractor_inject(ctx, req))
+    assert result is None
+    assert "ES-04" in ctx.state["artifacts"]["workflow"]["workflow_md_content"]
+
+
+def test_build_validation_report_omits_optional_warnings() -> None:
+    from agents.sub_graph.validation_agent.logic import build_validation_report
+
+    warnings = [
+        {"name": "Actor completeness", "detail": "Actor ACT-SYS chưa có Use Case nào"},
+        {"name": "Wiki coverage gap", "detail": "Wiki im lặng về User Story US-01"},
+        {"name": "Open Question tham khảo", "detail": "OQ-001: chưa được trả lời."},
+    ]
+    passed_checks = [{"check_id": "V-02", "name": "Actor check"}]
+
+    passed_report = build_validation_report(
+        state={"feature_title": "Test Feature", "artifacts": {}},
+        failed=[],
+        warnings=warnings,
+        evidence=[],
+        passed_checks=passed_checks,
+    )
+    assert "Warnings (optional" not in passed_report["agent_response"]
+    assert "Actor completeness" not in passed_report["agent_response"]
+    assert "Wiki coverage gap" not in passed_report["agent_response"]
+    assert "Open Question tham khảo" not in passed_report["agent_response"]
+    assert "Passed checks:" in passed_report["agent_response"]
+
+    failed_report = build_validation_report(
+        state={"feature_title": "Test Feature", "artifacts": {}},
+        failed=[{"check_id": "V-01", "name": "Missing flow", "detail": "Flow empty"}],
+        warnings=warnings,
+        evidence=[],
+        passed_checks=passed_checks,
+    )
+    assert "**Warnings:**" not in failed_report["agent_response"]
+    assert "Actor completeness" not in failed_report["agent_response"]
+    assert "Missing flow" in failed_report["agent_response"]
