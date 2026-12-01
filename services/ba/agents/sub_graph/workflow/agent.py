@@ -532,6 +532,37 @@ async def wf_discussion_inject(
     )
 
 
+_WF_CONN_TRANSLATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(.+?) references missing Step (.+?)\.?$"), r"\1 đang trỏ tới Step \2 không tồn tại"),
+    (re.compile(r"^(.+?) references missing (.+?)\.?$"), r"\1 đang trỏ tới \2 không tồn tại"),
+    (re.compile(r"^(.+?) has no explicit source Step\.?$"), r"\1 chưa có Source Step (bước nguồn) rõ ràng"),
+    (re.compile(r"^The last (.+?) action has no explicit Step/AF/EX/ES destination\.?$"), r"Bước cuối của \1 chưa có điểm đích (Step/AF/EX/ES) rõ ràng"),
+    (re.compile(r"^(.+?) has no explicit return Step or terminal destination\.?$"), r"\1 chưa có bước quay lại hoặc End State đích rõ ràng"),
+    (re.compile(r"^(.+?) has no explicit terminal branch condition\.?$"), r"\1 chưa có điều kiện nhánh kết thúc rõ ràng"),
+    (re.compile(r"^Duplicate Workflow ID:\s*(.+?)\.?$"), r"Trùng mã Workflow ID: \1"),
+    (re.compile(r"^Unresolved connection:\s*(.+?)\.?$"), r"Kết nối chưa hợp lệ: \1"),
+)
+
+
+def _format_wf_connection_issue_vi(raw: str) -> str:
+    text = raw.strip().rstrip(".")
+    for pattern, repl in _WF_CONN_TRANSLATIONS:
+        if pattern.match(text):
+            return pattern.sub(repl, text)
+    return text
+
+
+def _format_wf_f7_detail_vi(detail: str, limit: int = 8) -> list[str]:
+    raw_detail = str(detail or "Cần sửa nguồn/đích của các nhánh.").strip()
+    parts = [p.strip() for p in raw_detail.split(". ") if p.strip()]
+    if not parts:
+        return [raw_detail]
+    bullets = [_format_wf_connection_issue_vi(part) for part in parts[:limit]]
+    if len(parts) > limit:
+        bullets.append(f"... và còn {len(parts) - limit} lỗi tương tự")
+    return bullets
+
+
 async def wf_change_review_after(
     callback_context: CallbackContext, llm_response: LlmResponse
 ) -> None:
@@ -549,23 +580,31 @@ async def wf_change_review_after(
         return
 
     lines: list[str] = []
+    wf_f7_already_listed = False
     if review_is_current:
         failed = review.get("failed_checks") or []
-        lines.append("\n\n**Deterministic Workflow package review:**")
+        lines.append("\n\n**Kết quả kiểm tra Workflow:**")
         if failed:
-            lines.append("Required checks remain; do not advance or validate:")
+            lines.append("Còn các lỗi bắt buộc cần xử lý trước khi hoàn tất/Validate:")
             for finding in failed:
-                lines.append(
-                    f"- **{finding.get('check_id', '')} {finding.get('name', '')}:** "
-                    f"{finding.get('detail', '')}"
-                )
+                check_id = str(finding.get("check_id") or "")
+                if check_id == "WF-F7":
+                    wf_f7_already_listed = True
+                    lines.append("- **WF-F7 Kết nối luồng BPMN (chưa thể sinh BPMN):**")
+                    for item in _format_wf_f7_detail_vi(str(finding.get("detail") or "")):
+                        lines.append(f"  - {item}")
+                else:
+                    lines.append(
+                        f"- **{check_id} {finding.get('name', '')}:** "
+                        f"{finding.get('detail', '')}"
+                    )
                 if finding.get("suggestion"):
-                    lines.append(f"  Suggestion: {finding['suggestion']}")
+                    lines.append(f"  Gợi ý: {finding['suggestion']}")
         else:
-            lines.append("No blocking package findings were detected. This is not a completed Validate run.")
+            lines.append("Không phát hiện lỗi chặn nào trong gói Workflow hiện tại (lưu ý: đây chưa phải kết quả chạy Validate).")
         preserved = review.get("preserved_workflows") or []
         if preserved:
-            lines.append("Other workflow blocks preserved: " + ", ".join(f"`{item}`" for item in preserved) + ".")
+            lines.append("Các khối workflow khác được giữ nguyên: " + ", ".join(f"`{item}`" for item in preserved) + ".")
 
     if oq_sync_is_current:
         questions = {
@@ -573,31 +612,67 @@ async def wf_change_review_after(
             for item in (state.get("open_questions") or [])
             if isinstance(item, dict)
         }
-        lines.append("\n\n**Open Question sync status (from saved state):**")
+        lines.append("\n\n**Trạng thái đồng bộ Open Question:**")
         for oq_id in explicit_oq_ids:
             item = questions.get(str(oq_id).upper(), {})
             status = str(item.get("status") or "open").lower()
             sync_status = str(item.get("sync_status") or "").lower()
             label = (
-                "resolved and synchronized"
+                "đã chốt và đồng bộ"
                 if status == "resolved" and sync_status == "verified"
-                else f"status={status}, sync={sync_status or 'not verified'}"
+                else f"trạng thái={status}, đồng bộ={sync_status or 'chưa xác nhận'}"
             )
             lines.append(f"- {oq_id}: {label}")
 
     structural = (state.get("flags", {}).get("wf") or {}).get("WF-F7") or {}
-    if str(structural.get("status") or "").upper() == "FAIL":
-        # Model prose must not contradict authoritative saved-state checks.
-        llm_response.content.parts = [types.Part(text=(
-            "Workflow đã lưu còn lỗi kết nối, chưa thể hoàn tất hoặc sinh BPMN.\n\n"
-            + str(structural.get("detail") or "Cần sửa nguồn/đích của các nhánh.")
-        ))]
-        return
+    wf_f7_failed = str(structural.get("status") or "").upper() == "FAIL"
+    if wf_f7_failed and not wf_f7_already_listed:
+        lines.append("\n\n**Lưu ý lỗi kết nối Workflow (`WF-F7` — chưa thể sinh BPMN):**")
+        for item in _format_wf_f7_detail_vi(str(structural.get("detail") or "")):
+            lines.append(f"- {item}")
     if not lines:
         return
-    llm_response.content.parts[0].text = (
-        (llm_response.content.parts[0].text or "") + "\n".join(lines)
-    )
+
+    base_text = llm_response.content.parts[0].text or ""
+    if base_text.lstrip().startswith("Workflow đã lưu còn lỗi kết nối, chưa thể hoàn tất hoặc sinh BPMN."):
+        choice_marker = "<!-- AGENT_CHOICES_JSON:"
+        choice_idx = base_text.find(choice_marker)
+        choice_tail = f"\n\n{base_text[choice_idx:]}" if choice_idx != -1 else ""
+        base_text = (
+            "Tôi đã kiểm tra lại Workflow hiện tại; vẫn còn một số nhánh chưa có bước nguồn (`Source Step`) "
+            "hoặc điểm đích (`Target`) tường minh nên chưa thể sinh sơ đồ BPMN."
+            + choice_tail
+        )
+    extra_block = "\n".join(lines)
+    choice_marker = "<!-- AGENT_CHOICES_JSON:"
+    marker_idx = base_text.find(choice_marker)
+    if marker_idx != -1:
+        prose = base_text[:marker_idx].rstrip()
+        choice_tail = base_text[marker_idx:]
+        updated_text = f"{prose}{extra_block}\n\n{choice_tail}"
+    else:
+        updated_text = f"{base_text}{extra_block}"
+        if wf_f7_failed:
+            wf_f7_choice = json.dumps(
+                {
+                    "question": "Bạn muốn xử lý lỗi kết nối các nhánh Workflow (WF-F7) như thế nào?",
+                    "multi": False,
+                    "options": [
+                        {
+                            "label": "Phương án 1: Để agent tự bổ sung Source Step và điểm đích cho các nhánh bị thiếu",
+                            "value": "Hãy tự động rà soát và bổ sung đầy đủ Source Step, Target và End State còn thiếu cho các nhánh bị lỗi kết nối WF-F7 trong workflow.",
+                            "recommended": True,
+                        },
+                        {
+                            "label": "Phương án 2: Tôi sẽ tự mô tả lại nguồn và đích cho từng nhánh",
+                            "value": "Tôi muốn tự mô tả lại Source Step và điểm đích cho từng nhánh bị lỗi kết nối.",
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+            )
+            updated_text = f"{updated_text}\n\n<!-- AGENT_CHOICES_JSON:{wf_f7_choice} -->"
+    llm_response.content.parts[0].text = updated_text
 
 
 _wf_prompt = (
@@ -619,6 +694,10 @@ _wf_extractor = LlmAgent(
         "Khi user yêu cầu sửa lỗi Validation/Review hoặc chọn phương án `Sửa ...` / `Bổ sung ...` (hoặc có mục trong `FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS` như thiếu tham chiếu BR trong workflow `V-02` hoặc thiếu End State `WF-F6`), BẮT BUỘC phải tổng hợp và chèn đầy đủ các bước/nhánh/BR Ref/End State còn thiếu từ `BUSINESS RULES` và `FEATURE DEFINITION` vào workflow ngay trong lượt này. "
         "Chỉ dùng MỘT trong hai cách: hoặc `workflow_patches`, hoặc `workflow_md_content` — KHÔNG trả đồng thời cả hai. Nếu dùng `workflow_patches`, `append_to_section` CHỈ chứa tên tiêu đề ngắn (vd `'Alternative Flows'`, `'End States'`), còn các dòng bảng mới đặt trong `replace`. Nếu thay đổi nhiều nơi hoặc thêm nhánh mới, ưu tiên trả toàn bộ `workflow_md_content` đầy đủ. "
         "Artifact workflow có thể chứa NHIỀU workflow. Khi sửa một WF-ID bằng `workflow_md_content`, phải giữ nguyên đầy đủ mọi WF-ID khác và mọi bước/BR Ref hiện có; không được thay toàn bộ artifact bằng riêng luồng đang sửa. "
+        "Khi sửa lỗi kết nối `WF-F7` hoặc người dùng yêu cầu bổ sung `Source Step` / `Target` / `End State`, BẮT BUỘC chuẩn hóa các bảng nhánh sang định dạng kết nối tường minh gồm: "
+        "`## Alternative Flows` (`| ID | Source Step | Branch Condition | Target |`), "
+        "`## Exception Flows` (`| ID | Source Step | Branch Condition | Handling | Target | BR |`), "
+        "và `## End States` (`| ID | Source Step | Branch Condition | End State |`), đảm bảo mọi `Source Step` và `Target` đều trỏ đúng tới ID `Step ...` / `AF-...` / `EX-...` / `ES-...` đã khai báo. "
         "Với Workflow chưa có bảng kết nối tường minh, dùng định dạng bảng Markdown 5 cột: "
         "`Step | Actor | Action | BR | Gateway` "
         "(BẮT BUỘC dùng đúng tiêu đề `## Main Flow`, `## Exception Flows`, `## End States`; TUYỆT ĐỐI KHÔNG sao chép block `=== FEATURE DEFINITION ===`, KHÔNG dùng mã flag như `WF-F6` làm tiêu đề bảng Main Flow, và KHÔNG viết Exception Flows dưới dạng tiêu đề con #### + gạch đầu dòng; End States dùng bảng `| ID | Description | Branch Condition |`). "
