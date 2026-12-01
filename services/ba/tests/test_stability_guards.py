@@ -271,3 +271,81 @@ def test_build_validation_report_omits_optional_warnings() -> None:
     assert "**Warnings:**" not in failed_report["agent_response"]
     assert "Actor completeness" not in failed_report["agent_response"]
     assert "Missing flow" in failed_report["agent_response"]
+
+
+def test_wf_change_review_after_preserves_prose_and_choices_on_wf_f7_fail() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_change_review_after
+
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 3,
+            "_ba_change_review": {
+                "edited_section": "workflow",
+                "turn": 3,
+                "failed_checks": [
+                    {
+                        "check_id": "WF-F7",
+                        "name": "Workflow BPMN connections",
+                        "detail": "Step 4 references missing AF-11. AF-01 has no explicit source Step.",
+                    }
+                ],
+            },
+            "flags": {
+                "wf": {
+                    "WF-F7": {
+                        "status": "FAIL",
+                        "detail": "Step 4 references missing AF-11. AF-01 has no explicit source Step.",
+                    }
+                }
+            },
+        }
+    )
+    original_prose = "Tôi đã cập nhật xong các bước xử lý chính cho workflow."
+    resp = SimpleNamespace(
+        content=types.Content(role="model", parts=[types.Part(text=original_prose)])
+    )
+
+    asyncio.run(wf_change_review_after(ctx, resp))
+    out = resp.content.parts[0].text
+    assert original_prose in out
+    assert "Kết quả kiểm tra Workflow:" in out
+    assert "AF-01 chưa có Source Step" in out
+    assert "Step 4 đang trỏ tới AF-11 không tồn tại" in out
+    assert "Lưu ý lỗi kết nối Workflow" not in out
+    assert out.rstrip().endswith("-->")
+    assert "<!-- AGENT_CHOICES_JSON:" in out
+
+
+def test_wf_change_review_after_strips_parroted_english_wf_f7_dump() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_change_review_after
+
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 4,
+            "flags": {
+                "wf": {
+                    "WF-F7": {
+                        "status": "FAIL",
+                        "detail": "AF-01 has no explicit source Step.",
+                    }
+                }
+            },
+        }
+    )
+    parroted = (
+        "Workflow đã lưu còn lỗi kết nối, chưa thể hoàn tất hoặc sinh BPMN.\n\n"
+        "AF-01 has no explicit source Step."
+    )
+    resp = SimpleNamespace(
+        content=types.Content(role="model", parts=[types.Part(text=parroted)])
+    )
+
+    asyncio.run(wf_change_review_after(ctx, resp))
+    out = resp.content.parts[0].text
+    assert "has no explicit source Step" not in out
+    assert "AF-01 chưa có Source Step" in out
+    assert "<!-- AGENT_CHOICES_JSON:" in out
