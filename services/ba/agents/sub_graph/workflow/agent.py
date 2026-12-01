@@ -375,7 +375,29 @@ async def wf_extractor_inject(
                 )
             )
             await wf_merge_callback(callback_context, resp)
-            return resp
+            handoffs = (
+                ((callback_context.state.get("artifacts") or {}).get("feature_definition") or {})
+                .get("continuity", {})
+                .get("handoffs")
+                or []
+            )
+            end_state_ids = {
+                str(e).strip().casefold()
+                for e in (parsed_steps.get("end_state_ids") or [])
+                if str(e).strip()
+            }
+            mapped_ids = [
+                str(h.get("workflow_end_state_id") or "").strip().casefold()
+                for h in handoffs
+                if isinstance(h, dict)
+            ]
+            handoffs_ready = not handoffs or (
+                len(mapped_ids) == len(handoffs)
+                and all(mid and mid in end_state_ids for mid in mapped_ids)
+                and len(set(mapped_ids)) == len(mapped_ids)
+            )
+            if handoffs_ready:
+                return resp
 
     wf = trim_workflow(callback_context.state.get("artifacts", {}).get("workflow", {}))
     br = trim_business_rules(
@@ -529,7 +551,6 @@ async def wf_change_review_after(
     lines: list[str] = []
     if review_is_current:
         failed = review.get("failed_checks") or []
-        warnings = review.get("warnings") or []
         lines.append("\n\n**Deterministic Workflow package review:**")
         if failed:
             lines.append("Required checks remain; do not advance or validate:")
@@ -542,19 +563,6 @@ async def wf_change_review_after(
                     lines.append(f"  Suggestion: {finding['suggestion']}")
         else:
             lines.append("No blocking package findings were detected. This is not a completed Validate run.")
-        if warnings:
-            lines.append("Warnings:")
-            for finding in warnings:
-                lines.append(
-                    f"- **{finding.get('check_id', '')} {finding.get('name', '')}:** "
-                    f"{finding.get('detail', '')}"
-                )
-        structural = (state.get("flags", {}).get("wf") or {}).get("WF-F7") or {}
-        if str(structural.get("status") or "").upper() in {"WARNING", "FAIL"}:
-            lines.append(
-                "BPMN connection review: "
-                + str(structural.get("detail") or "Route references need clarification.")
-            )
         preserved = review.get("preserved_workflows") or []
         if preserved:
             lines.append("Other workflow blocks preserved: " + ", ".join(f"`{item}`" for item in preserved) + ".")

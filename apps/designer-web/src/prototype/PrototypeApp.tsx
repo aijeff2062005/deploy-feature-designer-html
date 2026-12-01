@@ -474,7 +474,10 @@ export function PrototypeApp() {
                                                 className="proto-device-iframe"
                                                 title={activeScreen.name}
                                                 sandbox="allow-scripts"
-                                                srcDoc={iframeDoc}
+                                                srcDoc={activeScreen.platform === "desktop" ? iframeDoc : (() => {
+                                                    const tag = "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
+                                                    return iframeDoc.includes("</head>") ? iframeDoc.replace("</head>", `${tag}</head>`) : tag + iframeDoc;
+                                                })()}
                                             />
                                         </div>
                                     )}

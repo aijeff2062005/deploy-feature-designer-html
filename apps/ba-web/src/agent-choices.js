@@ -78,17 +78,27 @@ export function extractAgentChoices(text) {
 }
 
 const PROCEDURAL_QUESTION_RE = /(chạy\s+validate|xác nhận\s+.*validate|preview\s*bpmn|xem\s+.*bpmn|chuyển\s+sang\s+sec|xuất\s+tài\s+liệu|bàn\s+giao\s+designer)/i;
+const OPEN_QUESTION_CHOICE_RE = /(open\s*question|\boq[-\s]?\d+\b|câu\s+hỏi\s+tồn\s+đọng|chốt\s+oq)/i;
 const BUSINESS_SIGNAL_RE = /(pnr|pin|voucher|giá|phí|hết hạn|khóa|lỗi|thanh toán|chiết khấu|quy tắc|actor|luồng|điều kiện|xử lý|trạng thái)/i;
 
-export function isProceduralChoicePrompt(batch) {
+export function isProceduralChoicePrompt(batch, fullMsgText = '') {
   const questions = Array.isArray(batch?.questions) ? batch.questions : [];
   if (!questions.length) return false;
+  const msgBody = stripAgentChoicesTag(fullMsgText);
+  const oqMatch = msgBody.match(/(?:Open\s+Questions\s*\(OQ\)|(?:^|\n)\s*\d+\.\s*OQ-\d+)/i);
+  const oqSectionText = oqMatch && typeof oqMatch.index === 'number' ? msgBody.slice(oqMatch.index) : '';
   return questions.every((q) => {
     const text = String(q?.question || '');
     const optText = (q?.options || []).map((o) => `${o.label} ${o.value}`).join(' ');
     const looksProcedural = PROCEDURAL_QUESTION_RE.test(text) || PROCEDURAL_QUESTION_RE.test(optText);
+    const looksOpenQuestion = OPEN_QUESTION_CHOICE_RE.test(text);
     const hasBusinessDecision = BUSINESS_SIGNAL_RE.test(text);
-    return looksProcedural && !hasBusinessDecision;
+    const matchesOqSection = Boolean(
+      oqSectionText &&
+      text.length >= 12 &&
+      oqSectionText.toLowerCase().includes(text.slice(0, 28).toLowerCase())
+    );
+    return (looksProcedural && !hasBusinessDecision) || looksOpenQuestion || matchesOqSection;
   });
 }
 
@@ -133,7 +143,7 @@ export function isUpdateChoice(text) {
   return UPDATE_ACTION_RE.test(value);
 }
 
-const FIX_LIST_CUE_RE = /(cần sửa|cần khắc phục|vấn đề sau|cần xử lý|cần cập nhật|cần điều chỉnh|lỗi hiện tại|cần hoàn thiện)/i;
+const FIX_LIST_CUE_RE = /(?:lỗi\s+(?:cần\s+sửa|hiện\s+tại)|cần\s+(?:sửa|khắc\s+phục|xử\s+lý|điều\s+chỉnh|hoàn\s+thiện)|vấn\s+đề\s+sau)/i;
 const SUGGESTION_CUE_RE = /(gợi ý|còn thiếu|cần xem xét|cần bổ sung|nên bổ sung|đề xuất|khuyến nghị|thiếu sót)/i;
 const COMPLETED_ACTION_CUE_RE = /(tôi đã\s+(?:rà soát|thực hiện|cập nhật|bổ sung|sửa|hoàn tất|chỉnh sửa|thêm)|đã thực hiện các cập nhật|dưới đây là nội dung\s+.*đã được cập nhật|các cập nhật đã thực hiện)/i;
 const DETERMINISTIC_SPLIT_RE = /\n?\*\*Deterministic\b[\s\S]*?\bpackage review:\*\*/i;
@@ -205,12 +215,32 @@ export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagVal
     }
   }
 
-  if (options.length === 0 && text) {
+  const hasAnyFailFlag = Boolean(
+    rawFlagValues &&
+    typeof rawFlagValues === 'object' &&
+    Object.values(rawFlagValues).some((raw) => {
+      const st = String(typeof raw === 'object' && raw ? raw.status : raw || '').toUpperCase();
+      return st === 'FAIL' || st === 'NOT_YET_REASONABLE';
+    })
+  );
+  const TRIVIAL_EMPTY_PASS_IDS = new Set(['FD-F5', 'BR-F4', 'UC-F5']);
+  const hasSubstantivePass = Boolean(
+    rawFlagValues &&
+    typeof rawFlagValues === 'object' &&
+    Object.entries(rawFlagValues).some(
+      ([fid, raw]) =>
+        !TRIVIAL_EMPTY_PASS_IDS.has(String(fid).replace(/_/g, '-').toUpperCase()) &&
+        String(typeof raw === 'object' && raw ? raw.status : raw || '').toUpperCase() === 'PASS',
+    )
+  );
+
+  if (options.length === 0 && text && (hasAnyFailFlag || hasSubstantivePass)) {
     const lines = text.split('\n');
     let captureMode = null;
     for (const line of lines) {
       const trimmed = line.trim();
       const isHeading = /^#{1,4}\s+/.test(trimmed) || /^\*\*\d+[.)]\s+/.test(trimmed);
+      const isBullet = /^\s*[-*•]\s+/.test(line);
       if (COMPLETED_ACTION_CUE_RE.test(trimmed)) {
         // The prose before this line was explaining what the agent already fixed in this turn.
         if (captureMode === 'fix') {
@@ -221,11 +251,11 @@ export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagVal
         captureMode = null;
         continue;
       }
-      if (FIX_LIST_CUE_RE.test(trimmed)) {
+      if (!isBullet && FIX_LIST_CUE_RE.test(trimmed)) {
         captureMode = 'fix';
         continue;
       }
-      if (SUGGESTION_CUE_RE.test(trimmed)) {
+      if (!isBullet && SUGGESTION_CUE_RE.test(trimmed)) {
         captureMode = 'suggest';
         continue;
       }
@@ -256,7 +286,7 @@ export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagVal
     }
   }
 
-  if (options.length === 0 && text && FIX_LIST_CUE_RE.test(text) && !COMPLETED_ACTION_CUE_RE.test(text)) {
+  if (options.length === 0 && hasAnyFailFlag && text && FIX_LIST_CUE_RE.test(text) && !COMPLETED_ACTION_CUE_RE.test(text)) {
     const lines = text.split('\n');
     for (const line of lines) {
       const m = line.match(/^\s*\d+[.)]\s+(.+)$/);
@@ -271,14 +301,11 @@ export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagVal
   }
 
   if (options.length === 0 && Array.isArray(secFlags) && rawFlagValues && typeof rawFlagValues === 'object') {
-    const hasAnyPass = Object.values(rawFlagValues).some(
-      (raw) => String(typeof raw === 'object' && raw ? raw.status : raw || '').toUpperCase() === 'PASS',
-    );
     for (const flag of secFlags) {
       const raw = rawFlagValues[flag.id];
       const status = String(typeof raw === 'object' && raw ? raw.status : raw || '').toUpperCase();
       const isFail = status === 'FAIL' || status === 'NOT_YET_REASONABLE';
-      const isMissingBlockerAfterInput = hasAnyPass && status === 'MISSING_VALUE' && flag.severity === 'blocker';
+      const isMissingBlockerAfterInput = hasSubstantivePass && status === 'MISSING_VALUE' && flag.severity === 'blocker';
       if (!isFail && !isMissingBlockerAfterInput) continue;
       const detail = cleanText(typeof raw === 'object' && raw ? raw.detail : '').replace(/`+/g, '').slice(0, 220);
       const label = cleanText(flag.label || flag.id);
@@ -313,7 +340,7 @@ export function extractFeedbackFixChoices(lastMsgText, secFlags = [], rawFlagVal
   };
 }
 
-const LOCAL_DISMISS_RE = /(?:để tôi tự|tôi sẽ tự|tôi tự\s+(?:làm|sửa|chỉnh|kiểm tra|xem|cập nhật|bổ sung)|không,\s*tôi\s+(?:sẽ\s+)?tự|không cần\b)/i;
+const LOCAL_DISMISS_RE = /(?:để tôi tự|tôi sẽ tự|tôi tự\s+(?:làm|sửa|chỉnh|kiểm tra|xem|cập nhật|bổ sung)|không,\s*tôi\s+(?:sẽ\s+)?tự|^(?:không|không cần|thôi)\b|không cần\s+(?:sửa|làm|cập nhật|bổ sung|thêm|chỉnh|agent)\b)/i;
 
 export function isLocalDismissChoice(text) {
   return LOCAL_DISMISS_RE.test(String(text || '').trim());

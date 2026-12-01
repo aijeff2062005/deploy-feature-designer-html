@@ -775,7 +775,7 @@ function renderSpecOutput(wsEl, payload, emptyHint) {
 }
 
 function renderBpmnXmlWorkspace(wsEl, data, state) {
-  if (state.status === 'locked') {
+  if (state.status === 'locked' && !data.bpmn_xml_content) {
     wsEl.innerHTML = emptyWorkspaceHint('BPMN mở sau khi hoàn tất tuần tự FD → BR → WF → UC.');
     return;
   }
@@ -869,15 +869,15 @@ function renderBpmnWorkspace(wsEl, data, state) {
   const centerStage = document.getElementById('bpmnCenterStage');
   const chatStream = document.getElementById('chatStream');
   const chatPanel = document.querySelector('main.chat-panel');
-  const isBpmnCenter = state.status !== 'locked';
+  const xml = data.bpmn_xml_content || '';
+  const isBpmnCenter = state.status !== 'locked' || Boolean(xml);
   if (centerStage) centerStage.hidden = !isBpmnCenter;
   if (chatStream) chatStream.hidden = isBpmnCenter;
   if (chatPanel) chatPanel.classList.toggle('bpmn-center-mode', isBpmnCenter);
-  if (state.status === 'locked') {
+  if (!isBpmnCenter) {
     wsEl.innerHTML = emptyWorkspaceHint('BPMN is available after FD, BR, WF, and UC are complete.');
     return;
   }
-  const xml = data.bpmn_xml_content || '';
   if (centerStage) centerStage.innerHTML = `
     <div class="bpmn-center-heading">BPMN diagram</div>
     ${xml ? '<div class="bpmn-preview" id="bpmnPreviewCanvas" role="img" aria-label="BPMN diagram preview"></div>' : emptyWorkspaceHint('BPMN has not been generated yet. Complete UC, then choose Regenerate diagram or Export BPMN.')}
@@ -1548,8 +1548,8 @@ function renderChecklist() {
     visibleFlags.length > 0 ? formatFlagProgressCompact(sec, flagValues) : 'N/A';
 }
 
-const CHOICE_DISMISSED_KEY = 'ba.dismissedChoices.v2';
-const CHOICE_LAST_QUESTION_KEY = 'ba.lastChoiceQuestion.v2';
+const CHOICE_DISMISSED_KEY = 'ba.dismissedChoices.v3';
+const CHOICE_LAST_QUESTION_KEY = 'ba.lastChoiceQuestion.v3';
 
 function readJsonStorage(key, fallback) {
   try {
@@ -1569,10 +1569,15 @@ function writeJsonStorage(key, value) {
 }
 
 const dismissedChoiceKeys = new Set(readJsonStorage(CHOICE_DISMISSED_KEY, []));
+const sessionDismissedChoiceKeys = new Set();
 const lastAnsweredQuestionBySec = readJsonStorage(CHOICE_LAST_QUESTION_KEY, {});
 let activeChoiceState = { key: '', answers: {}, pendingConfirmText: '', minimized: false };
 
-function markChoiceHandled(msgKey, secId, signature) {
+function markChoiceHandled(msgKey, secId, signature, { sessionOnly = false } = {}) {
+  if (sessionOnly) {
+    sessionDismissedChoiceKeys.add(msgKey);
+    return;
+  }
   dismissedChoiceKeys.add(msgKey);
   writeJsonStorage(CHOICE_DISMISSED_KEY, Array.from(dismissedChoiceKeys).slice(-100));
   if (secId && signature) {
@@ -1610,13 +1615,19 @@ function renderSectionActionBar() {
 
   if (sec.id === 'workflow' && sectionStates.workflow?.data?.workflow_md_content) {
     const bpmnIdx = SECTIONS.findIndex((s) => s.id === 'bpmn_reference');
-    if (bpmnIdx >= 0) {
-      actions.push({
-        label: 'Xem sơ đồ BPMN',
-        tone: 'secondary',
-        onClick: () => void selectSection(bpmnIdx),
-      });
-    }
+    const canOpenBpmn = bpmnIdx >= 0 && (sectionStates.bpmn_reference?.status !== 'locked' || hasBpmnXml());
+    actions.push({
+      label: 'Xem sơ đồ BPMN',
+      tone: 'secondary',
+      onClick: () => {
+        if (canOpenBpmn) {
+          void selectSection(bpmnIdx);
+        } else {
+          chatInput.value = 'Hãy preview sơ đồ BPMN từ Workflow hiện tại.';
+          void handleSendWithAction();
+        }
+      },
+    });
   }
 
   const allTier1Done = TIER1_IDS.every((id) => sectionStates[id]?.status === 'completed');
@@ -1677,6 +1688,7 @@ function renderAgentChoiceCard() {
   if (
     !lastMsg ||
     lastMsg.sender !== 'agent' ||
+    sec.id === 'open_questions' ||
     isSending ||
     remotePending ||
     streamingMsg ||
@@ -1688,14 +1700,21 @@ function renderAgentChoiceCard() {
   }
 
   const msgKey = `${sessionId || ''}:${sec.id}:${messages.length}:${String(lastMsg.text || '').slice(0, 64)}`;
-  if (dismissedChoiceKeys.has(msgKey)) {
+  const hasBlockingReview = /Required checks remain/i.test(lastMsg.text);
+  const isDismissed = hasBlockingReview ? sessionDismissedChoiceKeys.has(msgKey) : dismissedChoiceKeys.has(msgKey);
+  if (isDismissed) {
     card.hidden = true;
     card.innerHTML = '';
     return;
   }
 
   let batch = extractAgentChoices(lastMsg.text);
-  if (!batch || isProceduralChoicePrompt(batch)) {
+  const isCompletedOqOnly = Boolean(
+    isTier1Completed &&
+    !hasBlockingReview &&
+    /(?:\bOQ-\d+\b|Open\s+Questions\s*\(OQ\)|câu\s+hỏi\s+tồn\s+đọng)/i.test(lastMsg.text)
+  );
+  if (!batch || isProceduralChoicePrompt(batch, lastMsg.text)) {
     batch = extractFeedbackFixChoices(
       lastMsg.text,
       isTier1Completed ? [] : sec.flags,
@@ -1716,7 +1735,8 @@ function renderAgentChoiceCard() {
   );
   if (
     !batch ||
-    isProceduralChoicePrompt(batch) ||
+    isCompletedOqOnly ||
+    isProceduralChoicePrompt(batch, lastMsg.text) ||
     justSubmittedSameFix ||
     ((!isFixFallback || !hasUnresolvedSecFail) && lastAnsweredQuestionBySec[sec.id] === batch.signature)
   ) {
@@ -1751,7 +1771,7 @@ function renderAgentChoiceCard() {
   };
 
   const dismissCard = () => {
-    markChoiceHandled(msgKey, sec.id, batch.signature);
+    markChoiceHandled(msgKey, sec.id, batch.signature, { sessionOnly: hasBlockingReview });
     activeChoiceState.pendingConfirmText = '';
     activeChoiceState.minimized = false;
     card.hidden = true;
@@ -2716,7 +2736,8 @@ function updateGlobalProgress() {
 
 async function selectSection(idx) {
   const sec = SECTIONS[idx];
-  if (sectionStates[sec.id].status === 'locked') return;
+  const canPreviewLockedBpmn = sec.id === 'bpmn_reference' && hasBpmnXml();
+  if (sectionStates[sec.id].status === 'locked' && !canPreviewLockedBpmn) return;
 
   activeSectionIndex = idx;
   try { localStorage.setItem(activeSectionStorageKey(sessionId), sec.id); } catch { /* storage may be unavailable */ }

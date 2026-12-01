@@ -67,6 +67,9 @@ def _targeted_edit_change_ratio(before: str, after: str) -> float:
 def _targeted_edit_layout_drift(
     before: dict[str, Any], after: dict[str, Any], target_elements: list[dict[str, str]],
 ) -> list[dict[str, Any]]:
+    # Without explicit selected elements, any layout change could be the requested element itself.
+    if not target_elements:
+        return []
     before_items = {item.get("key"): item for item in before.get("elements", []) if item.get("key")}
     after_items = {item.get("key"): item for item in after.get("elements", []) if item.get("key")}
     viewport_width = max(1, int(before.get("viewportWidth") or 1))
