@@ -39,7 +39,8 @@ _PARTICIPANT_LABEL_W = 30
 
 def can_generate_bpmn(state: dict[str, Any]) -> bool:
     """Group 2 BPMN unlocks only after sequential FD→BR→WF→UC is complete."""
-    return all_required_sections_complete(state)
+    markdown = ((state.get("artifacts") or {}).get("workflow") or {}).get("workflow_md_content") or ""
+    return all_required_sections_complete(state) and not workflow_connection_issues(markdown)
 
 
 def _xml(text: str) -> str:
@@ -140,6 +141,95 @@ def _clean_end_state_id(value: str) -> str:
     return re.sub(r"^[*_`]+|[*_`]+$", "", str(value or "").strip()).strip()
 
 
+def _clean_cell(value: str) -> str:
+    return re.sub(r"[*_`]+", "", str(value or "")).strip()
+
+
+def _header_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _clean_cell(value).casefold()).strip()
+
+
+def _workflow_table_rows(section: str | None) -> list[dict[str, str]]:
+    """Read markdown table rows by header name, preserving nested branch headings."""
+    if not section:
+        return []
+    lines = section.splitlines()
+    headers: list[str] = []
+    group = ""
+    rows: list[dict[str, str]] = []
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        heading = re.match(r"^#{1,3}\s+(.+)$", line)
+        if heading:
+            group = _clean_cell(heading.group(1))
+            continue
+        if not line.startswith("|"):
+            continue
+        if _is_table_header(lines, index):
+            headers = [_header_key(cell) for cell in _table_cells(line)]
+            continue
+        if not headers or _is_separator_row(_table_cells(line)):
+            continue
+        cells = _table_cells(line)
+        row = {key: _clean_cell(cells[i]) for i, key in enumerate(headers) if i < len(cells)}
+        row["_group"] = group
+        rows.append(row)
+    return rows
+
+
+def _row_value(row: dict[str, str], *names: str) -> str:
+    for name in names:
+        wanted = _header_key(name)
+        for key, value in row.items():
+            if key == wanted or key.startswith(wanted + " "):
+                if value:
+                    return value
+    return ""
+
+
+def _step_ref(value: str) -> str:
+    """Normalize a numeric workflow step ID without confusing BR/AF/EX IDs."""
+    cleaned = _clean_cell(value)
+    match = re.fullmatch(r"(?:step\s*)?0*(\d+)", cleaned, re.IGNORECASE)
+    return str(int(match.group(1))) if match else ""
+
+
+def _referenced_steps(value: str) -> list[str]:
+    refs: list[str] = []
+    text = str(value or "")
+    patterns = (
+        r"\b(?:step|bước)\s*#?\s*0*(\d+)\b",
+        # Older Workflow artifacts often put a numeric destination in labels,
+        # e.g. "Login (04)". Preserve compatibility with those saved artifacts.
+        r"\(\s*(?:step|bước\s*)?#?\s*0*(\d+)\s*\)",
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            ref = str(int(match.group(1)))
+            if ref not in refs:
+                refs.append(ref)
+    return refs
+
+
+def _referenced_ids(value: str, prefix: str) -> list[str]:
+    refs: list[str] = []
+    pattern = rf"\b{re.escape(prefix)}-?\d+\b"
+    for match in re.finditer(pattern, str(value or ""), re.IGNORECASE):
+        token = re.sub(r"\s+", "", match.group(0)).upper()
+        if token not in refs:
+            refs.append(token)
+    return refs
+
+
+def _branch_origin(value: str) -> str:
+    match = re.search(
+        r"(?:from|at|after|từ|tại|sau)\s+(?:step|bước)?\s*#?\s*0*(\d+)",
+        _clean_cell(value),
+        re.IGNORECASE,
+    )
+    return str(int(match.group(1))) if match else ""
+
+
 def _extract_first_step_table(content: str) -> str:
     """Fallback: extract the first ``Step | Actor | Action`` table outside secondary sections."""
     skip_section = False
@@ -188,9 +278,16 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
         main = content
     steps: list[dict[str, str]] = []
     main_lines = main.splitlines()
+    branch_group = ""
     for line_index, raw in enumerate(main_lines):
         line = raw.strip()
         if not line:
+            continue
+        heading = re.match(r"^#{1,3}\s+(.+)$", line)
+        if heading:
+            title = _clean_cell(heading.group(1))
+            if re.match(r"^(?:nhánh|branch|flow)\b", title, re.IGNORECASE):
+                branch_group = title
             continue
         if line.startswith("|"):
             cells = _table_cells(line)
@@ -199,6 +296,8 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
             if _is_table_header(main_lines, line_index):
                 continue
             step_no = cells[0]
+            if not _step_ref(step_no) or len(cells) != 5:
+                continue
             actor = cells[1] if len(cells) > 1 else ""
             action = cells[2] if len(cells) > 2 else step_no
             br_ref = cells[3] if len(cells) > 3 else ""
@@ -210,6 +309,7 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
                     "action": action,
                     "br_ref": br_ref,
                     "gateway": gateway,
+                    "group": branch_group,
                 }
             )
             continue
@@ -224,6 +324,7 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
                     "action": action,
                     "br_ref": "",
                     "gateway": "",
+                    "group": branch_group,
                 }
             )
             continue
@@ -237,13 +338,61 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
                     "action": action,
                     "br_ref": "",
                     "gateway": "",
+                    "group": branch_group,
                 }
             )
 
+    alternative_rows = _workflow_table_rows(_heading_section(content, "Alternative Flows"))
+    alternatives: list[dict[str, str]] = []
+    for row in alternative_rows:
+        step_label = _row_value(row, "step", "id")
+        action = _row_value(row, "action", "activity", "handling")
+        if not step_label and not action:
+            continue
+        branch_match = re.search(r"\bAF-?\d+\b", step_label, re.IGNORECASE)
+        alternatives.append(
+            {
+                "id": branch_match.group(0).upper() if branch_match else step_label,
+                "step": step_label,
+                "actor": _row_value(row, "actor", "lane"),
+                "action": action,
+                "br_ref": _row_value(row, "br", "br ref", "business rule"),
+                "gateway": _normalize_gateway(_row_value(row, "gateway")),
+                "source_step": _branch_origin(step_label)
+                or _branch_origin(_row_value(row, "source step", "branch from", "from step", "at step")),
+                "group": row.get("_group", ""),
+            }
+        )
+
     exceptions: list[dict[str, str]] = []
     exc_section = _heading_section(content, "Exception Flows") or ""
+    exception_rows = _workflow_table_rows(exc_section)
+    exception_table_is_flow = bool(
+        exception_rows
+        and any("actor" in row and "action" in row for row in exception_rows)
+    )
+    if exception_table_is_flow:
+        for row in exception_rows:
+            step_label = _row_value(row, "step", "id")
+            action = _row_value(row, "action", "activity", "handling")
+            id_match = re.search(r"\b(?:EX|E)-?\d+\b", step_label, re.IGNORECASE)
+            if not action and not step_label:
+                continue
+            exceptions.append(
+                {
+                    "id": id_match.group(0).upper() if id_match else step_label,
+                    "condition": _row_value(row, "condition", "exception condition") or step_label,
+                    "handling": action,
+                    "actor": _row_value(row, "actor", "lane"),
+                    "action": action,
+                    "br_ref": _row_value(row, "br", "br ref", "business rule"),
+                    "gateway": _normalize_gateway(_row_value(row, "gateway")),
+                    "source_step": _branch_origin(step_label)
+                    or _branch_origin(_row_value(row, "source step", "branch from", "from step", "at step")),
+                }
+            )
     exception_lines = exc_section.splitlines()
-    for line_index, raw in enumerate(exception_lines):
+    for line_index, raw in enumerate(exception_lines if not exception_table_is_flow else []):
         line = raw.strip()
         if not line:
             continue
@@ -258,21 +407,30 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
                     "id": cells[0],
                     "condition": cells[1] if len(cells) > 1 else cells[0],
                     "handling": cells[2] if len(cells) > 2 else "",
+                    "br_ref": cells[3] if len(cells) > 3 else "",
+                    "actor": "",
+                    "action": cells[2] if len(cells) > 2 else cells[1] if len(cells) > 1 else cells[0],
+                    "source_step": _branch_origin(cells[0]),
                 }
             )
             continue
-        item = re.match(r"^[-*•]?\s*(E-?\d+)?\s*[.—:-]?\s*(.+)$", line)
+        item = re.match(r"^[-*•]?\s*((?:EX|E)-?\d+)?\s*[.—:-]?\s*(.+)$", line, re.IGNORECASE)
         if item:
             exceptions.append(
                 {
                     "id": item.group(1) or f"E-{len(exceptions) + 1:02d}",
                     "condition": item.group(2),
                     "handling": "",
+                    "br_ref": "",
+                    "actor": "",
+                    "action": item.group(2),
+                    "source_step": _branch_origin(item.group(2)),
                 }
             )
 
     end_states: list[str] = []
     end_state_ids: list[str] = []
+    end_state_conditions: list[str] = []
     end_state_headers: list[str] = []
     end_section = _heading_section(content, "End States") or ""
     end_lines = end_section.splitlines()
@@ -297,20 +455,30 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
                     label = cells[1] if len(cells) > 1 else cells[0]
                     if label:
                         end_states.append(label)
+                    condition_index = next(
+                        (i for i, header in enumerate(end_state_headers) if "condition" in _header_key(header)),
+                        -1,
+                    )
+                    end_state_conditions.append(cells[condition_index] if 0 <= condition_index < len(cells) else "")
             continue
         parsed_item = _parse_end_state_list_item(line)
         if parsed_item:
             state_id, label = parsed_item
             end_state_ids.append(state_id)
             end_states.append(label)
+            end_state_conditions.append("")
         else:
             end_states.append(line)
+            end_state_ids.append("")
+            end_state_conditions.append("")
 
     return {
         "steps": steps,
+        "alternatives": alternatives,
         "exceptions": exceptions,
         "end_states": end_states,
         "end_state_ids": end_state_ids,
+        "end_state_conditions": end_state_conditions,
         "end_state_headers": end_state_headers,
     }
 
@@ -357,6 +525,14 @@ def _resolve_step_actor(
     for a in allowed:
         if a.upper() == upper or upper.startswith(a.upper()) or a.upper() in upper:
             return a
+    # Match canonical ACT IDs to their normalized display names as well.
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKD", actor).encode("ascii", "ignore").decode().upper()
+    slug = re.sub(r"[^A-Z0-9]+", "-", normalized).strip("-")
+    matches = [a for a in allowed if slug and a.upper().removeprefix("ACT-").startswith(slug)]
+    if len(matches) == 1:
+        return matches[0]
     # Actor not in FD/story: map to first allowed lane (do not invent new lanes).
     return allowed[0] if allowed else fallback
 
@@ -467,21 +643,25 @@ def assemble_flow_graph(
     allowed_actors: list[str] | None = None,
     story_id: str | None = None,
 ) -> dict[str, Any]:
-    """Parse WF markdown into the shared node/edge graph (semantics only)."""
+    """Parse WF markdown into a graph with explicit step, branch and end routes."""
+    if _heading_section(workflow_md, "Sequence Flows") is not None:
+        from managers.control.workflow_graph import explicit_workflow_graph
+
+        return explicit_workflow_graph(
+            workflow_md=workflow_md, feature_title=feature_title,
+            artifact_id=artifact_id, allowed_actors=allowed_actors, story_id=story_id,
+        )
     parsed = parse_workflow_steps(workflow_md)
     steps = parsed["steps"] or [
-        {
-            "step": "1",
-            "actor": "",
-            "action": "Main flow (placeholder)",
-            "br_ref": "",
-            "gateway": "",
-        }
+        {"step": "1", "actor": "", "action": "Main flow (placeholder)", "br_ref": "", "gateway": "", "group": ""}
     ]
+    alternatives = parsed.get("alternatives") or []
     exceptions = parsed["exceptions"]
     end_states = parsed["end_states"] or ["Complete"]
-
-    actors = _lane_actors(steps, allowed_actors=allowed_actors)
+    end_state_ids = parsed.get("end_state_ids") or []
+    end_state_conditions = parsed.get("end_state_conditions") or []
+    lane_records = [*steps, *alternatives, *exceptions]
+    actors = _lane_actors(lane_records, allowed_actors=allowed_actors)
     process_id = _slug(artifact_id, "Process_1")
     collab_id = f"Collaboration_{process_id}"
     participant_id = f"Participant_{process_id}"
@@ -489,147 +669,333 @@ def assemble_flow_graph(
 
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
-    # Layout: list of (node_id, kind, lane_index, seq_index) for DIY DI
     layout: list[tuple[str, str, int, int]] = []
     lane_of: dict[str, str] = {}
+    lane_index = {actor: index for index, actor in enumerate(actors)}
     seq = 0
-    first_lane = actors[0]
-    lane_index = {a: i for i, a in enumerate(actors)}
+    flow_n = 1
 
-    def _add_node(
-        nid: str,
-        kind: str,
-        actor: str,
-        *,
-        element: str,
-        name: str,
-        marker_visible: bool = False,
-    ) -> None:
+    def _add_node(nid: str, kind: str, actor: str, *, element: str, name: str) -> str:
         nonlocal seq
-        nodes.append(
-            {
-                "id": nid,
-                "kind": kind,
-                "actor": actor,
-                "element": element,
-                "name": name,
-                "marker_visible": marker_visible,
-            }
-        )
+        nodes.append({"id": nid, "kind": kind, "actor": actor, "element": element, "name": name})
         layout.append((nid, kind, lane_index.get(actor, 0), seq))
         lane_of[nid] = actor
         seq += 1
+        return nid
 
-    def _add_edge(fid: str, source: str, target: str, name: str = "") -> None:
-        edges.append({"id": fid, "source": source, "target": target, "name": name})
+    def _add_edge(source: str, target: str, name: str = "") -> None:
+        nonlocal flow_n
+        if not source or not target:
+            return
+        if any(edge["source"] == source and edge["target"] == target and edge.get("name", "") == name for edge in edges):
+            return
+        edges.append({"id": f"Flow_{flow_n}", "source": source, "target": target, "name": name})
+        flow_n += 1
 
+    def _exception_key(value: str) -> str:
+        match = re.search(r"\b(?:EX|E)-?0*(\d+)\b", str(value or ""), re.IGNORECASE)
+        return str(int(match.group(1))) if match else _clean_cell(value).upper()
+
+    def _state_key(value: str) -> str:
+        return _clean_end_state_id(value).casefold()
+
+    first_lane = actors[0]
     _add_node(start_id, "event", first_lane, element="startEvent", name="Start")
 
-    prev = start_id
-    flow_n = 1
-    last_xor_id: str | None = None
-    xor_is_terminal = False
+    step_task: dict[str, str] = {}
+    step_route: dict[str, str] = {}
+    step_route_by_index: list[str] = []
+    step_by_ref: dict[str, int] = {}
+    task_ids: list[str] = []
+    main_refs: list[str] = []
+    main_exception_refs: list[list[str]] = []
+    main_alternative_refs: list[list[str]] = []
+    main_state_refs: list[list[str]] = []
+    xor_routes: list[str] = []
 
-    for i, step in enumerate(steps, start=1):
+    for index, step in enumerate(steps, start=1):
         actor = step.get("_lane") or first_lane
-        task_id = f"Task_{i}"
-        name = step.get("action") or step.get("step") or task_id
-        _add_node(task_id, "task", actor, element="userTask", name=name)
-        fid = f"Flow_{flow_n}"
-        flow_n += 1
-        _add_edge(fid, prev, task_id)
-        prev = task_id
+        task_id = _add_node(
+            f"Task_{index}",
+            "task",
+            actor,
+            element="userTask",
+            name=step.get("action") or step.get("step") or f"Step {index}",
+        )
+        task_ids.append(task_id)
+        step_ref = _step_ref(step.get("step", ""))
+        if step_ref and step_ref not in step_by_ref:
+            step_by_ref[step_ref] = index - 1
+            step_task[step_ref] = task_id
 
-        gw = (step.get("gateway") or "").upper()
-        if gw == "XOR":
-            gw_id = f"Gateway_XOR_{i}"
-            _add_node(
-                gw_id,
+        action = " ".join((step.get("action") or "", step.get("gateway") or ""))
+        target_refs = _referenced_steps(action)
+        exception_refs = _referenced_ids(action, "EX") + _referenced_ids(action, "E")
+        alternative_refs = _referenced_ids(action, "AF")
+        state_refs = _referenced_ids(action, "ES")
+        step_has_alternative = any(
+            alt.get("source_step") == step_ref
+            or alt.get("id", "").upper() in [ref.upper() for ref in alternative_refs]
+            for alt in alternatives
+        )
+        step_has_exception = any(exc.get("source_step") == step_ref for exc in exceptions)
+        main_refs.append(step_ref)
+        main_exception_refs.append(list(dict.fromkeys(exception_refs)))
+        main_alternative_refs.append(list(dict.fromkeys(alternative_refs)))
+        main_state_refs.append(list(dict.fromkeys(state_refs)))
+
+        declared_gateway = (step.get("gateway") or "").upper()
+        needs_branch = (
+            len(target_refs) + len(exception_refs) + len(alternative_refs) + len(state_refs) > 1
+            or bool(exception_refs)
+            or bool(alternative_refs)
+            or step_has_alternative
+            or step_has_exception
+        )
+        gateway_type = declared_gateway if declared_gateway in {"XOR", "AND"} else ("XOR" if needs_branch else "")
+        gateway_id: str | None = None
+        if gateway_type:
+            element = "exclusiveGateway" if gateway_type == "XOR" else "parallelGateway"
+            gateway_id = _add_node(
+                f"Gateway_{gateway_type}_{index}",
                 "gateway",
                 actor,
-                element="exclusiveGateway",
-                name="XOR",
-                marker_visible=True,
+                element=element,
+                name=gateway_type,
             )
-            fid = f"Flow_{flow_n}"
-            flow_n += 1
-            _add_edge(fid, prev, gw_id)
-            prev = gw_id
-            last_xor_id = gw_id
-            xor_is_terminal = i == len(steps)
-        elif gw == "AND":
-            gw_id = f"Gateway_AND_{i}"
-            _add_node(
-                gw_id,
-                "gateway",
-                actor,
-                element="parallelGateway",
-                name="AND",
+            _add_edge(task_id, gateway_id)
+            if gateway_type == "XOR":
+                xor_routes.append(gateway_id)
+        step_route[step_ref] = gateway_id or task_id
+        step_route_by_index.append(gateway_id or task_id)
+
+    exception_nodes: dict[str, str] = {}
+    exception_end_nodes: dict[str, str] = {}
+    exception_by_key: dict[str, dict[str, Any]] = {}
+    for index, exc in enumerate(exceptions, start=1):
+        exc_id = exc.get("id") or f"EX-{index:02d}"
+        key = _exception_key(exc_id)
+        label = exc.get("action") or exc.get("handling") or exc.get("condition") or exc_id
+        node_id = _add_node(
+            f"Task_Exception_{index}",
+            "task",
+            exc.get("_lane") or first_lane,
+            element="userTask",
+            name=label,
+        )
+        exception_nodes[key] = node_id
+        exception_by_key[key] = exc
+
+    alternative_groups: dict[str, list[dict[str, Any]]] = {}
+    for index, alt in enumerate(alternatives, start=1):
+        branch_id = alt.get("id") or f"AF-{index:02d}"
+        key_match = re.search(r"\bAF-?\d+\b", branch_id, re.IGNORECASE)
+        key = key_match.group(0).upper() if key_match else branch_id.upper()
+        alt["_branch_key"] = key
+        alt["_node_id"] = _add_node(
+            f"Task_Alternative_{index}",
+            "task",
+            alt.get("_lane") or first_lane,
+            element="userTask",
+            name=alt.get("action") or branch_id,
+        )
+        alternative_groups.setdefault(key, []).append(alt)
+
+    end_state_nodes: dict[int, str] = {}
+
+    def _end_state_node(index: int, actor: str = "") -> str:
+        if index not in end_state_nodes:
+            state_id = end_state_ids[index] if index < len(end_state_ids) else ""
+            node_id = "EndEvent_" + _slug(state_id or f"Outcome_{index + 1}", f"Outcome_{index + 1}")
+            end_state_nodes[index] = _add_node(
+                node_id,
+                "event",
+                actor or first_lane,
+                element="endEvent",
+                name=end_states[index] or state_id or f"Outcome {index + 1}",
             )
-            fid = f"Flow_{flow_n}"
-            flow_n += 1
-            _add_edge(fid, prev, gw_id)
-            prev = gw_id
+        return end_state_nodes[index]
 
-    if exceptions and last_xor_id is None:
-        gw_id = "Gateway_Exceptions"
-        _add_node(
-            gw_id,
-            "gateway",
-            first_lane,
-            element="exclusiveGateway",
-            name="Exceptions",
-            marker_visible=True,
+    def _implicit_end(key: str, label: str, actor: str) -> str:
+        safe = _slug(key or label, "Outcome")
+        node_id = f"EndEvent_{safe}"
+        if node_id not in lane_of:
+            _add_node(node_id, "event", actor or first_lane, element="endEvent", name=label or key or "Complete")
+        return node_id
+
+    def _state_indexes_for_refs(refs: list[str]) -> list[int]:
+        wanted = {_state_key(ref) for ref in refs}
+        return [
+            index
+            for index, state_id in enumerate(end_state_ids)
+            if state_id and _state_key(state_id) in wanted
+        ]
+
+    def _states_for_condition_id(value: str, prefix: str) -> list[int]:
+        return [
+            index
+            for index, condition in enumerate(end_state_conditions)
+            if any(ref.casefold() in str(condition or "").casefold() for ref in _referenced_ids(condition, prefix))
+            and any(ref.casefold() in str(condition or "").casefold() for ref in _referenced_ids(value, prefix))
+        ]
+
+    def _states_for_step(step_ref: str) -> list[int]:
+        if not step_ref:
+            return []
+        return [
+            index
+            for index, condition in enumerate(end_state_conditions)
+            if step_ref in _referenced_steps(condition)
+        ]
+
+    # Start the main flow once. Explicit step references create real branch routes;
+    # otherwise steps remain sequential only within the same named workflow branch.
+    _add_edge(start_id, task_ids[0])
+    for index, step in enumerate(steps):
+        source = step_route_by_index[index]
+        action = " ".join((step.get("action") or "", step.get("gateway") or ""))
+        target_steps = _referenced_steps(action)
+        target_states = _state_indexes_for_refs(main_state_refs[index])
+        explicit_step_targets = [step_task[ref] for ref in target_steps if ref in step_task]
+        for target in explicit_step_targets:
+            _add_edge(source, target)
+        for state_index in target_states:
+            _add_edge(source, _end_state_node(state_index, step.get("_lane") or first_lane))
+
+        for ref in main_exception_refs[index]:
+            exc_node = exception_nodes.get(_exception_key(ref))
+            if exc_node:
+                _add_edge(source, exc_node, ref)
+        for ref in main_alternative_refs[index]:
+            group = alternative_groups.get(ref.upper()) or []
+            if group:
+                _add_edge(source, group[0]["_node_id"], ref)
+
+        has_explicit_step_or_state = bool(explicit_step_targets or target_states)
+        next_index = index + 1
+        same_group_next = (
+            next_index < len(steps)
+            and (step.get("group") or "") == (steps[next_index].get("group") or "")
         )
-        fid = f"Flow_{flow_n}"
-        flow_n += 1
-        _add_edge(fid, prev, gw_id)
-        prev = gw_id
-        last_xor_id = gw_id
-        xor_is_terminal = True
+        has_grouped_main = any(item.get("group") for item in steps)
+        if not has_explicit_step_or_state and same_group_next:
+            # Error/alternative edges are conditional; preserve the normal route.
+            _add_edge(source, task_ids[next_index])
+        elif not has_explicit_step_or_state and not has_grouped_main and next_index < len(steps):
+            _add_edge(source, task_ids[next_index])
+        elif not has_explicit_step_or_state and not same_group_next:
+            step_ref = main_refs[index]
+            matching_states = _states_for_step(step_ref)
+            if not matching_states and len(end_states) == 1:
+                matching_states = [0]
+            for state_index in matching_states:
+                _add_edge(source, _end_state_node(state_index, step.get("_lane") or first_lane))
+            if not matching_states and (next_index >= len(steps) or has_grouped_main):
+                group_label = step.get("group") or step_ref or "Main_Flow"
+                _add_edge(source, _implicit_end(f"Main_{group_label}_{index + 1}", group_label, step.get("_lane") or first_lane))
 
-    end_ids: list[str] = []
-    for i, end in enumerate(end_states, start=1):
-        eid = f"EndEvent_{i}"
-        end_ids.append(eid)
-        _add_node(eid, "event", first_lane, element="endEvent", name=end)
+    # Exceptions leave from their originating decision step when the workflow names it.
+    # Legacy records without an origin retain a deterministic fallback to the latest XOR.
+    for index, exc in enumerate(exceptions, start=1):
+        exc_id = exc.get("id") or f"EX-{index:02d}"
+        key = _exception_key(exc_id)
+        target = exception_nodes.get(key)
+        if not target:
+            continue
+        source_step = exc.get("source_step") or ""
+        source_step_indexes = [step_by_ref[source_step]] if source_step in step_by_ref else []
+        if not source_step_indexes:
+            source_step_indexes = [
+                step_index
+                for step_index, refs in enumerate(main_exception_refs)
+                if any(_exception_key(ref) == key for ref in refs)
+            ]
+        if source_step_indexes:
+            for step_index in source_step_indexes:
+                step = steps[step_index]
+                source_ref = main_refs[step_index]
+                source = step_route_by_index[step_index]
+                _add_edge(source, target, exc_id)
+        elif xor_routes:
+            _add_edge(xor_routes[-1], target, exc_id)
+        else:
+            _add_edge(task_ids[-1], target, exc_id)
 
-    if exceptions and last_xor_id and xor_is_terminal and prev == last_xor_id:
-        fid = f"Flow_{flow_n}"
-        flow_n += 1
-        _add_edge(fid, last_xor_id, end_ids[0], name="happy")
-    else:
-        fid = f"Flow_{flow_n}"
-        flow_n += 1
-        _add_edge(fid, prev, end_ids[0])
+        handling = " ".join((exc.get("handling") or "", exc.get("action") or ""))
+        return_steps = [step_task[ref] for ref in _referenced_steps(handling) if ref in step_task]
+        return_states = _state_indexes_for_refs(_referenced_ids(handling, "ES"))
+        if return_steps:
+            for node_id in return_steps:
+                _add_edge(target, node_id)
+        elif return_states:
+            for state_index in return_states:
+                _add_edge(target, _end_state_node(state_index, exc.get("_lane") or first_lane))
+        else:
+            mapped_states = _states_for_condition_id(exc_id, "EX") or _states_for_condition_id(exc_id, "E")
+            if mapped_states:
+                for state_index in mapped_states:
+                    _add_edge(target, _end_state_node(state_index, exc.get("_lane") or first_lane))
+            else:
+                end_id = f"EndEvent_Exception_{_slug(exc_id, f'Exception_{index}') }"
+                exception_end_nodes[key] = _add_node(
+                    end_id,
+                    "event",
+                    exc.get("_lane") or first_lane,
+                    element="endEvent",
+                    name=exc_id,
+                )
+                _add_edge(target, exception_end_nodes[key])
 
-    exc_actor = first_lane
-    for i, exc in enumerate(exceptions, start=1):
-        tid = f"Task_Exc_{i}"
-        eid = f"EndEvent_Exc_{i}"
-        label = exc["condition"] or exc["id"]
-        _add_node(tid, "task", exc_actor, element="userTask", name=label)
-        _add_node(
-            eid,
-            "event",
-            exc_actor,
-            element="endEvent",
-            name=exc["id"] or f"E-{i}",
-        )
-        src = last_xor_id or prev
-        fid = f"Flow_{flow_n}"
-        flow_n += 1
-        _add_edge(fid, src, tid, name=exc["id"])
-        fid = f"Flow_{flow_n}"
-        flow_n += 1
-        _add_edge(fid, tid, eid)
+    # Alternative flows are independent branch paths. Their source may be explicit
+    # in the AF row ("AF-01 from step 2"), referenced by a main step, or inferred
+    # only when the workflow has one unambiguous XOR gateway.
+    for branch_id, rows in alternative_groups.items():
+        source_step = next((row.get("source_step") for row in rows if row.get("source_step")), "")
+        source_candidates = [step_by_ref[source_step]] if source_step in step_by_ref else []
+        if not source_candidates:
+            source_candidates = [
+                step_index
+                for step_index, refs in enumerate(main_alternative_refs)
+                if branch_id in [ref.upper() for ref in refs]
+            ]
+        if not source_candidates and len(xor_routes) == 1:
+            source_node = xor_routes[0]
+        elif source_candidates:
+            source_index = source_candidates[-1]
+            source_node = step_route_by_index[source_index]
+        elif xor_routes:
+            source_node = xor_routes[-1]
+            logger.warning("BPMN alternative %s has no explicit source; using last XOR for legacy workflow", branch_id)
+        else:
+            source_node = task_ids[-1]
+            synthetic_id = f"Gateway_Alternative_{_slug(branch_id, 'Branch')}"
+            if synthetic_id not in lane_of:
+                actor = rows[0].get("_lane") or first_lane
+                gateway_id = _add_node(synthetic_id, "gateway", actor, element="exclusiveGateway", name="XOR")
+                _add_edge(source_node, gateway_id)
+                source_node = gateway_id
+        _add_edge(source_node, rows[0]["_node_id"], branch_id)
+        for row_index, row in enumerate(rows):
+            action = row.get("action") or ""
+            targets = [step_task[ref] for ref in _referenced_steps(action) if ref in step_task]
+            targets.extend(_end_state_node(state_index, row.get("_lane") or first_lane) for state_index in _state_indexes_for_refs(_referenced_ids(action, "ES")))
+            if targets:
+                for target_node in targets:
+                    _add_edge(row["_node_id"], target_node)
+            elif row_index + 1 < len(rows):
+                _add_edge(row["_node_id"], rows[row_index + 1]["_node_id"])
+            else:
+                mapped_states = _states_for_condition_id(branch_id, "AF")
+                if mapped_states:
+                    for state_index in mapped_states:
+                        _add_edge(row["_node_id"], _end_state_node(state_index, row.get("_lane") or first_lane))
+                else:
+                    _add_edge(row["_node_id"], _implicit_end(f"Alternative_{branch_id}", branch_id, row.get("_lane") or first_lane))
 
     title = feature_title or artifact_id
     if story_id:
         title = f"{title} ({story_id})"
-
     lane_ids = {actor: "Lane_" + _slug(actor, "Actor") for actor in actors}
-
     return {
         "title": title,
         "participant_name": title,
@@ -643,6 +1009,184 @@ def assemble_flow_graph(
         "lane_of": lane_of,
         "layout": layout,
     }
+
+
+def workflow_connection_issues(workflow_md: str) -> list[str]:
+    """Return deterministic BPMN connectivity findings without changing source data."""
+    if _heading_section(workflow_md, "Sequence Flows") is not None:
+        from managers.control.workflow_graph import explicit_workflow_issues
+
+        return explicit_workflow_issues(workflow_md)
+    parsed = parse_workflow_steps(workflow_md)
+    steps = parsed.get("steps") or []
+    alternatives = parsed.get("alternatives") or []
+    exceptions = parsed.get("exceptions") or []
+    end_state_ids = {
+        _clean_end_state_id(value).casefold()
+        for value in parsed.get("end_state_ids") or []
+        if _clean_end_state_id(value)
+    }
+    known_alternatives = {
+        str(row.get("id") or "").strip().casefold()
+        for row in alternatives
+        if str(row.get("id") or "").strip()
+    }
+    known_exceptions = {
+        str(row.get("id") or "").strip().casefold()
+        for row in exceptions
+        if str(row.get("id") or "").strip()
+    }
+    step_refs = {_step_ref(step.get("step", "")) for step in steps}
+    step_refs.discard("")
+    step_ref_list = [_step_ref(step.get("step", "")) for step in steps]
+    issues: list[str] = []
+    duplicated_steps = sorted({ref for ref in step_ref_list if ref and step_ref_list.count(ref) > 1})
+    if duplicated_steps:
+        issues.append("Main Flow has duplicate Step IDs: " + ", ".join(duplicated_steps) + ".")
+    raw_end_state_ids = [
+        _clean_end_state_id(value).casefold()
+        for value in parsed.get("end_state_ids") or []
+        if _clean_end_state_id(value)
+    ]
+    duplicated_states = sorted({ref for ref in raw_end_state_ids if raw_end_state_ids.count(ref) > 1})
+    if duplicated_states:
+        issues.append("End States have duplicate IDs: " + ", ".join(duplicated_states) + ".")
+    exception_id_list = [str(row.get("id") or "").strip().casefold() for row in exceptions]
+    duplicated_exceptions = sorted({ref for ref in exception_id_list if ref and exception_id_list.count(ref) > 1})
+    if duplicated_exceptions:
+        issues.append("Exception Flows have duplicate IDs: " + ", ".join(duplicated_exceptions) + ".")
+
+    branch_groups = {
+        str(step.get("group") or "").strip()
+        for step in steps
+        if str(step.get("group") or "").strip()
+    }
+    if branch_groups and not alternatives:
+        issues.append(
+            "Main Flow uses branch headings without Alternative Flow rows; headings alone do not connect routes."
+        )
+
+    def _check_targets(text: str, context: str) -> list[str]:
+        findings: list[str] = []
+        for ref in _referenced_steps(text):
+            if ref not in step_refs:
+                findings.append(f"{context} references missing Step {ref}.")
+        for ref in _referenced_ids(text, "ES"):
+            if ref.casefold() not in end_state_ids:
+                findings.append(f"{context} references missing {ref}.")
+        for prefix, known in (("AF", known_alternatives), ("EX", known_exceptions)):
+            for ref in _referenced_ids(text, prefix):
+                if ref.casefold() not in known:
+                    findings.append(f"{context} references missing {ref}.")
+        return findings
+
+    for step in steps:
+        step_ref = _step_ref(step.get("step", "")) or "?"
+        action = step.get("action", "")
+        if re.search(r"\(\s*0*\d+\s*\)", action) and not re.search(
+            r"\b(?:step|bước)\s*#?\s*0*\d+\b", action, re.IGNORECASE
+        ):
+            issues.append(f"Step {step_ref} uses a numeric parenthetical reference; write `Step NN` explicitly.")
+        issues.extend(_check_targets(action, f"Step {step_ref}"))
+
+    grouped_alternatives: dict[str, list[dict[str, str]]] = {}
+    for row in alternatives:
+        branch_id = str(row.get("id") or "").strip().upper()
+        if not branch_id:
+            issues.append("An Alternative Flow row has no AF ID.")
+            continue
+        grouped_alternatives.setdefault(branch_id, []).append(row)
+        source = row.get("source_step") or ""
+        if source and source not in step_refs:
+            issues.append(f"{branch_id} starts from missing Step {source}.")
+        issues.extend(_check_targets(row.get("action", ""), branch_id))
+    for branch_id, rows in grouped_alternatives.items():
+        if not any(row.get("source_step") for row in rows):
+            issues.append(f"{branch_id} has no explicit source Step.")
+        last_action = rows[-1].get("action", "")
+        has_destination = bool(
+            _referenced_steps(last_action)
+            or _referenced_ids(last_action, "ES")
+            or _referenced_ids(last_action, "AF")
+            or _referenced_ids(last_action, "EX")
+        )
+        if not has_destination:
+            issues.append(f"The last {branch_id} action has no explicit Step/AF/EX/ES destination.")
+
+    for row in exceptions:
+        exc_id = str(row.get("id") or "EX").strip().upper()
+        source = row.get("source_step") or ""
+        if not source:
+            issues.append(f"{exc_id} has no explicit source Step.")
+        elif source not in step_refs:
+            issues.append(f"{exc_id} starts from missing Step {source}.")
+        handling = " ".join((row.get("handling") or "", row.get("action") or ""))
+        destinations = (
+            _referenced_steps(handling)
+            + _referenced_ids(handling, "ES")
+            + _referenced_ids(handling, "AF")
+            + _referenced_ids(handling, "EX")
+        )
+        if not destinations:
+            issues.append(f"{exc_id} has no explicit return Step or terminal destination.")
+        issues.extend(_check_targets(handling, exc_id))
+
+    for index, condition in enumerate(parsed.get("end_state_conditions") or []):
+        context = (
+            parsed.get("end_state_ids", [])[index]
+            if index < len(parsed.get("end_state_ids") or [])
+            else f"End State {index + 1}"
+        )
+        if not (
+            _referenced_steps(condition)
+            or _referenced_ids(condition, "AF")
+            or _referenced_ids(condition, "EX")
+            or _referenced_ids(condition, "E")
+        ):
+            issues.append(f"{context} has no explicit terminal branch condition.")
+        issues.extend(_check_targets(condition, str(context)))
+        for prefix, known in (
+            ("EX", {str(row.get("id") or "").casefold() for row in exceptions}),
+            ("E", {str(row.get("id") or "").casefold() for row in exceptions}),
+            ("AF", set(grouped_alternatives)),
+        ):
+            for ref in _referenced_ids(condition, prefix):
+                if ref.casefold() not in known:
+                    issues.append(f"{context} references missing {ref}.")
+
+    graph = assemble_flow_graph(
+        feature_title="Workflow connectivity review",
+        workflow_md=workflow_md,
+    )
+    adjacency: dict[str, list[str]] = {}
+    for edge in graph["edges"]:
+        adjacency.setdefault(edge["source"], []).append(edge["target"])
+    start = next(
+        (node["id"] for node in graph["nodes"] if node.get("element") == "startEvent"),
+        "",
+    )
+    reachable: set[str] = set()
+    stack = [start] if start else []
+    while stack:
+        node_id = stack.pop()
+        if node_id in reachable:
+            continue
+        reachable.add(node_id)
+        stack.extend(adjacency.get(node_id, []))
+    unreachable = [
+        node for node in graph["nodes"]
+        if node.get("kind") == "task" and node.get("id") not in reachable
+    ]
+    if unreachable:
+        labels = [str(node.get("name") or node.get("id")) for node in unreachable[:5]]
+        more = f" (+{len(unreachable) - len(labels)} more)" if len(unreachable) > len(labels) else ""
+        issues.append("BPMN tasks are unreachable from Start: " + "; ".join(labels) + more + ".")
+
+    for node in graph["nodes"]:
+        if node.get("kind") == "gateway" and len(adjacency.get(node["id"], [])) < 2:
+            issues.append(f"Gateway {node.get('name') or node['id']} has fewer than two outgoing paths.")
+
+    return list(dict.fromkeys(issues))
 
 
 def render_diy_bpmn_xml(graph: dict[str, Any]) -> str:
@@ -721,6 +1265,12 @@ def _diy_node_xml(node: dict[str, Any]) -> str:
         return f'    <bpmn:startEvent id="{nid}" name="{name}"/>'
     if element == "endEvent":
         return f'    <bpmn:endEvent id="{nid}" name="{name}"/>'
+    if element == "boundaryEvent":
+        attached = _xml(node.get("attachedToRef") or "")
+        return (f'    <bpmn:boundaryEvent id="{nid}" name="{name}" attachedToRef="{attached}">'
+                f'<bpmn:errorEventDefinition id="Error_{nid}"/></bpmn:boundaryEvent>')
+    if element == "serviceTask":
+        return f'    <bpmn:serviceTask id="{nid}" name="{name}"/>'
     if element == "exclusiveGateway":
         return (
             f'    <bpmn:exclusiveGateway id="{nid}" name="{name}" '

@@ -52,10 +52,17 @@ class WorkflowData(BaseModel):
         None,
         description=(
             "Full workflow markdown. Bắt buộc có các section dạng bảng: "
+            "Nếu tài liệu có Sequence Flows (Source Step, Target), Alternative Flows (ID, Source Step, Branch Condition, Target), Exception Flows (ID, Source Step, Branch Condition, Handling, Target, BR), End States (ID, Source Step, Branch Condition, End State), giữ cấu trúc này và đủ mọi dòng, không chuyển sang format cũ dưới đây. "
             "## Main Flow (bảng | Step | Actor | Action | BR | Gateway |, BẮT BUỘC ≥3 bước; mỗi dòng chỉ 1 hành động của 1 Actor — tách riêng bước User thao tác và bước System xử lý/xác thực/bàn giao), "
-            "## Alternative Flows (bảng | Step | Actor | Action | BR | Gateway |, đủ mọi nhánh rẽ kể cả Đăng xuất nếu có), "
+            "## Alternative Flows (bảng | Step | Actor | Action | BR | Gateway |, ghi riêng từng nhánh phụ thực sự có trong nghiệp vụ), "
             "## Exception Flows (BẮT BUỘC dùng bảng | Step | Actor | Action | BR | Gateway |, không dùng bullet list), "
             "## End States (bảng | ID | Description | Branch Condition |, đủ ES-xx cho mọi nhánh). "
+            "Dùng ID Step số duy nhất, tăng dần; mọi tham chiếu trong Action phải viết chuẩn `Step NN` (không viết kiểu `Tên nhánh (NN)`). "
+            "Mỗi gateway XOR/AND phải có tối thiểu hai đường ra được khai báo rõ bằng đích `Step NN`, `AF-xx`, `EX-xx` hoặc `ES-xx`; không để nhánh chỉ nằm trong tiêu đề hay văn xuôi. "
+            "Mỗi Alternative Flow dùng một AF-xx ổn định cho các dòng thuộc cùng nhánh; dòng đầu ghi `AF-xx from Step NN`, các Action là bước nguyên tử và dòng cuối ghi đích Step/AF/EX/ES rõ ràng. "
+            "Mỗi Exception Flow dùng một EX-xx ổn định; ô Step ghi `EX-xx from Step NN`, Action ghi cách quay lại `Step NN` hoặc trạng thái kết thúc `ES-xx`. "
+            "Branch Condition của mỗi ES-xx phải nêu rõ nguồn kết thúc như `after Step NN`, `after AF-xx`, hoặc `after EX-xx`; mọi ID được tham chiếu phải tồn tại đúng một lần. "
+            "Không mã hóa nhiều luồng độc lập thành các tiêu đề Nhánh A/B trong Main Flow; thể hiện liên kết bằng đích tường minh và dùng Alternative Flows khi đó là nhánh rẽ. "
             "Chỉ đặt Gateway=XOR tại bước User chọn nhiều hướng hoặc bước System kiểm tra điều kiện rẽ E-xx; bước nhập liệu/CTA đơn dùng None. Dùng mũi tên Unicode → (không dùng LaTeX \\rightarrow). "
             "Chỉ cập nhật khi User cung cấp/chỉnh sửa luồng."
         ),

@@ -14,7 +14,7 @@ from agents.sub_graph.shared.constants import (
     WARNING,
 )
 from agents.sub_graph.shared.flag_helpers import apply_not_yet_reset, flag_dict, was_passed
-from managers.control.bpmn import parse_workflow_steps
+from managers.control.bpmn import parse_workflow_steps, workflow_connection_issues
 
 
 def check_wf_flags_logic(ctx) -> dict[str, Any]:
@@ -192,6 +192,19 @@ def check_wf_flags_logic(ctx) -> dict[str, Any]:
         )
     else:
         flags["WF-F6"] = flag_dict(6, "End states defined", WARNING)
+
+    # WF-F7: deterministic BPMN links — warning-only for compatibility with
+    # existing workflows; new/edited workflows should resolve every route.
+    connection_issues = workflow_connection_issues(content) if has_content else []
+    if connection_issues:
+        flags["WF-F7"] = flag_dict(
+            7,
+            "Workflow BPMN connections",
+            FAIL,
+            " ".join(connection_issues[:8]),
+        )
+    else:
+        flags["WF-F7"] = flag_dict(7, "Workflow BPMN connections", PASS)
     apply_not_yet_reset(flags, existing)
 
     all_flags = dict(ctx.state.get("flags", {}))

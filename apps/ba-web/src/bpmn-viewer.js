@@ -39,6 +39,69 @@ const FLOW_NODES = new Set([
 let viewer = null;
 let importGen = 0;
 
+function fitTaskLabel(name, width, height, measure) {
+  // Leave room above the centered text for the task icon and below for markers.
+  const lineWidth = width - 24;
+  const maxLines = Math.max(1, Math.floor((height - 34) / 15));
+  if (lineWidth <= 0) return '…';
+  const words = name.trim().split(/\s+/);
+  const lines = [''];
+  for (const word of words) {
+    const last = lines.length - 1;
+    const next = lines[last] ? `${lines[last]} ${word}` : word;
+    if (measure(next) <= lineWidth) {
+      lines[last] = next;
+    } else if (lines[last] && lines.length < maxLines && measure(word) <= lineWidth) {
+      lines.push(word);
+    } else {
+      const letters = Array.from(lines[last] || word);
+      while (letters.length && measure(letters.join('').trimEnd() + '…') > lineWidth) letters.pop();
+      lines[last] = letters.join('').trimEnd() + '…';
+      return lines.join('\n');
+    }
+  }
+  return name;
+}
+
+function preparePreview(xml, showBranchLabels) {
+  const preview = new DOMParser().parseFromString(xml, 'application/xml');
+  const fullNames = new Map();
+  const byId = new Map(Array.from(preview.getElementsByTagNameNS(BPMN_NS, '*'),
+    element => [element.getAttribute('id'), element]));
+  const changeName = (element, name) => {
+    fullNames.set(element.getAttribute('id'), element.getAttribute('name'));
+    if (name) element.setAttribute('name', name);
+    else element.removeAttribute('name');
+  };
+  if (!showBranchLabels) {
+    for (const type of ['sequenceFlow', 'boundaryEvent']) {
+      for (const element of preview.getElementsByTagNameNS(BPMN_NS, type)) {
+        if (element.getAttribute('name')) changeName(element, '');
+      }
+    }
+  }
+  const text = document.createElement('canvas').getContext('2d');
+  if (text) {
+    text.font = '12px Arial, sans-serif';
+    for (const shape of preview.getElementsByTagNameNS(BPMNDI_NS, 'BPMNShape')) {
+      const task = byId.get(shape.getAttribute('bpmnElement'));
+      const name = task?.getAttribute('name');
+      if (!name || !/task$/i.test(task.localName) || fullNames.has(task.getAttribute('id'))) continue;
+      const bounds = shape.getElementsByTagNameNS(DC_NS, 'Bounds')[0];
+      if (!bounds) continue;
+      const width = Number(bounds.getAttribute('width'));
+      const height = Number(bounds.getAttribute('height'));
+      if (width <= 0 || height <= 0) continue;
+      const fitted = fitTaskLabel(name, width, height, value => text.measureText(value).width);
+      if (fitted !== name) changeName(task, fitted);
+    }
+  }
+  return {
+    previewXml: fullNames.size ? new XMLSerializer().serializeToString(preview) : xml,
+    fullNames,
+  };
+}
+
 export function resizeBpmnPreview() {
   if (!viewer) return;
   try {
@@ -61,7 +124,7 @@ export function destroyBpmnPreview() {
   viewer = null;
 }
 
-export async function renderBpmnDiagram(container, xml) {
+export async function renderBpmnDiagram(container, xml, { showBranchLabels = true, selectionDetails } = {}) {
   const gen = ++importGen;
   if (viewer) {
     try {
@@ -78,13 +141,20 @@ export async function renderBpmnDiagram(container, xml) {
   container.replaceChildren();
 
   try {
-    const withDi = ensureBpmnDi(xml);
+    const { previewXml, fullNames } = preparePreview(ensureBpmnDi(xml), showBranchLabels);
     if (gen !== importGen) return;
 
     const instance = new NavigatedViewer({ container });
     viewer = instance;
-    await instance.importXML(withDi);
+    await instance.importXML(previewXml);
     if (gen !== importGen || viewer !== instance) return;
+
+    if (selectionDetails) {
+      instance.on('element.click', ({ element }) => {
+        const selected = element.labelTarget || element;
+        selectionDetails.textContent = fullNames.get(selected.id) || selected.businessObject?.name || '';
+      });
+    }
 
     try {
       instance.get('canvas').zoom('fit-viewport', 'auto');

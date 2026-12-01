@@ -112,7 +112,7 @@ def _tokens(text: str) -> set[str]:
 
 def coverage_summary(artifacts: dict[str, Any], evidence_count: int) -> dict[str, Any]:
     wf = _workflow_md(artifacts)
-    exceptions = re.findall(r"E-\d+", wf, flags=re.I)
+    exceptions = re.findall(r"\b(?:EX|E)-(?:SYS-)?\d+\b", wf, flags=re.I)
     bpmn = artifacts.get("bpmn_reference") or {}
     bpmn_ok = bool(isinstance(bpmn, dict) and bpmn.get("bpmn_xml_content"))
     return {
@@ -141,6 +141,15 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
     failed: list[dict] = []
     warnings: list[dict] = []
     passed: list[dict] = []
+
+    from managers.control.bpmn import workflow_connection_issues
+
+    if wf_text.strip():
+        issues = workflow_connection_issues(wf_text)
+        if issues:
+            failed.append(_finding("WF-F7", "Workflow BPMN connections", " ".join(issues),
+                                   ["workflow", "bpmn_reference"],
+                                   suggestion="Repair saved Workflow source/target connections before generating BPMN."))
 
     if wf_text.strip() and rule_ids:
         missing = [rid for rid in sorted(rule_ids) if rid not in wf_text]
@@ -210,7 +219,7 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
                     )
                 )
 
-    exceptions = re.findall(r"E-\d+", wf_text, flags=re.I)
+    exceptions = re.findall(r"\b(?:EX|E)-(?:SYS-)?\d+\b", wf_text, flags=re.I)
     if wf_text.strip() and len(exceptions) < 1:
         warnings.append(
             _finding(

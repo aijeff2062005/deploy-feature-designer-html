@@ -892,7 +892,11 @@ function renderBpmnWorkspace(wsEl, data, state) {
         <span class="ws-meta-pill">${escapeHtml(data.layout_engine || (String(xml).includes('exporterVersion') ? 'elk' : 'diy'))}</span>
       </div>
     </div>
-    <p class="bpmn-preview-hint">Read-only preview (pan / zoom). Use Regenerate diagram to rebuild layout into session state; Export only downloads the current XML.</p>
+    ${xml ? `
+      <label class="bpmn-preview-hint"><input type="checkbox" id="bpmnShowLabels"> Hiện nhãn điều kiện và lỗi</label>
+      <p class="bpmn-preview-hint">Bấm vào task, đường nối hoặc sự kiện để đọc đầy đủ nội dung.</p>
+      <p class="bpmn-preview-hint" id="bpmnSelectionDetails" aria-live="polite"></p>
+    ` : ''}
     <div class="ws-bpmn-actions">
       <button class="btn btn-cyan" type="button" id="btnWsExportBpmn" ${xml || canGenerateBpmn ? '' : 'disabled'}>Download .bpmn</button>
       <button class="btn" type="button" id="btnWsRegenBpmn" ${canGenerateBpmn && !isReadonlyFeature() ? '' : 'disabled'} title="${isReadonlyFeature() ? 'Feature is EXPORTED; BPMN regenerate is locked' : 'Rebuild diagram (ELK if available) and refresh preview'}">Regenerate diagram</button>
@@ -902,7 +906,17 @@ function renderBpmnWorkspace(wsEl, data, state) {
   if (btn) btn.addEventListener('click', handleExportBpmn);
   const regen = document.getElementById('btnWsRegenBpmn');
   if (regen) regen.addEventListener('click', handleRegenerateBpmn);
-  if (xml) renderBpmnDiagram(document.getElementById('bpmnPreviewCanvas'), xml);
+  if (xml) {
+    const canvas = document.getElementById('bpmnPreviewCanvas');
+    const showLabels = wsEl.querySelector('#bpmnShowLabels');
+    const selectionDetails = wsEl.querySelector('#bpmnSelectionDetails');
+    const render = () => renderBpmnDiagram(canvas, xml, {
+      showBranchLabels: showLabels.checked,
+      selectionDetails,
+    });
+    showLabels.addEventListener('change', render);
+    render();
+  }
 }
 
 function toggleBpmnExpand() {

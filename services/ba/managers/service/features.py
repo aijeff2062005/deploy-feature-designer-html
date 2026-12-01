@@ -267,13 +267,18 @@ async def get_feature(session_id: str):
                 is_completable=False,
             )
         bpmn = artifacts.get("bpmn_reference")
-        if isinstance(bpmn, dict) and bpmn and "bpmn_reference" not in sections:
-            sections["bpmn_reference"] = SectionProgress(
-                section_id="bpmn_reference",
-                data=bpmn,
-                flags={},
-                is_completable=bool(bpmn.get("bpmn_xml_content")),
-            )
+        if isinstance(bpmn, dict) and bpmn.get("bpmn_xml_content"):
+            # A section row can hold the XML from before regeneration.
+            # Preview and download both read the current session artifact.
+            section = sections.get("bpmn_reference")
+            if section is None:
+                section = SectionProgress(
+                    section_id="bpmn_reference",
+                    status=control_section_status.get("bpmn_reference"),
+                )
+                sections["bpmn_reference"] = section
+            section.data = bpmn
+            section.is_completable = True
         touchpoints = artifacts.get("ui_touchpoints")
         if isinstance(touchpoints, dict):
             touchpoints = touchpoints.get("ui_touchpoints") or []

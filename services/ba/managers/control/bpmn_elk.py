@@ -14,6 +14,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from managers.control.bpmn_tracks import separate_edge_tracks
+
 logger = logging.getLogger(__name__)
 
 HELPER_DIR = Path(__file__).resolve().parents[2] / "tools" / "bpmn_elk"
@@ -65,7 +67,10 @@ def build_elk_bpmn_json(graph: dict[str, Any]) -> dict[str, Any]:
     participant_name = str(graph["participant_name"])
 
     by_lane: dict[str, list[dict[str, Any]]] = {a: [] for a in actors}
+    child_by_id: dict[str, dict[str, Any]] = {}
     for node in nodes:
+        if node["element"] == "boundaryEvent":
+            continue
         actor = node["actor"]
         if actor not in by_lane:
             by_lane[actor] = []
@@ -75,6 +80,16 @@ def build_elk_bpmn_json(graph: dict[str, Any]) -> dict[str, Any]:
             "bpmn": _elk_node_bpmn(node),
         }
         by_lane[actor].append(child)
+        child_by_id[node["id"]] = child
+
+    for node in nodes:
+        if node["element"] != "boundaryEvent":
+            continue
+        host = child_by_id[node["attachedToRef"]]
+        host.setdefault("boundaryEvents", []).append({
+            "id": node["id"], "attachedToRef": node["attachedToRef"],
+            "bpmn": _elk_node_bpmn(node),
+        })
 
     lane_children: list[dict[str, Any]] = []
     for actor in actors:
@@ -110,8 +125,12 @@ def build_elk_bpmn_json(graph: dict[str, Any]) -> dict[str, Any]:
             "elk.algorithm": "layered",
             "elk.direction": "RIGHT",
             "elk.edgeRouting": "ORTHOGONAL",
-            "elk.spacing.nodeNode": 40,
-            "elk.layered.spacing.nodeNodeBetweenLayers": 60,
+            "elk.spacing.nodeNode": 80,
+            "elk.spacing.edgeNode": 48,
+            "elk.spacing.edgeEdge": 36,
+            "elk.layered.spacing.nodeNodeBetweenLayers": 120,
+            "elk.layered.spacing.edgeNodeBetweenLayers": 48,
+            "elk.layered.spacing.edgeEdgeBetweenLayers": 36,
             "elk.hierarchyHandling": "INCLUDE_CHILDREN",
         },
         "children": [
@@ -138,6 +157,11 @@ def build_elk_bpmn_json(graph: dict[str, Any]) -> dict[str, Any]:
 def _elk_node_bpmn(node: dict[str, Any]) -> dict[str, Any]:
     element = node["element"]
     name = node.get("name") or ""
+    if element == "boundaryEvent":
+        return {"type": element, "name": name, "attachedToRef": node["attachedToRef"],
+                "eventDefinitionType": "error"}
+    if element == "serviceTask":
+        return {"type": element, "name": name}
     if element in {"startEvent", "endEvent"}:
         return {
             "type": element,
@@ -188,7 +212,7 @@ def layout_elk_bpmn(elk_json: dict[str, Any], *, timeout_s: float | None = None)
         logger.info("bpmn ELK layout missing collaboration/DI")
         return None
     logger.info("bpmn ELK layout ok (%s bytes)", len(xml))
-    return _normalize_elk_xml(xml)
+    return separate_edge_tracks(_normalize_elk_xml(xml))
 
 
 def _normalize_elk_xml(xml: str) -> str:
