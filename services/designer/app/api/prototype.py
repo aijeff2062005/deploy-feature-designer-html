@@ -9,7 +9,7 @@ import re
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/v1", tags=["Prototype"])
 
@@ -52,6 +52,8 @@ class PrototypeEdge(BaseModel):
 class ProjectPrototype(BaseModel):
     project_id: str
     start_screen_key: str | None
+    architecture: Literal["hub_and_spoke", "linear", "network"] = "linear"
+    hub_screen_keys: list[str] = Field(default_factory=list)
     features: list[PrototypeFeature]
     screens: list[PrototypeScreen]
     edges: list[PrototypeEdge]
@@ -75,8 +77,8 @@ def _extract_states(html: str) -> list[str]:
     return seen
 
 
-def _extract_contract_order(runs: list[object]) -> dict[str, int]:
-    """Read BA_SCREEN_CONTRACT_B64 sequence order from a session's runs."""
+def _extract_contract_items(runs: list[object]) -> list[dict[str, object]]:
+    """Read BA_SCREEN_CONTRACT_B64 item list from the latest matching run."""
     for run in reversed(runs):
         prompt = getattr(run, "prompt", None) or ""
         match = _CONTRACT_RE.search(prompt)
@@ -86,27 +88,46 @@ def _extract_contract_order(runs: list[object]) -> dict[str, int]:
             padded = match.group(1) + "=" * (-len(match.group(1)) % 4)
             raw = base64.urlsafe_b64decode(padded).decode("utf-8", "ignore")
             items = json.loads(raw)
-            if not isinstance(items, list):
-                continue
-            order: dict[str, int] = {}
-            for idx, item in enumerate(items):
-                if not isinstance(item, dict):
-                    continue
-                sid = str(item.get("screen_id") or item.get("id") or item.get("slug") or "").strip()
-                if not sid:
-                    continue
-                seq = item.get("sequence")
-                order[sid] = int(seq) if isinstance(seq, int) or (isinstance(seq, str) and seq.isdigit()) else idx + 1
-            if order:
-                return order
+            if isinstance(items, list):
+                return [it for it in items if isinstance(it, dict)]
         except Exception:
             continue
-    return {}
+    return []
+
+
+def _extract_contract_order(runs: list[object]) -> dict[str, int]:
+    """Read BA_SCREEN_CONTRACT_B64 sequence order from a session's runs."""
+    order: dict[str, int] = {}
+    for idx, item in enumerate(_extract_contract_items(runs)):
+        sid = str(item.get("screen_id") or item.get("id") or item.get("slug") or "").strip()
+        if not sid:
+            continue
+        seq = item.get("sequence")
+        order[sid] = int(seq) if isinstance(seq, int) or (isinstance(seq, str) and seq.isdigit()) else idx + 1
+    return order
+
+
+def _extract_contract_actions(runs: list[object]) -> dict[str, list[str]]:
+    """Read BA_SCREEN_CONTRACT_B64 per-screen action descriptions from a session's runs."""
+    actions_map: dict[str, list[str]] = {}
+    for item in _extract_contract_items(runs):
+        sid = str(item.get("screen_id") or item.get("id") or item.get("slug") or "").strip()
+        if not sid:
+            continue
+        acts = item.get("actions")
+        if isinstance(acts, list):
+            cleaned = [str(a).strip() for a in acts if str(a).strip()]
+            if cleaned:
+                actions_map[sid] = cleaned
+    return actions_map
 
 
 def build_project_prototype(
     project_id: str,
-    session_entries: list[tuple[object, list[object], dict[str, int]]],
+    session_entries: list[
+        tuple[object, list[object], dict[str, int]]
+        | tuple[object, list[object], dict[str, int], dict[str, list[str]]]
+    ],
 ) -> ProjectPrototype:
     """Assemble ordered features, screens, and navigation edges for a project."""
     features: list[PrototypeFeature] = []
@@ -115,8 +136,11 @@ def build_project_prototype(
     by_slug: dict[str, list[str]] = {}
     key_to_feature: dict[str, int] = {}
     key_to_pos: dict[str, int] = {}
+    actions_by_key: dict[str, list[str]] = {}
 
-    for session, raw_screens, contract_order in session_entries:
+    for entry in session_entries:
+        session, raw_screens, contract_order = entry[0], entry[1], entry[2]
+        contract_actions = entry[3] if len(entry) > 3 else {}
         if not raw_screens:
             continue
         sess_screens = [
@@ -154,6 +178,8 @@ def build_project_prototype(
             by_slug.setdefault(sc.id, []).append(key)
             key_to_feature[key] = f_idx
             key_to_pos[key] = pos
+            if isinstance(contract_actions, dict) and contract_actions.get(sc.id):
+                actions_by_key[key] = contract_actions[sc.id]
 
         features.append(
             PrototypeFeature(
@@ -166,9 +192,27 @@ def build_project_prototype(
             )
         )
 
+    if actions_by_key and by_slug:
+        slug_patterns = [
+            (slug, re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(slug)}(?![A-Za-z0-9_-])", re.I))
+            for slug in by_slug
+        ]
+        for sc in screens:
+            acts = actions_by_key.get(sc.key) or []
+            if not acts:
+                continue
+            combined = "\n".join(acts)
+            for slug, pat in slug_patterns:
+                if slug == sc.id or slug in sc.gotos:
+                    continue
+                if pat.search(combined):
+                    sc.gotos.append(slug)
+
     edges: list[PrototypeEdge] = []
     seen_edges: set[tuple[str, str, str]] = set()
     cross_feature_pairs: set[tuple[int, int]] = set()
+    cross_out_features: dict[str, set[int]] = {}
+    cross_in_features: dict[str, set[int]] = {}
 
     for sc in screens:
         for target_slug in sc.gotos:
@@ -203,28 +247,44 @@ def build_project_prototype(
             )
             if kind == "cross_feature":
                 cross_feature_pairs.add((sc.feature_index, target_f))
+                cross_out_features.setdefault(sc.key, set()).add(target_f)
+                cross_in_features.setdefault(target_key, set()).add(sc.feature_index)
 
-    # Connect consecutive features from the ordered exit screen to the next feature's entry screen.
-    for i in range(len(features) - 1):
-        curr = features[i]
-        nxt = features[i + 1]
-        if (curr.index, nxt.index) in cross_feature_pairs:
-            continue
-        if not curr.exit_screen_key or not nxt.entry_screen_key:
-            continue
-        edges.append(
-            PrototypeEdge(
-                from_key=curr.exit_screen_key,
-                to_key=nxt.entry_screen_key,
-                kind="handoff",
-                direction="forward",
-                label=f"Sang Feature {nxt.index}",
+    hub_screen_keys = [
+        sc.key
+        for sc in screens
+        if len(cross_out_features.get(sc.key, set()) | cross_in_features.get(sc.key, set())) >= 2
+    ]
+    architecture: Literal["hub_and_spoke", "linear", "network"] = (
+        "hub_and_spoke"
+        if hub_screen_keys
+        else ("network" if cross_feature_pairs else "linear")
+    )
+
+    # Connect consecutive features ONLY for pure linear projects with no explicit cross-feature links.
+    if architecture == "linear":
+        for i in range(len(features) - 1):
+            curr = features[i]
+            nxt = features[i + 1]
+            if (curr.index, nxt.index) in cross_feature_pairs:
+                continue
+            if not curr.exit_screen_key or not nxt.entry_screen_key:
+                continue
+            edges.append(
+                PrototypeEdge(
+                    from_key=curr.exit_screen_key,
+                    to_key=nxt.entry_screen_key,
+                    kind="handoff",
+                    direction="forward",
+                    label=f"Sang Feature {nxt.index}",
+                )
             )
-        )
 
     return ProjectPrototype(
         project_id=project_id,
         start_screen_key=screens[0].key if screens else None,
+        architecture=architecture,
+        hub_screen_keys=hub_screen_keys,
         features=features,
         screens=screens,
         edges=edges,
@@ -241,7 +301,7 @@ async def get_project_prototype(request: Request, project_id: str) -> ProjectPro
         asyncio.gather(*(store.list_runs(s.id) for s in sessions)),
     )
     entries = [
-        (s, scs, _extract_contract_order(runs))
+        (s, scs, _extract_contract_order(runs), _extract_contract_actions(runs))
         for s, scs, runs in zip(sessions, screen_lists, run_lists)
     ]
     return build_project_prototype(project_id, entries)

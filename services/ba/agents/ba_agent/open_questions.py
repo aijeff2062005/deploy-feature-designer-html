@@ -9,7 +9,11 @@ from agents.ba_agent.constants import (
     AUTHOR_OPEN_QUESTIONS,
     TIER1_SECTIONS,
 )
-from agents.ba_agent.section_gate import can_proceed_to_validation, section_is_complete
+from agents.ba_agent.section_gate import (
+    can_proceed_to_validation,
+    section_is_complete,
+    sync_sections_status_from_flags,
+)
 from agents.sub_graph.feature_definition.nodes.oq_asm_detector.callback import (
     OQ_SYNC_VERSION,
     apply_oq_resolutions,
@@ -49,7 +53,9 @@ def open_questions_dispatch_node(ctx: Context) -> str:
     user_text = _user_text(ctx)
     explicit_resolutions = resolutions_from_user_message(user_text)
     if explicit_resolutions:
-        apply_oq_resolutions(ctx.state, explicit_resolutions)
+        changed = apply_oq_resolutions(ctx.state, explicit_resolutions)
+        if changed:
+            sync_sections_status_from_flags(ctx.state)
         ctx.state["_oq_user_explicit_answer_ids"] = [
             item["id"] for item in explicit_resolutions
         ]
@@ -241,8 +247,8 @@ def format_open_questions_reply(state: dict) -> str:
         item for item in (state.get("open_questions") or [])
         if str(item.get("status") or "open").lower() != "resolved"
     ]
+    lines: list[str] = []
     if unresolved:
-        lines = []
         lines.append("Các Open Question sau vẫn cần câu trả lời rõ ràng:")
         lines.extend(
             f"- **{item.get('id', 'OQ')}** ({item.get('severity', 'warning')}): {item.get('question', '')}"

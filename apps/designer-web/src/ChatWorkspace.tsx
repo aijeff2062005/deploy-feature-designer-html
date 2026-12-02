@@ -251,12 +251,6 @@ function StylePreviewGallery({
                         >
                             {selectedStyle === option.key ? <><Check size={14} /> Đã chọn</> : "Chọn hướng này"}
                         </button>
-                        {option.review_notes?.length ? (
-                            <div className="style-preview-review-notes" role="note">
-                                <strong>Gợi ý hoàn thiện</strong>
-                                <ul>{option.review_notes.map((note, noteIndex) => <li key={noteIndex}>{note}</li>)}</ul>
-                            </div>
-                        ) : null}
                     </article>
                 ))}
             </div>
@@ -1776,6 +1770,15 @@ export function ChatWorkspace({
             <div className="composer-wrapper">
                 {(() => {
                     if (isAgentWorking || reviewRun) return null;
+                    const activePreviewRunId =
+                        [...conversationEvents]
+                            .reverse()
+                            .find(
+                                (e) =>
+                                    e.type === "style.preview.ready" ||
+                                    e.type === "style.inherited.preview",
+                            )?.run_id || "";
+                    if (activePreviewRunId && !selectedStyleForRun(activePreviewRunId)) return null;
                     const eventMsgs = conversationEvents.filter(
                         (e) => e.type === "assistant.message" && typeof e.payload?.text === "string",
                     );

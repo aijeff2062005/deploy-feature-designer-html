@@ -47,6 +47,42 @@ def _user_text(ctx: Context) -> str:
     return getattr(parts[0], "text", "") or ""
 
 
+def _infer_target_section_from_fix_comment(
+    user_input: str, active_section: str
+) -> str | None:
+    """Detect explicit cross-section edit/fix intent when user comments in another section."""
+    text = str(user_input or "").strip()
+    if not text:
+        return None
+    import re
+
+    edit_intent = re.search(
+        r"(?:sửa|cập nhật|chỉnh|bổ sung|mở lại|thêm|xóa)\b",
+        text,
+        re.I,
+    )
+    if not edit_intent:
+        return None
+
+    # Prefer explicit section reference inside an edit header/directive (e.g. "SỬA LỖI ... TRONG WORKFLOW",
+    # "Mở lại artifact workflow", "[SỬA SEC-03]", "Cập nhật Feature Definition").
+    first_chunk = "\n".join(text.splitlines()[:4])
+    patterns: tuple[tuple[str, str], ...] = (
+        ("feature_definition", r"\b(?:feature\s*definition|sec[-\s]?0?1|định nghĩa tính năng)\b"),
+        ("business_rules", r"\b(?:business\s*rules?|sec[-\s]?0?2|quy tắc nghiệp vụ)\b"),
+        ("workflow", r"\b(?:workflow|sec[-\s]?0?3|luồng nghiệp vụ)\b"),
+        ("use_cases", r"\b(?:user\s*stor(?:y|ies)|use\s*cases?|sec[-\s]?0?4)\b"),
+    )
+    matched = [
+        sec_id
+        for sec_id, pat in patterns
+        if re.search(pat, first_chunk, re.I)
+    ]
+    if len(matched) == 1 and matched[0] != active_section:
+        return matched[0]
+    return None
+
+
 def route_ba_turn(ctx: Context) -> str:
     """Pure routing logic — used by the graph node and by unit tests."""
     state = ctx.state
@@ -89,15 +125,8 @@ def route_ba_turn(ctx: Context) -> str:
 
     # Open Questions is a conversational resolution step. It is deliberately
     # outside the sequential FD -> BR -> WF -> UC completion gate.
+    # Resolution parsing and state updates happen once in open_questions_dispatch_node.
     if active_section == SECTION_OPEN_QUESTIONS:
-        # Apply an explicitly addressed answer before the LLM runs so its
-        # response sees the updated blocker state and can guide the user to
-        # Validate immediately when the last critical OQ is resolved.
-        changed = apply_oq_resolutions(
-            state, resolutions_from_user_message(user_input)
-        )
-        if changed:
-            sync_sections_status_from_flags(state)
         ctx.route = ROUTE_OPEN_QUESTIONS
         logger.info("BA Router: section=open_questions route=open_questions")
         return user_input
@@ -105,6 +134,18 @@ def route_ba_turn(ctx: Context) -> str:
     if active_section not in IMPLEMENTED_SECTIONS:
         ctx.route = ROUTE_STUB
         return user_input
+
+    inferred_target = _infer_target_section_from_fix_comment(user_input, active_section)
+    if inferred_target and inferred_target in IMPLEMENTED_SECTIONS:
+        target_ok, _ = can_access_section(state, inferred_target)
+        if target_ok:
+            logger.info(
+                "BA Router: cross-section fix comment redirected %s → %s",
+                active_section,
+                inferred_target,
+            )
+            active_section = inferred_target
+            state[STATE_ACTIVE_SECTION] = inferred_target
 
     allowed, blocked_by = can_access_section(state, active_section)
     if not allowed:

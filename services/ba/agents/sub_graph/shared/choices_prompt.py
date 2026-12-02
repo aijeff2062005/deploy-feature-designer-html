@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+_logger = logging.getLogger(__name__)
 
 USER_CHOICES_INSTRUCTION = (
     "KHUNG LỰA CHỌN TƯƠNG TÁC (CHỈ dùng cho quyết định **nghiệp vụ chính** hoặc **xác nhận cập nhật artifact** cần người dùng chốt):\n"
@@ -15,18 +21,19 @@ USER_CHOICES_INSTRUCTION = (
     "  1. **Mọi câu hỏi thuộc `=== OPEN QUESTIONS ===` (`OQ-001`, `OQ-002`... / câu hỏi tồn đọng / câu hỏi làm rõ phụ)** — kể cả khi bạn diễn đạt lại câu hỏi đó mà không ghi chữ `OQ` trong JSON. Khung lựa chọn chỉ áp dụng cho nghiệp vụ chính còn thiếu trong `=== CHECKLIST ===` hoặc lỗi Validate/Review; khi `=== CHECKLIST ===` đã đạt hết, tuyệt đối KHÔNG gắn `AGENT_CHOICES_JSON` để hỏi chốt OQ.\n"
     "  2. Các thao tác hệ thống/giao diện như: 'Chạy Validate?', 'Xem Preview BPMN?', 'Chuyển sang section tiếp theo?', 'Export tài liệu?', hoặc câu hỏi chung chung không nêu hành động cụ thể như 'Bạn có muốn tiếp tục không?'.\n"
     "- **BẮT BUỘC GHI RÕ NỘI DUNG TỪNG ĐÁP ÁN (`options[].label`):**\n"
-    "  * Mỗi `label` PHẢI tự giải thích rõ phương án đó là gì bằng tiếng Việt cụ thể (ví dụ: `\"Phương án 1: Bắt buộc khách nhận phòng là chính người đặt\"`, `\"Phương án 2: Cho phép đặt phòng hộ người khác\"`).\n"
+    "  * Mỗi `label` PHẢI tự giải thích rõ phương án đó là gì bằng tiếng Việt cụ thể (ví dụ: `\"Phương án 1: Bắt buộc người thực hiện phải là chủ sở hữu tài khoản\"`, `\"Phương án 2: Cho phép người được ủy quyền thao tác thay\"`).\n"
     "  * **TUYỆT ĐỐI CẤM** đặt `label` mơ hồ, chung chung hoặc cộc lốc kiểu `\"Phương án 1\"`, `\"Phương án 2\"`, `\"Phương án khác\"`, `\"Có\"`, `\"Không\"`, `\"Đồng ý\"`, `\"Tùy chọn A\"` mà không ghi rõ nội dung của đáp án là gì.\n"
     "- Định dạng ẩn ở cuối cùng của câu trả lời (KHÔNG bọc trong code block ```) — BẮT BUỘC khai báo đúng `\"kind\"` (`\"clarify_field\"` | `\"confirm_update\"`) và `\"section\"` (`\"feature_definition\"` | `\"business_rules\"` | `\"workflow\"` | `\"use_cases\"`) khớp đúng section đang làm việc:\n"
     "  * 1 câu hỏi:\n"
-    '    <!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"feature_definition","question":"Khách nhận phòng có bắt buộc là người đặt không?","multi":false,"options":[{"label":"Phương án 1: Cho phép đặt hộ người khác (nhập riêng tên khách nhận phòng)","value":"Cho phép hội viên đặt phòng hộ người khác và khai báo riêng họ tên, SĐT khách nhận phòng.","recommended":true},{"label":"Phương án 2: Bắt buộc người đặt là khách nhận phòng chính","value":"Bắt buộc khách nhận phòng chính phải trùng với hội viên đặt phòng."}]} -->\n'
+    '    <!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"feature_definition","question":"Người thực hiện thao tác có bắt buộc là chủ tài khoản chính không?","multi":false,"options":[{"label":"Phương án 1: Cho phép người được ủy quyền thực hiện (có xác thực bổ sung)","value":"Cho phép người được ủy quyền thực hiện giao dịch kèm bước xác thực bổ sung.","recommended":true},{"label":"Phương án 2: Bắt buộc phải là chủ sở hữu tài khoản chính","value":"Bắt buộc người thực hiện thao tác phải là chủ sở hữu tài khoản chính."}]} -->\n'
     "  * Nhiều câu hỏi nghiệp vụ chính cần chốt cùng lúc (tối đa 4 câu trong 1 lượt để giảm số vòng chat):\n"
     '    <!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"business_rules","questions":[{"question":"Câu 1?","multi":false,"options":[{"label":"Phương án 1: Mô tả cụ thể phương án 1","value":"...","recommended":true},{"label":"Phương án 2: Mô tả cụ thể phương án 2","value":"..."}]},{"question":"Câu 2?","multi":false,"options":[{"label":"Phương án 1: Mô tả cụ thể...","value":"..."},{"label":"Phương án 2: Mô tả cụ thể..."}]}]} -->\n'
     "- Nếu phương án yêu cầu sửa/đồng bộ artifact của section khác (vd đang ở `workflow` nhưng cần sửa Actor của `feature_definition`), gắn thêm `\"target_section\": \"feature_definition\"` (hoặc `\"business_rules\"` / `\"workflow\"` / `\"use_cases\"`) vào option đó để giao diện tự chuyển về đúng section xử lý.\n"
     "- TUYỆT ĐỐI KHÔNG dùng mã slug/từ khóa kỹ thuật (như `update_and_review`, `preview_bpmn`, `skip`, `snake_case`) trong trường `value`. "
     "`value` PHẢI là câu tiếng Việt đầy đủ, rõ nghĩa và nêu rõ hành động/đối tượng để bước trích xuất có thể thực thi ngay.\n"
     "- KHÔNG lặp lại câu hỏi: trước khi hỏi, kiểm tra lịch sử hội thoại gần nhất và artifact hiện tại — tuyệt đối KHÔNG hỏi lại câu hỏi hoặc lựa chọn mà người dùng đã trả lời/chọn ở lượt trước.\n"
-    "- TUYỆT ĐỐI KHÔNG gắn block này khi đang chào hỏi lần đầu, giải thích thông tin chung, hoặc đặt câu hỏi mở không có phương án gợi ý.\n"
+    "- TUYỆT ĐỐI KHÔNG gắn block này khi đang chào hỏi lần đầu, giải thích thông tin chung, hoặc đặt câu hỏi mở mà không kèm bất kỳ đề xuất/ví dụ/phương án gợi ý nào.\n"
+    "- Khi `=== CHECKLIST ===` còn mục thiếu/chưa đạt và bạn đã có đủ ngữ cảnh để đề xuất sẵn nội dung mẫu, ví dụ cụ thể hoặc danh sách dự đoán: HÃY đặt câu hỏi theo hướng **xác nhận/chọn phương án trực tiếp** (thay vì hỏi mở kiểu 'bạn hãy mô tả lại...'), đồng thời **BẮT BUỘC** gắn `AGENT_CHOICES_JSON` lấy chính đề xuất/ví dụ đó làm phương án cụ thể (`recommended: true`, kèm phương án điều chỉnh/thu gọn hoặc `multi: true` nếu là danh sách nhiều mục để người dùng tích chọn).\n"
     "- BẮT BUỘC gắn `AGENT_CHOICES_JSON` mỗi khi bạn đặt câu hỏi chốt **nghiệp vụ chính** kèm 2+ phương án trả lời cụ thể (ví dụ: bổ sung trường còn thiếu như `goal`, `actors`, `scope_in`, `deferred_scope`, `rule`, `workflow`) hoặc câu hỏi **xác nhận lưu/cập nhật artifact cụ thể** để người dùng bấm chọn ngay thay vì gõ tay.\n"
     "- Nếu bạn liệt kê các mục gợi ý còn thiếu hoặc các lỗi cần sửa ở nghiệp vụ chính (ví dụ 2+ mục đánh số 1, 2, 3...), hãy gắn `AGENT_CHOICES_JSON` với `\"multi\": true` liệt kê từng mục đó (ghi rõ tên & nội dung từng mục) để người dùng chọn các mục muốn sửa cùng lúc.\n"
     "- Đặt `multi: true` chỉ khi người dùng có thể chọn nhiều phương án cùng lúc; tối đa 5 options mỗi câu; KHÔNG thêm mục 'Khác' vào JSON vì giao diện đã tự có sẵn ô nhập Khác.\n"
@@ -45,7 +52,7 @@ _ARTIFACT_ACTION_RE = re.compile(
     re.I,
 )
 _FORBIDDEN_CHOICE_TOPIC_RE = re.compile(
-    r"(\boq-\d+\b|open question|câu hỏi tồn đọng|validate|export|xuất tài liệu|preview bpmn|sơ đồ bpmn|chuyển sang section|sang sec-)",
+    r"(\boq(?:-\d+)?\b|open questions?|câu hỏi tồn đọng|câu hỏi mở|\bvalidate\b|export|xuất tài liệu|preview bpmn|sơ đồ bpmn|chuyển(?:\s+(?:sang|qua|về))?\s+(?:section|sec[-\s]?\d+|user\s*stor(?:y|ies)|workflow|business\s*rules?|feature\s*definition)|sang\s+(?:sec[-\s]?\d+|user\s*stor(?:y|ies)))",
     re.I,
 )
 _LEADING_CONFIRM_RE = re.compile(
@@ -110,7 +117,7 @@ def _is_forbidden_choice_block(
         if _FORBIDDEN_CHOICE_TOPIC_RE.search(str(q.get("question") or "")):
             return True
         opts = [o for o in (q.get("options") or []) if isinstance(o, dict)]
-        if opts and all(
+        if opts and any(
             _FORBIDDEN_CHOICE_TOPIC_RE.search(f"{o.get('label', '')} {o.get('value', '')}")
             for o in opts
         ):
@@ -213,8 +220,183 @@ def ensure_confirmation_choice_card(
     return f"{raw.rstrip()}\n\n<!-- AGENT_CHOICES_JSON:{payload} -->"
 
 
+_SectionLiteral = Literal["feature_definition", "business_rules", "workflow", "use_cases"]
+
+
+class ChoiceOptionSchema(BaseModel):
+    label: str = Field(description="Nhãn tiếng Việt rõ nghĩa giải thích phương án này là gì.")
+    value: str = Field(description="Câu trả lời tiếng Việt đầy đủ để gửi cho agent khi người dùng chọn.")
+    recommended: bool = Field(default=False, description="Đánh dấu true nếu đây là phương án được đề xuất.")
+    target_section: _SectionLiteral | None = Field(
+        default=None,
+        description="Section đích cần chuyển tới nếu phương án yêu cầu sửa artifact ở section khác.",
+    )
+
+
+class ChoiceQuestionSchema(BaseModel):
+    question: str = Field(description="Câu hỏi ngắn gọn, rõ ràng hiển thị ở đầu khung lựa chọn.")
+    multi: bool = Field(default=False, description="true nếu người dùng có thể chọn nhiều đáp án cùng lúc.")
+    options: list[ChoiceOptionSchema] = Field(
+        default_factory=list,
+        description="Danh sách 2 đến 5 phương án cụ thể (không thêm mục Khác).",
+    )
+
+
+class StructuredChoicesOutput(BaseModel):
+    should_show: bool = Field(
+        default=False,
+        description="true chỉ khi câu trả lời đang hỏi chốt nghiệp vụ chính hoặc xác nhận cập nhật artifact kèm đề xuất/phương án cụ thể.",
+    )
+    kind: Literal["clarify_field", "confirm_update"] = Field(
+        default="clarify_field",
+        description="Loại thẻ: clarify_field (hỏi chốt trường/quy tắc còn thiếu) hoặc confirm_update (xác nhận lưu/cập nhật).",
+    )
+    questions: list[ChoiceQuestionSchema] = Field(
+        default_factory=list,
+        description="Tối đa 4 câu hỏi tương tác trích xuất từ câu trả lời.",
+    )
+
+
+_STRUCTURED_CHOICES_SYSTEM_PROMPT = (
+    "Bạn là bộ trích xuất Structured Output để tạo khung lựa chọn tương tác (UI Choice Card) cho trợ lý BA.\n"
+    "Phân tích câu trả lời markdown của assistant và quyết định có nên hiển thị khung lựa chọn hay không:\n"
+    "- Đặt `should_show=true` khi assistant đặt câu hỏi chốt nghiệp vụ chính (Goal, Actors, Scope, Business Rules, Workflow, User Stories) "
+    "HOẶC đã đề xuất sẵn nội dung mẫu, ví dụ cụ thể, danh sách dự đoán, hoặc đề xuất lưu/cập nhật artifact để người dùng chọn/xác nhận ngay.\n"
+    "- Với câu hỏi có sẵn đề xuất/ví dụ trong bài (kể cả khi diễn đạt kiểu 'Bạn có thể mô tả lại... Ví dụ: ...'), "
+    "hãy chuyển đề xuất/ví dụ đó thành phương án 1 (`recommended=true`, label: 'Dùng đề xuất ở trên: ...' hoặc nội dung đề xuất tóm tắt rõ nghĩa) "
+    "và thêm 1-2 phương án điều chỉnh/thu hẹp hợp lý từ ngữ cảnh bài trả lời. Nếu câu hỏi xác nhận danh sách nhiều mục dự đoán, dùng `multi=true` và liệt kê từng mục.\n"
+    "- Đặt `should_show=false` khi:\n"
+    "  1. Câu hỏi hoàn toàn mở mà không có bất kỳ đề xuất/ví dụ/phương án nào;\n"
+    "  2. Chỉ chào hỏi hoặc giải thích chung;\n"
+    "  3. Chủ đề bị cấm: Open Questions (`OQ`, `OQ-xxx`, câu hỏi tồn đọng, câu hỏi mở), chạy Validate, Preview/xem sơ đồ BPMN, Export tài liệu, hoặc chuyển sang SEC-04 / User Stories / section khác.\n"
+    "- Mọi `label` và `value` phải bằng tiếng Việt tự nhiên, rõ nghĩa; không dùng mã kỹ thuật/slug; không thêm phương án 'Khác'; tối đa 4 câu hỏi, mỗi câu 2-5 phương án."
+)
+
+
+def _serialize_structured_choices(
+    parsed: StructuredChoicesOutput,
+    *,
+    active_section: str | None,
+) -> str | None:
+    if not parsed.should_show or not parsed.questions:
+        return None
+    current_sec = active_section.strip().lower() if active_section else None
+    normalized_questions: list[dict[str, object]] = []
+    for q in parsed.questions[:4]:
+        q_text = str(q.question or "").strip()
+        if not q_text:
+            continue
+        opts: list[dict[str, object]] = []
+        for opt in q.options[:5]:
+            label = str(opt.label or "").strip()
+            value = str(opt.value or "").strip()
+            if not label or not value:
+                continue
+            item: dict[str, object] = {"label": label, "value": value}
+            if opt.recommended:
+                item["recommended"] = True
+            if opt.target_section and opt.target_section != current_sec:
+                item["target_section"] = opt.target_section
+            opts.append(item)
+        if len(opts) < 2:
+            continue
+        normalized_questions.append(
+            {
+                "question": q_text,
+                "multi": bool(q.multi),
+                "options": opts,
+            }
+        )
+    if not normalized_questions:
+        return None
+
+    if len(normalized_questions) == 1:
+        payload_obj: dict[str, object] = {
+            "kind": parsed.kind,
+            **normalized_questions[0],
+        }
+    else:
+        payload_obj = {
+            "kind": parsed.kind,
+            "questions": normalized_questions,
+        }
+    if current_sec:
+        payload_obj["section"] = current_sec
+    return json.dumps(payload_obj, ensure_ascii=False)
+
+
+def _parse_structured_choices_content(content: str) -> StructuredChoicesOutput:
+    raw = str(content or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I | re.S).strip()
+    return StructuredChoicesOutput.model_validate_json(raw)
+
+
+async def ensure_structured_choice_card(
+    text: str,
+    *,
+    active_section: str | None = None,
+    section_completed: bool = False,
+) -> str:
+    """Use Pydantic structured output to extract choice cards when discussion misses inline tags."""
+    raw = ensure_confirmation_choice_card(
+        text,
+        active_section=active_section,
+        section_completed=section_completed,
+    )
+    if (
+        not raw.strip()
+        or _EXISTING_CHOICE_TAG_RE.search(raw)
+        or section_completed
+        or "?" not in raw
+    ):
+        return raw
+
+    try:
+        import litellm
+        from config.model_config import api_base_url, api_key, fast_model
+
+        model_id = str(getattr(fast_model, "model", "") or "").strip()
+        if not model_id:
+            return raw
+
+        user_prompt = (
+            f"Section hiện tại: {active_section or 'unknown'}\n\n"
+            f"Nội dung trả lời của assistant:\n{raw}"
+        )
+        response = await litellm.acompletion(
+            model=model_id,
+            api_base=api_base_url,
+            api_key=api_key,
+            messages=[
+                {"role": "system", "content": _STRUCTURED_CHOICES_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            response_format=StructuredChoicesOutput,
+            temperature=0.0,
+            max_tokens=1400,
+            timeout=25,
+            drop_params=True,
+        )
+        content = response.choices[0].message.content
+        if not content:
+            return raw
+        parsed = _parse_structured_choices_content(str(content))
+        payload = _serialize_structured_choices(parsed, active_section=active_section)
+        if not payload or _is_forbidden_choice_block(
+            payload,
+            active_section=active_section,
+            section_completed=section_completed,
+        ):
+            return raw
+        return f"{raw.rstrip()}\n\n<!-- AGENT_CHOICES_JSON:{payload} -->"
+    except Exception as exc:
+        _logger.warning("Structured choice extraction skipped: %s", exc)
+        return raw
+
+
 async def ensure_choice_card_after_model(callback_context, llm_response) -> None:
-    """ADK after_model_callback ensuring artifact confirmation questions always render a choice card."""
+    """ADK after_model_callback ensuring interactive questions render a choice card."""
     if not llm_response.content or not llm_response.content.parts:
         return
     text = llm_response.content.parts[0].text
@@ -233,7 +415,7 @@ async def ensure_choice_card_after_model(callback_context, llm_response) -> None
         and str(sections_status.get(active_section) or "").lower() == "completed"
         and not has_failed_val
     )
-    llm_response.content.parts[0].text = ensure_confirmation_choice_card(
+    llm_response.content.parts[0].text = await ensure_structured_choice_card(
         text,
         active_section=active_section,
         section_completed=section_completed,

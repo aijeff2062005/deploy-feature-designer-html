@@ -2640,10 +2640,14 @@ class HtmlDesigner:
                 "note": "AI edit proposal awaiting user decision",
             })
         else:
+            spec_index = next(
+                (i for i, item in enumerate(spec.screens) if item.id == screen.id),
+                None,
+            )
             saved = await self.store.save_screen(
                 session.id, screen.id,
                 ScreenWrite(name=screen.name, platform=screen.platform, html=html, note="Approved build",
-                            expected_version=expected_version),
+                            expected_version=expected_version, position=spec_index),
                 run_id=run.id, updated_by="designer-agent",
             )
             await self._emit(run, "screen.saved", {"screen_id": screen.id, "version": saved.version, "note": "approved build"})

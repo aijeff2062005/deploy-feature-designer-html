@@ -19,7 +19,6 @@ _TOOLS_HINT = (
     "Do NOT `web_search` for FD `scope_out` / non-goals / unrelated browsing — refuse or OQ. "
     "Use `web_search` only after wiki miss for in-package BA clarification; "
     "if web search is not configured, say so — do not hallucinate. "
-    "`preview_bpmn` is a sketch from WF steps (not needed for FD). "
     "Never approve, ingest, or propose wiki pages.\n"
 )
 
@@ -30,11 +29,6 @@ def create_fd_discussion_node():
     instruction = (
         prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else ""
     )
-    # Replace outdated "no tools" note if present
-    instruction = instruction.replace(
-        "> **Lưu ý**: Bạn KHÔNG có tool nào. Việc đánh giá ngữ nghĩa (semantic) được thực hiện tự động bởi hệ thống trước khi đến lượt bạn. Bạn chỉ cần đọc CHECKLIST và tương tác với user.",
-        "> **Lưu ý**: Semantic flags được hệ thống đánh giá trước lượt bạn. Bạn có tool wiki/web — dùng wiki trước khi bịa. Không approve/ingest wiki.",
-    )
     if "# TOOLS" not in instruction:
         instruction = instruction.rstrip() + _TOOLS_HINT
     instruction = instruction.rstrip() + "\n\n" + USER_CHOICES_INSTRUCTION
@@ -43,7 +37,7 @@ def create_fd_discussion_node():
         name="fd_discussion",
         model=base_model,
         instruction=instruction,
-        tools=discussion_tools(include_preview_bpmn=True),
+        tools=discussion_tools(include_preview_bpmn=False),
         before_model_callback=[
             create_history_filter(visible_authors=["fd_discussion"], max_turns=5),
             fd_discussion_inject_callback,

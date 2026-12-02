@@ -259,7 +259,8 @@ def test_build_validation_report_omits_optional_warnings() -> None:
     assert "Actor completeness" not in passed_report["agent_response"]
     assert "Wiki coverage gap" not in passed_report["agent_response"]
     assert "Open Question tham khảo" not in passed_report["agent_response"]
-    assert "Passed checks:" in passed_report["agent_response"]
+    assert "Passed checks:" not in passed_report["agent_response"]
+    assert "Các kiểm tra đã đạt:" in passed_report["agent_response"]
 
     failed_report = build_validation_report(
         state={"feature_title": "Test Feature", "artifacts": {}},
@@ -548,3 +549,383 @@ def test_cross_section_confirmation_attaches_target_section() -> None:
     payload_str = out.split("<!-- AGENT_CHOICES_JSON:", 1)[1].rsplit("-->", 1)[0]
     payload = json.loads(payload_str)
     assert payload["options"][0].get("target_section") == "feature_definition"
+
+
+def test_ensure_structured_choice_card_extracts_and_guards(monkeypatch) -> None:
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    import litellm
+    from agents.sub_graph.shared.choices_prompt import (
+        ChoiceOptionSchema,
+        ChoiceQuestionSchema,
+        StructuredChoicesOutput,
+        ensure_structured_choice_card,
+    )
+
+    calls = {"count": 0}
+
+    async def _fake_ok(**kwargs):
+        calls["count"] += 1
+        structured = StructuredChoicesOutput(
+            should_show=True,
+            kind="clarify_field",
+            questions=[
+                ChoiceQuestionSchema(
+                    question="Chốt Goal?",
+                    multi=False,
+                    options=[
+                        ChoiceOptionSchema(
+                            label="Dùng đề xuất ở trên",
+                            value="Dùng Goal đề xuất ở trên.",
+                            recommended=True,
+                        ),
+                        ChoiceOptionSchema(
+                            label="Chỉ làm một phần",
+                            value="Thu hẹp Goal chỉ tập trung một luồng.",
+                        ),
+                    ],
+                ),
+                ChoiceQuestionSchema(
+                    question="Xác nhận Actors?",
+                    multi=True,
+                    options=[
+                        ChoiceOptionSchema(label="Cư dân", value="Thêm actor Cư dân", recommended=True),
+                        ChoiceOptionSchema(label="Hệ thống cổng", value="Thêm actor Hệ thống cổng"),
+                    ],
+                ),
+            ],
+        )
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=structured.model_dump_json()))]
+        )
+
+    monkeypatch.setattr(litellm, "acompletion", _fake_ok)
+
+    # 1. Skips LLM call when no question mark, when completed, or when card already exists
+    assert asyncio.run(ensure_structured_choice_card("Đã xong thông tin.", active_section="feature_definition")) == "Đã xong thông tin."
+    assert asyncio.run(ensure_structured_choice_card("Có câu hỏi?", active_section="feature_definition", section_completed=True)) == "Có câu hỏi?"
+    with_tag = 'Hỏi gì?\n\n<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","question":"Hỏi gì?","multi":false,"options":[{"label":"A","value":"A"},{"label":"B","value":"B"}]} -->'
+    assert asyncio.run(ensure_structured_choice_card(with_tag, active_section="feature_definition")) == with_tag
+    assert calls["count"] == 0
+
+    # 2. Extracts multi-question card when discussion missed inline tag
+    prose = "1. Goal\nVí dụ: ...\nCâu hỏi 1: Chốt Goal?\n2. Actors\nCâu hỏi 2: Xác nhận Actors?"
+    out = asyncio.run(ensure_structured_choice_card(prose, active_section="feature_definition"))
+    assert calls["count"] == 1
+    assert "<!-- AGENT_CHOICES_JSON:" in out
+    payload = json.loads(out.split("<!-- AGENT_CHOICES_JSON:", 1)[1].rsplit("-->", 1)[0])
+    assert payload["section"] == "feature_definition"
+    assert len(payload["questions"]) == 2
+
+    # 3. Strips forbidden topic even if returned by structured output
+    async def _fake_forbidden(**kwargs):
+        structured = StructuredChoicesOutput(
+            should_show=True,
+            kind="clarify_field",
+            questions=[
+                ChoiceQuestionSchema(
+                    question="Bạn có muốn chạy Validate ngay không?",
+                    multi=False,
+                    options=[
+                        ChoiceOptionSchema(label="Có", value="Chạy Validate"),
+                        ChoiceOptionSchema(label="Không", value="Chưa chạy"),
+                    ],
+                )
+            ],
+        )
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=structured.model_dump_json()))]
+        )
+
+    monkeypatch.setattr(litellm, "acompletion", _fake_forbidden)
+    out_forbidden = asyncio.run(ensure_structured_choice_card("Bạn muốn kiểm tra chưa?", active_section="feature_definition"))
+    assert "<!-- AGENT_CHOICES_JSON:" not in out_forbidden
+
+    # 4. Graceful fallback on error
+    async def _fake_fail(**kwargs):
+        raise RuntimeError("llm unavailable")
+
+    monkeypatch.setattr(litellm, "acompletion", _fake_fail)
+    assert asyncio.run(ensure_structured_choice_card("Hỏi mẫu?", active_section="feature_definition")) == "Hỏi mẫu?"
+
+
+def test_sanitize_strips_standalone_oq_and_section_switch_mixed_with_neutral_option() -> None:
+    from agents.sub_graph.shared.choices_prompt import sanitize_agent_choice_cards
+
+    mixed_oq = (
+        "Bạn muốn tiếp tục thế nào?\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"workflow","question":"Cập nhật rồi chuyển sang SEC-04 và làm rõ OQ?","multi":false,"options":[{"label":"Phương án 1: Cập nhật và chuyển sang SEC-04 (User Stories), đồng thời làm rõ OQ","value":"Cập nhật và chuyển sang SEC-04, làm rõ OQ","recommended":true},{"label":"Phương án 2: Không, giữ nguyên","value":"Giữ nguyên"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" not in sanitize_agent_choice_cards(
+        mixed_oq, active_section="workflow", section_completed=False
+    )
+
+    mixed_oq_option_only = (
+        "Chọn bước tiếp theo?\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"use_cases","question":"Bạn muốn làm gì tiếp theo?","multi":false,"options":[{"label":"Làm rõ OQ còn tồn đọng","value":"Chốt các OQ trong Open Questions"},{"label":"Không, giữ nguyên","value":"Giữ nguyên User Stories hiện tại"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" not in sanitize_agent_choice_cards(
+        mixed_oq_option_only, active_section="use_cases", section_completed=False
+    )
+
+
+def test_open_questions_reply_no_unbound_local_when_all_resolved() -> None:
+    from agents.ba_agent.open_questions import format_open_questions_reply
+
+    state = {
+        "open_questions": [{"id": "OQ-001", "status": "resolved", "question": "Done?"}],
+        "sections_status": {"feature_definition": "completed"},
+    }
+    reply = format_open_questions_reply(state)
+    assert isinstance(reply, str) and reply.strip()
+
+
+def test_semantic_flags_invalidate_pass_when_artifact_changes() -> None:
+    from types import SimpleNamespace
+    from agents.sub_graph.feature_definition.nodes.flags_checker.logic import check_fd_flags_logic
+    from agents.sub_graph.use_cases.merge import check_uc_flags_logic
+
+    # 1. FD-F5: empty scope_out passes on turn 1, but adding scope_out on turn 2 triggers PENDING_SEMANTIC
+    ctx_fd = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {
+                    "goal": "G",
+                    "actors": ["ACT-A", "ACT-B"],
+                    "scope_in": ["Tính năng A"],
+                    "scope_out": [],
+                }
+            },
+            "flags": {},
+        }
+    )
+    flags1 = check_fd_flags_logic(ctx_fd)
+    assert flags1["FD-F5"]["status"] == "PASS"
+
+    ctx_fd.state["artifacts"]["feature_definition"]["scope_out"] = ["Tính năng A nâng cao"]
+    flags2 = check_fd_flags_logic(ctx_fd)
+    assert flags2["FD-F5"]["status"] == "PENDING_SEMANTIC"
+
+    # 2. UC-F5: 1 story passes on turn 1, adding 2nd story triggers PENDING_SEMANTIC
+    ctx_uc = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {"actors": ["ACT-USER"]},
+                "business_rules": [{"id": "BR-01"}],
+                "use_cases": [
+                    {
+                        "id": "US-01",
+                        "actor_id": "ACT-USER",
+                        "statement": "Là user, tôi muốn A để B",
+                        "rule_ids": ["BR-01"],
+                        "acceptance_criteria": [{"given": "G", "when": "W", "then": "T"}],
+                    }
+                ],
+            },
+            "flags": {},
+        }
+    )
+    uc1 = check_uc_flags_logic(ctx_uc)
+    assert uc1["UC-F5"]["status"] == "PASS"
+
+    ctx_uc.state["artifacts"]["use_cases"].append(
+        {
+            "id": "US-02",
+            "actor_id": "ACT-USER",
+            "statement": "Là user, tôi muốn A lần 2 để B",
+            "rule_ids": ["BR-01"],
+            "acceptance_criteria": [{"given": "G", "when": "W", "then": "T"}],
+        }
+    )
+    uc2 = check_uc_flags_logic(ctx_uc)
+    assert uc2["UC-F5"]["status"] == "PENDING_SEMANTIC"
+
+
+def test_v02_word_boundary_and_vwiki01_topic_overlap() -> None:
+    from agents.sub_graph.validation_agent.checks import run_cross_section_checks
+    from agents.sub_graph.validation_agent.wiki_checks import wiki_contradicts_br
+
+    # BR-01 must NOT be considered present just because BR-010 exists in workflow
+    state = {
+        "artifacts": {
+            "feature_definition": {"goal": "G", "actors": ["ACT-USER"], "scope_in": ["A"]},
+            "business_rules": [{"id": "BR-01", "statement": "R1"}, {"id": "BR-010", "statement": "R10"}],
+            "workflow": {"workflow_md_content": "| Step 1 | ACT-USER | Làm việc | BR-010 | None |"},
+            "use_cases": [],
+        }
+    }
+    failed, _warnings, _passed = run_cross_section_checks(state)
+    v02 = [f for f in failed if f["check_id"] == "V-02"]
+    assert len(v02) == 1 and "BR-01" in v02[0]["detail"]
+
+    # Unrelated approved wiki page with bare numbers / approval word must not false-positive
+    unrelated_wiki = "## 1. Quy trình báo cáo sự cố\nNăm 2026 cần phê duyệt của ban quản trị."
+    br_text = "Hệ thống khóa thanh toán 30 phút nếu sai PIN 3 lần."
+    assert wiki_contradicts_br(unrelated_wiki, br_text) is False
+
+
+def test_build_designer_handoff_preserves_screen_specs_and_continuity() -> None:
+    from managers.integrations.designer.mapper import MAX_HANDOFF_ASSETS, build_designer_handoff
+
+    assets = [
+        {"id": f"a{i}", "filename": f"img{i}.png", "uri": f"data:image/png;base64,AAA{i}"}
+        for i in range(MAX_HANDOFF_ASSETS + 2)
+    ]
+    envelope = {
+        "correlation_id": "PRJ-1",
+        "feature_id": "F-01",
+        "payload": {
+            "feature_title": "Feature A",
+            "reference_assets": assets,
+            "artifacts": {
+                "feature_definition": {
+                    "screen_specs": [{"screen_id": "scr-1", "platform": "mobile"}],
+                    "continuity": {
+                        "has_predecessor": False,
+                        "has_successor": True,
+                        "handoffs": [{"exit_state_id": "ES-01", "successor_feature_id": "F-02"}],
+                        "incoming_handoffs": [],
+                    },
+                }
+            },
+        },
+    }
+    handoff = build_designer_handoff(envelope)
+    assert handoff["platform"] == "mobile"
+    assert len(handoff["screen_specs"]) == 1
+    assert handoff["continuity"]["has_successor"] is True
+    assert len(handoff["continuity"]["handoffs"]) == 1
+    assert len(handoff["assets"]) == MAX_HANDOFF_ASSETS
+    assert set(handoff["asset_data_urls"].keys()) == {a["id"] for a in handoff["assets"]}
+
+
+def test_router_redirects_explicit_cross_section_fix_comment() -> None:
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.ba_agent.constants import (
+        ROUTE_WF,
+        SECTION_FEATURE_DEFINITION,
+        SECTION_BUSINESS_RULES,
+        SECTION_WORKFLOW,
+        SECTION_USE_CASES,
+        STATE_ACTIVE_SECTION,
+        STATE_TICKET_TYPE,
+        TICKET_NEW_FEATURE,
+    )
+    from agents.ba_agent.router import route_ba_turn
+
+    ctx = SimpleNamespace(
+        state={
+            STATE_TICKET_TYPE: TICKET_NEW_FEATURE,
+            STATE_ACTIVE_SECTION: SECTION_USE_CASES,
+            "sections_status": {
+                SECTION_FEATURE_DEFINITION: "completed",
+                SECTION_BUSINESS_RULES: "completed",
+                SECTION_WORKFLOW: "needs_review",
+                SECTION_USE_CASES: "in_progress",
+            },
+            "flags": {
+                "fd": {"FD-F1": {"status": "PASS"}, "FD-F2": {"status": "PASS"}, "FD-F3": {"status": "PASS"}, "FD-F5": {"status": "PASS"}, "FD-F6": {"status": "PASS"}},
+                "br": {"BR-F1": {"status": "PASS"}, "BR-F4": {"status": "PASS"}},
+                "wf": {"WF-F1": {"status": "PASS"}, "WF-F2": {"status": "PASS"}, "WF-F4": {"status": "PASS"}, "WF-F6": {"status": "PASS"}, "WF-F7": {"status": "PASS"}},
+            },
+        },
+        user_content=types.Content(
+            role="user",
+            parts=[types.Part(text="Mở lại artifact workflow: Sửa Step 4 thêm mã BR-TRANS-001.")],
+        ),
+        route=None,
+    )
+    route_ba_turn(ctx)
+    assert ctx.route == ROUTE_WF
+    assert ctx.state[STATE_ACTIVE_SECTION] == SECTION_WORKFLOW
+
+
+def test_oq_asm_detector_skips_short_confirmation_and_keeps_signals() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.sub_graph.feature_definition.nodes.oq_asm_detector.callback import (
+        oq_asm_inject_context_callback,
+        oq_asm_merge_callback,
+    )
+
+    def _make_ctx(text: str, *, active_section: str = "feature_definition", oqs: list | None = None):
+        return SimpleNamespace(
+            state={
+                "active_section": active_section,
+                "current_turn": 2,
+                "artifacts": {"feature_definition": {"goal": "Test"}},
+                "open_questions": oqs if oqs is not None else [],
+                "assumptions": [],
+            },
+            user_content=types.Content(role="user", parts=[types.Part(text=text)]),
+        )
+
+    def _make_req(text: str):
+        return SimpleNamespace(
+            contents=[types.Content(role="user", parts=[types.Part(text=text)])],
+            config=types.GenerateContentConfig(),
+        )
+
+    # 1. Short confirmation with no unresolved OQs -> short-circuit LLM
+    ctx_confirm = _make_ctx("Đồng ý, tiếp tục đi")
+    resp = asyncio.run(oq_asm_inject_context_callback(ctx_confirm, _make_req("Đồng ý, tiếp tục đi")))
+    assert resp is not None
+    assert resp.content.parts[0].text == '{"open_questions":[],"assumptions":[],"resolved_questions":[]}'
+    asyncio.run(oq_asm_merge_callback(ctx_confirm, resp))
+    assert ctx_confirm.state["open_questions"] == []
+    assert ctx_confirm.state["assumptions"] == []
+
+    # 2. Questions, assumption signals, OQ IDs, unresolved OQs, or OQ section must NOT skip
+    must_run_cases = [
+        ("Đồng ý, nhưng có cần OTP không?", "feature_definition", []),
+        ("Giả sử user đã đăng nhập sẵn", "feature_definition", []),
+        ("OQ-001: Dùng email doanh nghiệp.", "feature_definition", []),
+        ("Đồng ý, tiếp tục đi", "feature_definition", [{"id": "OQ-001", "status": "open", "question": "Q?"}]),
+        ("Đồng ý, tiếp tục đi", "open_questions", []),
+    ]
+    for msg, sec, oqs in must_run_cases:
+        ctx = _make_ctx(msg, active_section=sec, oqs=oqs)
+        result = asyncio.run(oq_asm_inject_context_callback(ctx, _make_req(msg)))
+        assert result is None, f"Expected LLM call not skipped for {msg!r} in {sec}"
+
+
+def test_open_questions_route_applies_resolutions_once_in_dispatch() -> None:
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.ba_agent.constants import (
+        ROUTE_OPEN_QUESTIONS,
+        SECTION_OPEN_QUESTIONS,
+        STATE_ACTIVE_SECTION,
+        STATE_TICKET_TYPE,
+        TICKET_NEW_FEATURE,
+    )
+    from agents.ba_agent.open_questions import ROUTE_SYNC, open_questions_dispatch_node
+    from agents.ba_agent.router import route_ba_turn
+
+    ctx = SimpleNamespace(
+        state={
+            STATE_TICKET_TYPE: TICKET_NEW_FEATURE,
+            STATE_ACTIVE_SECTION: SECTION_OPEN_QUESTIONS,
+            "open_questions": [
+                {"id": "OQ-001", "question": "Dùng SSO nào?", "status": "open"},
+            ],
+            "artifacts": {},
+        },
+        user_content=types.Content(
+            role="user",
+            parts=[types.Part(text="OQ-001: Dùng SSO nội bộ.")],
+        ),
+        route=None,
+    )
+    route_ba_turn(ctx)
+    assert ctx.route == ROUTE_OPEN_QUESTIONS
+    assert ctx.state["open_questions"][0]["status"] == "open"
+
+    open_questions_dispatch_node._unwrapped_func(ctx)
+    assert ctx.route == ROUTE_SYNC
+    assert ctx.state["open_questions"][0]["status"] == "resolved"
+    assert ctx.state["open_questions"][0]["answer"] == "Dùng SSO nội bộ."
+    assert ctx.state["_oq_user_explicit_answer_ids"] == ["OQ-001"]

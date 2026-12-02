@@ -1,8 +1,7 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
-
-import pytest
 
 from agents.ba_agent.constants import (
     AUTHOR_BA_LOCKED,
@@ -37,8 +36,7 @@ class _SessionService:
         return self.session
 
 
-@pytest.mark.asyncio
-async def test_history_is_scoped_to_turn_section_and_keeps_gate_replies(monkeypatch):
+def test_history_is_scoped_to_turn_section_and_keeps_gate_replies(monkeypatch):
     events = [
         _event(state_delta={STATE_ACTIVE_SECTION: SECTION_BUSINESS_RULES}),
         _event(text="Add password rule", role="user"),
@@ -53,8 +51,8 @@ async def test_history_is_scoped_to_turn_section_and_keeps_gate_replies(monkeypa
     )
     monkeypatch.setattr(features, "get_session_service", lambda: _SessionService(session))
 
-    business_rules = await features.get_chat_history("session", section=SECTION_BUSINESS_RULES)
-    workflow = await features.get_chat_history("session", section=SECTION_WORKFLOW)
+    business_rules = asyncio.run(features.get_chat_history("session", section=SECTION_BUSINESS_RULES))
+    workflow = asyncio.run(features.get_chat_history("session", section=SECTION_WORKFLOW))
 
     assert [(m.sender, m.text) for m in business_rules.messages] == [
         ("user", "Add password rule"),
@@ -66,8 +64,7 @@ async def test_history_is_scoped_to_turn_section_and_keeps_gate_replies(monkeypa
     ]
 
 
-@pytest.mark.asyncio
-async def test_locked_reply_is_kept_for_the_turn_active_section(monkeypatch):
+def test_locked_reply_is_kept_for_the_turn_active_section(monkeypatch):
     session = SimpleNamespace(
         state={STATE_ACTIVE_SECTION: SECTION_BUSINESS_RULES},
         events=[
@@ -78,9 +75,34 @@ async def test_locked_reply_is_kept_for_the_turn_active_section(monkeypatch):
     )
     monkeypatch.setattr(features, "get_session_service", lambda: _SessionService(session))
 
-    history = await features.get_chat_history("session", section=SECTION_BUSINESS_RULES)
+    history = asyncio.run(features.get_chat_history("session", section=SECTION_BUSINESS_RULES))
 
     assert [(m.sender, m.text) for m in history.messages] == [
         ("user", "Go to business rules"),
         ("agent", "This section is locked"),
     ]
+
+
+def test_validation_turns_stay_visible_in_origin_section_and_validation_tab(monkeypatch):
+    from agents.ba_agent.constants import SECTION_USE_CASES, SECTION_VALIDATION, VA_CHAT_AUTHORS
+
+    va_author = next(iter(VA_CHAT_AUTHORS))
+    session = SimpleNamespace(
+        state={STATE_ACTIVE_SECTION: SECTION_USE_CASES},
+        events=[
+            _event(state_delta={STATE_ACTIVE_SECTION: SECTION_USE_CASES}),
+            _event(text="[VALIDATE] Validate BA package", role="user"),
+            _event(va_author, "Kết quả Validate: ĐẠT"),
+        ],
+    )
+    monkeypatch.setattr(features, "get_session_service", lambda: _SessionService(session))
+
+    uc_hist = asyncio.run(features.get_chat_history("session", section=SECTION_USE_CASES))
+    va_hist = asyncio.run(features.get_chat_history("session", section=SECTION_VALIDATION))
+
+    expected = [
+        ("user", "[VALIDATE] Validate BA package"),
+        ("agent", "Kết quả Validate: ĐẠT"),
+    ]
+    assert [(m.sender, m.text) for m in uc_hist.messages] == expected
+    assert [(m.sender, m.text) for m in va_hist.messages] == expected

@@ -781,15 +781,19 @@ async def get_chat_history(
             # Replies from the section's discussion node are definitive. Gate
             # replies are generic, so associate them with the pending turn's
             # section. This avoids hiding them while keeping histories isolated.
+            is_va_turn = author in VA_CHAT_AUTHORS
             message_section = section_by_author.get(author)
-            if author in VA_CHAT_AUTHORS:
-                message_section = SECTION_VALIDATION
+            if is_va_turn:
+                message_section = pending_section or SECTION_VALIDATION
             elif author in {AUTHOR_BA_LOCKED, AUTHOR_BA_NOT_READY}:
                 message_section = pending_section
             elif message_section is None:
                 message_section = pending_section
 
-            if section and message_section != section:
+            if section and not (
+                message_section == section
+                or (section == SECTION_VALIDATION and is_va_turn)
+            ):
                 pending_user = None
                 pending_section = None
                 continue

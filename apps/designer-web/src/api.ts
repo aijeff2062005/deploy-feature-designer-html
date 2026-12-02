@@ -262,6 +262,8 @@ export type PrototypeEdge = {
 export type ProjectPrototype = {
     project_id: string;
     start_screen_key: string | null;
+    architecture?: "hub_and_spoke" | "linear" | "network";
+    hub_screen_keys?: string[];
     features: PrototypeFeature[];
     screens: PrototypeScreen[];
     edges: PrototypeEdge[];

@@ -533,9 +533,13 @@ class Store:
             # points to (rewritten by the next save of that version), never a row without its HTML.
             key, digest, size = self._put_html(session["project_id"], sid, screen_id, version, body.html)
             if current is None:
-                position = db.execute(
-                    self._sql("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM screens WHERE session_id=?"), (sid,)
-                ).fetchone()["p"]
+                position = (
+                    body.position
+                    if body.position is not None
+                    else db.execute(
+                        self._sql("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM screens WHERE session_id=?"), (sid,)
+                    ).fetchone()["p"]
+                )
                 db.execute(
                     self._sql(
                         "INSERT INTO screens (session_id, screen_id, name, platform, width, position, version, "
@@ -546,13 +550,22 @@ class Store:
                      rid, updated_by, now, now),
                 )
             else:
-                db.execute(
-                    self._sql(
-                        "UPDATE screens SET name=?, platform=?, width=?, version=?, storage_key=?, content_hash=?, size=?, "
-                        "run_id=?, updated_by=?, updated_at=? WHERE session_id=? AND screen_id=?"
-                    ),
-                    (body.name, body.platform, width, version, key, digest, size, rid, updated_by, now, sid, screen_id),
-                )
+                if body.position is not None:
+                    db.execute(
+                        self._sql(
+                            "UPDATE screens SET name=?, platform=?, width=?, position=?, version=?, storage_key=?, content_hash=?, size=?, "
+                            "run_id=?, updated_by=?, updated_at=? WHERE session_id=? AND screen_id=?"
+                        ),
+                        (body.name, body.platform, width, body.position, version, key, digest, size, rid, updated_by, now, sid, screen_id),
+                    )
+                else:
+                    db.execute(
+                        self._sql(
+                            "UPDATE screens SET name=?, platform=?, width=?, version=?, storage_key=?, content_hash=?, size=?, "
+                            "run_id=?, updated_by=?, updated_at=? WHERE session_id=? AND screen_id=?"
+                        ),
+                        (body.name, body.platform, width, version, key, digest, size, rid, updated_by, now, sid, screen_id),
+                    )
             db.execute(
                 self._sql(
                     "INSERT INTO screen_versions (session_id, screen_id, version, storage_key, content_hash, size, "

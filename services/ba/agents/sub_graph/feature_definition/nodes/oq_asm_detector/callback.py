@@ -9,6 +9,7 @@ from typing import Any
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
+from google.genai import types
 
 from agents.sub_graph.feature_definition.schemas import (
     OQASMDetectionData,
@@ -20,9 +21,19 @@ from utils.utils import parse_str_to_dict
 
 logger = logging()
 OQ_SYNC_VERSION = 2
+OQ_SKIP_MAX_CONFIRM_CHARS = 120
 
 _OQ_ANSWER_RE = re.compile(
     r"(?:answer|resolve)?\s*`?(OQ-\d+)`?\s*[:\uFF1A\-\u2013]\s*",
+    re.IGNORECASE,
+)
+_OQ_SIGNAL_RE = re.compile(
+    r"\?|\bOQ-\d+\b|\b(?:giả sử|giả định|chưa rõ|tạm thời|phụ thuộc|cần xác nhận|assumption|tbd|chờ xác nhận|câu hỏi mở|open question)\b",
+    re.IGNORECASE,
+)
+_SHORT_CONFIRM_RE = re.compile(
+    r"\b(?:ok|oke|okay|đồng ý|xác nhận|duyệt|chuẩn|được|tiếp tục|chốt|"
+    r"confirm|approve|yes|giữ nguyên|sang bước|tiếp theo|đã rõ|ổn rồi|như vậy)\b",
     re.IGNORECASE,
 )
 
@@ -270,12 +281,45 @@ async def oq_asm_merge_callback(
         state["assumptions"] = asms
 
 
+def should_skip_oq_asm_detection(user_message: str, state: dict[str, Any]) -> bool:
+    """Return True for short confirmation replies that carry no OQ/ASM signals."""
+    if state.get("active_section") == "open_questions":
+        return False
+    if any(
+        str(item.get("status") or "open").lower() != "resolved"
+        for item in (state.get("open_questions") or [])
+        if isinstance(item, dict)
+    ):
+        return False
+    text = (user_message or "").strip()
+    if not text or len(text) > OQ_SKIP_MAX_CONFIRM_CHARS:
+        return False
+    if _OQ_SIGNAL_RE.search(text):
+        return False
+    return bool(_SHORT_CONFIRM_RE.search(text))
+
+
 async def oq_asm_inject_context_callback(
     callback_context: CallbackContext,
     llm_request: LlmRequest,
-) -> None:
+) -> LlmResponse | None:
     """Inject Feature Definition artifact data, Open Questions & Assumptions context into LLM request."""
     state = callback_context.state
+    user_text = user_text_from_context(callback_context)
+    if should_skip_oq_asm_detection(user_text, state):
+        logger.info(
+            "oq_asm_inject_context_callback: skipping LLM call for short confirmation reply"
+        )
+        return LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        text='{"open_questions":[],"assumptions":[],"resolved_questions":[]}'
+                    )
+                ],
+            )
+        )
     active_sec = state.get("active_section", "feature_definition")
     all_artifacts = state.get("artifacts", {})
     section_artifact = all_artifacts.get(active_sec, all_artifacts.get("feature_definition", {}))

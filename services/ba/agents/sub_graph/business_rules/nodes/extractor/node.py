@@ -31,7 +31,7 @@ def create_br_extractor_node():
             # Extractor only needs the latest user turn + injected FD/rules.
             create_history_filter(
                 visible_authors=["br_discussion"],
-                process_latest_message_only=True,
+                max_turns=2,
             ),
             br_extractor_inject_callback,
         ],

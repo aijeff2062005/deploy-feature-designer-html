@@ -12,7 +12,12 @@ from agents.sub_graph.shared.constants import (
     PENDING_SEMANTIC,
     WARNING,
 )
-from agents.sub_graph.shared.flag_helpers import apply_not_yet_reset, flag_dict, was_passed
+from agents.sub_graph.shared.flag_helpers import (
+    apply_not_yet_reset,
+    content_hash,
+    flag_dict,
+    was_passed,
+)
 
 
 def check_br_flags_logic(ctx) -> dict[str, Any]:
@@ -21,6 +26,7 @@ def check_br_flags_logic(ctx) -> dict[str, Any]:
         rules = []
     existing = dict(ctx.state.get("flags", {}).get("br", {}))
     flags: dict[str, Any] = {}
+    rules_hash = content_hash(rules)
 
     # BR-F1: min 2 rules (blocker, code)
     if len(rules) < 2:
@@ -51,14 +57,15 @@ def check_br_flags_logic(ctx) -> dict[str, Any]:
         flags["BR-F3"] = flag_dict(
             3, "Statements measurable", MISSING_VALUE, "Cần ≥2 rules trước."
         )
-    elif was_passed(existing, "BR-F3"):
-        flags["BR-F3"] = flag_dict(3, "Statements measurable", PASS)
+    elif was_passed(existing, "BR-F3", current_hash=rules_hash):
+        flags["BR-F3"] = flag_dict(3, "Statements measurable", PASS, content_hash_val=rules_hash)
     else:
         flags["BR-F3"] = flag_dict(
             3,
             "Statements measurable",
             PENDING_SEMANTIC,
             "Cần xác nhận mỗi rule có trigger + outcome đo lường được.",
+            content_hash_val=rules_hash,
         )
 
     # BR-F4: no contradiction (blocker, semantic)
@@ -66,14 +73,15 @@ def check_br_flags_logic(ctx) -> dict[str, Any]:
         flags["BR-F4"] = flag_dict(
             4, "No contradiction", MISSING_VALUE, "Cần ≥2 rules trước."
         )
-    elif was_passed(existing, "BR-F4"):
-        flags["BR-F4"] = flag_dict(4, "No contradiction", PASS)
+    elif was_passed(existing, "BR-F4", current_hash=rules_hash):
+        flags["BR-F4"] = flag_dict(4, "No contradiction", PASS, content_hash_val=rules_hash)
     else:
         flags["BR-F4"] = flag_dict(
             4,
             "No contradiction",
             PENDING_SEMANTIC,
             "Cần kiểm tra mâu thuẫn ngữ nghĩa giữa các BR.",
+            content_hash_val=rules_hash,
         )
 
     # BR-F5: true business rules (warning, semantic)
@@ -81,14 +89,15 @@ def check_br_flags_logic(ctx) -> dict[str, Any]:
         flags["BR-F5"] = flag_dict(
             5, "True business rules", WARNING, "Chưa đủ rule để phân loại."
         )
-    elif was_passed(existing, "BR-F5"):
-        flags["BR-F5"] = flag_dict(5, "True business rules", PASS)
+    elif was_passed(existing, "BR-F5", current_hash=rules_hash):
+        flags["BR-F5"] = flag_dict(5, "True business rules", PASS, content_hash_val=rules_hash)
     else:
         flags["BR-F5"] = flag_dict(
             5,
             "True business rules",
             PENDING_SEMANTIC,
             "Cần phân loại: true BR vs technical constraint / assumption.",
+            content_hash_val=rules_hash,
         )
 
     apply_not_yet_reset(flags, existing)

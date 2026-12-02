@@ -18,6 +18,7 @@ from agents.sub_graph.shared.context_trim import (
     trim_feature_definition,
     trim_open_items,
 )
+from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from callbacks.inject_context import insert_context
 
 PRIORITY_RULES = (
@@ -57,7 +58,9 @@ async def br_discussion_inject_callback(
     fd = trim_feature_definition(state.get("artifacts", {}).get("feature_definition", {}))
     flags = state.get("flags", {}).get("br", {})
     checklist = get_br_checklist(flags)
+    wiki_block = format_approved_wiki_context(state)
     ctx = (
+        f"{wiki_block}\n"
         f"=== FEATURE DEFINITION ===\n{json.dumps(fd, ensure_ascii=False)}\n\n"
         f"=== BUSINESS RULES ===\n{json.dumps(rules, ensure_ascii=False)}\n\n"
         f"=== CHECKLIST ===\n{json.dumps(checklist, ensure_ascii=False)}\n\n"

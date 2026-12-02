@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -304,7 +305,7 @@ def build_validation_report(
     artifacts = (state.get("_va_payload") or {}).get("artifacts") or state.get("artifacts") or {}
     coverage = coverage_summary(artifacts, len(evidence))
     if failed:
-        lines = [f"📋 **Validation FAILED** — {title}\n"]
+        lines = [f"📋 **Kiểm tra Validate: CHƯA ĐẠT** — {title}\n"]
         for f in failed:
             page_bit = ""
             if f.get("evidence_page_id") or f.get("page_id"):
@@ -313,34 +314,33 @@ def build_validation_report(
             if f.get("suggestion"):
                 lines.append(f"  Gợi ý: {f['suggestion']}")
         lines.append(
-            "\nWiki findings: sửa **wiki** (hoặc package) rồi **re-Validate**. "
-            "BA chat có thể ACK check_id nhưng không overwrite wiki."
+            "\nNếu có lỗi từ tài liệu Wiki: cập nhật trang **Wiki** (approve bản đúng) hoặc chỉnh lại gói BA rồi bấm **Validate** lại."
         )
         status = "failed"
     else:
         status = "passed" if not warnings else "passed_with_warnings"
-        headline = "PASSED" if status == "passed" else "PASSED WITH WARNINGS"
-        lines = [f"📋 **Validation {headline}** — {title}"]
+        headline = "ĐẠT" if status == "passed" else "ĐẠT (CÓ CẢNH BÁO)"
+        lines = [f"📋 **Kiểm tra Validate: {headline}** — {title}"]
         if passed_checks:
             lines.append(
-                "\n**Passed checks:** "
+                "\n**Các kiểm tra đã đạt:** "
                 + ", ".join(item.get("check_id") or item.get("name") or "" for item in passed_checks)
             )
         if evidence:
-            lines.append("\n**Wiki evidence (current approved):**")
+            lines.append("\n**Tài liệu Wiki đối chiếu (đã duyệt):**")
             shown = evidence[:12]
             for e in shown:
                 lines.append(f"- {e['page_id']}: {e['title']}")
             extra = len(evidence) - len(shown)
             if extra > 0:
-                lines.append(f"- … +{extra} more approved pages")
+                lines.append(f"- … +{extra} trang đã duyệt khác")
         else:
-            lines.append("\n**Wiki evidence:** không có trang approved (draft ẩn với VA).")
+            lines.append("\n**Tài liệu Wiki đối chiếu:** không có trang đã duyệt (bản nháp không được dùng để đối chiếu).")
         lines.append(
-            f"\nCoverage: {coverage['use_cases']} UC · {coverage['business_rules']} BR · "
-            f"{coverage['exception_flows']} exception · {coverage['wiki_pages']} wiki pages."
+            f"\n**Độ bao phủ:** {coverage['use_cases']} User Story · {coverage['business_rules']} Business Rule · "
+            f"{coverage['exception_flows']} nhánh ngoại lệ · {coverage['wiki_pages']} trang Wiki."
         )
-        lines.append("VA **không sửa** artifact BA. Muốn đổi gói hãy mở BA chat (nếu chưa freeze).")
+        lines.append("Validate Agent **không tự sửa** nội dung BA. Muốn chỉnh sửa hãy quay lại mục tương ứng (khi chưa khóa).")
     result = {
         "status": status,
         "agent_response": "\n".join(lines),
@@ -508,8 +508,8 @@ def discuss_validation(state: dict[str, Any], user_message: str) -> str:
 
     if any(key in text for key in ("wiki", "evidence", "tài liệu", "document")):
         if not evidence:
-            return "Không có wiki evidence (chỉ trang **approved** trong project mới được kéo)."
-        lines = ["**Wiki evidence (approved only):**"]
+            return "Không có tài liệu Wiki đối chiếu (chỉ trang đã duyệt trong dự án mới được kéo)."
+        lines = ["**Tài liệu Wiki đối chiếu (đã duyệt):**"]
         for item in evidence:
             pid = item.get("page_id") or ""
             title = item.get("title") or ""
@@ -518,8 +518,8 @@ def discuss_validation(state: dict[str, Any], user_message: str) -> str:
 
     if any(key in text for key in ("fail", "lỗi", "finding", "check")):
         if not failed:
-            return "Không có failed_checks. Outcome: " + str(last.get("status") or "unknown")
-        lines = ["**Findings:**"]
+            return "Không có lỗi nào cần xử lý. Trạng thái: " + str(last.get("status") or "chưa rõ")
+        lines = ["**Các lỗi phát hiện:**"]
         for item in failed:
             line = f"- **{item.get('name')}**: {item.get('detail')}"
             if item.get("suggestion"):
@@ -527,10 +527,10 @@ def discuss_validation(state: dict[str, Any], user_message: str) -> str:
             lines.append(line)
         return "\n".join(lines)
 
-    if "warning" in text:
+    if "warning" in text or "cảnh báo" in text:
         if not warnings:
-            return "Không có warning."
-        lines = ["**Warnings:**"]
+            return "Không có cảnh báo nào."
+        lines = ["**Các cảnh báo:**"]
         for item in warnings:
             lines.append(f"- {item.get('name')}: {item.get('detail')}")
         return "\n".join(lines)
@@ -539,23 +539,19 @@ def discuss_validation(state: dict[str, Any], user_message: str) -> str:
         cov = last.get("coverage_summary") or {}
         passed = last.get("passed_checks") or []
         lines = [
-            f"Outcome: **{last.get('status')}** · ruleset `{last.get('ruleset_version') or RULESET_VERSION}`",
-            f"Coverage: {cov.get('use_cases', 0)} UC · {cov.get('business_rules', 0)} BR · "
-            f"{cov.get('exception_flows', 0)} exception · {cov.get('wiki_pages', 0)} wiki.",
+            f"Trạng thái: **{last.get('status')}** · bộ quy tắc `{last.get('ruleset_version') or RULESET_VERSION}`",
+            f"Độ bao phủ: {cov.get('use_cases', 0)} User Story · {cov.get('business_rules', 0)} Business Rule · "
+            f"{cov.get('exception_flows', 0)} nhánh ngoại lệ · {cov.get('wiki_pages', 0)} trang Wiki.",
         ]
         if passed:
-            lines.append("Passed: " + ", ".join(
+            lines.append("Các kiểm tra đã đạt: " + ", ".join(
                 str(item.get("check_id") or item.get("name")) for item in passed
             ))
         return "\n".join(lines)
 
-    chunks = [report or f"Outcome: **{last.get('status')}**"]
-    if warnings and "warning" in text:
-        chunks.append("\n**Warnings:**")
-        for item in warnings:
-            chunks.append(f"- {item.get('name')}: {item.get('detail')}")
+    chunks = [report or f"Trạng thái: **{last.get('status')}**"]
     if evidence:
-        chunks.append("\n**Wiki evidence:**")
+        chunks.append("\n**Tài liệu Wiki đối chiếu:**")
         for item in evidence[:8]:
             chunks.append(f"- `{item.get('page_id')}`: {item.get('title')}")
     chunks.append(
@@ -586,7 +582,7 @@ def run_va_turn(
     if wants_validate:
         if not can_proceed_to_validation(state):
             return validation_not_ready_message(state)
-        before = dict(state.get("artifacts") or {})
+        before = copy.deepcopy(state.get("artifacts") or {})
         report = run_validation(state, store)
         # Safety: VA must not mutate BA artifacts even if a check is buggy.
         state["artifacts"] = before

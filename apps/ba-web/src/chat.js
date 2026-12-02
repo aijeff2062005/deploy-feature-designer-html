@@ -553,7 +553,48 @@ function unwrapSectionData(data, sectionId) {
 // ── DOM References ───────────────────────────────────────────
 
 const chatStream = document.getElementById('chatStream');
+const btnScrollBottom = document.getElementById('btnScrollBottom');
 const chatInput = document.getElementById('chatInput');
+const SCROLL_BOTTOM_THRESHOLD_PX = 80;
+const COPY_FEEDBACK_RESET_MS = 1500;
+let userScrolledUp = false;
+
+function isNearBottom(el) {
+  if (!el) return true;
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD_PX;
+}
+
+function updateScrollBottomBtn() {
+  if (!btnScrollBottom || !chatStream) return;
+  const shouldShow = userScrolledUp && !isNearBottom(chatStream);
+  btnScrollBottom.hidden = !shouldShow;
+}
+
+function scrollChatToBottom(force = false) {
+  if (!chatStream) return;
+  if (force || !userScrolledUp) {
+    chatStream.scrollTop = chatStream.scrollHeight;
+    if (force) userScrolledUp = false;
+  }
+  updateScrollBottomBtn();
+}
+
+if (chatStream) {
+  chatStream.addEventListener('scroll', () => {
+    userScrolledUp = !isNearBottom(chatStream);
+    updateScrollBottomBtn();
+  });
+}
+
+if (btnScrollBottom) {
+  btnScrollBottom.addEventListener('click', () => {
+    userScrolledUp = false;
+    if (chatStream) {
+      chatStream.scrollTo({ top: chatStream.scrollHeight, behavior: 'smooth' });
+    }
+    btnScrollBottom.hidden = true;
+  });
+}
 const btnSend = document.getElementById('btnSend');
 const btnCancelSend = document.getElementById('btnCancelSend');
 let activeChatAbortController = null;
@@ -1085,7 +1126,10 @@ function renderTouchpointsWorkspace(wsEl, data, state) {
           </div>
         </details>`;
     }).join('');
-  wsEl.innerHTML = `
+  const centerStage = document.getElementById('bpmnCenterStage');
+  const chatStreamEl = document.getElementById('chatStream');
+  const chatPanel = document.querySelector('main.chat-panel');
+  const fullHtml = `
     <div class="tp-section ${readonly ? 'is-readonly' : ''}">
       <div class="tp-section-head">
         <div>
@@ -1098,6 +1142,29 @@ function renderTouchpointsWorkspace(wsEl, data, state) {
     </div>
     ${readonly ? '' : '<button class="btn btn-cyan tp-save" type="button" id="btnSaveTouchpoints">Lưu touchpoints</button>'}
   `;
+  if (centerStage) {
+    centerStage.hidden = false;
+    if (chatStreamEl) chatStreamEl.hidden = true;
+    if (chatPanel) chatPanel.classList.add('bpmn-center-mode');
+    centerStage.innerHTML = `<div class="tp-center-stage">${fullHtml}</div>`;
+    wsEl.innerHTML = `
+      <div class="tp-section">
+        <div class="tp-section-head">
+          <div>
+            <strong>Màn hình cho Designer</strong>
+            <small>Đang hiển thị và chỉnh sửa ở khung chính giữa.</small>
+          </div>
+          <span class="count-pill">${shown}</span>
+        </div>
+      </div>
+    `;
+    const btn = centerStage.querySelector('#btnSaveTouchpoints');
+    if (btn) {
+      btn.addEventListener('click', () => handleSaveTouchpoints(centerStage));
+    }
+    return;
+  }
+  wsEl.innerHTML = fullHtml;
   const btn = document.getElementById('btnSaveTouchpoints');
   if (btn) {
     btn.addEventListener('click', () => handleSaveTouchpoints(wsEl));
@@ -1191,10 +1258,17 @@ function buildOpenQuestionsIntro() {
   return 'Mình đã rà soát BA package và hiện chưa có Open Question cần chốt. Nếu bạn bổ sung hoặc sửa nghiệp vụ, hãy mô tả tại đây để mình rà soát các bước liên quan trước khi Validate.';
 }
 
+function isOpenQuestionsIntroText(text) {
+  const s = String(text || '').trim();
+  return (
+    s.startsWith('Mình đã rà soát BA package') ||
+    s.startsWith('Mình đã rà soát các Open Questions')
+  );
+}
+
 function ensureOpenQuestionsIntro(sectionId) {
   if (sectionId !== 'open_questions') return;
-  const history = chatHistories[sectionId] || [];
-  const introPrefix = 'Mình đã rà soát BA package. **SEC-07';
+  const rawHistory = chatHistories[sectionId] || [];
   const questionIds = (Array.isArray(openQuestions) ? openQuestions : [])
     .map((item) => String(item.id || '').toUpperCase())
     .filter(Boolean)
@@ -1214,14 +1288,37 @@ function ensureOpenQuestionsIntro(sectionId) {
       // Keep the in-memory transcript usable when browser storage is unavailable.
     }
   }
-  if (!history.some((message) => message.sender === 'agent' && message.text?.startsWith(introPrefix))) {
+  let keptIntro = false;
+  const history = rawHistory.filter((message) => {
+    if (message.sender === 'agent' && (isOpenQuestionsIntroText(message.text) || message.text === saved.text)) {
+      if (keptIntro) return false;
+      keptIntro = true;
+      message.text = saved.text;
+    }
+    return true;
+  });
+  if (!keptIntro) {
     history.unshift({ sender: 'agent', text: saved.text });
   }
   chatHistories[sectionId] = history;
 }
 
+function buildSectionIntro(sectionId) {
+  if (sectionId === 'business_rules') {
+    return 'Chuyển sang **Business Rules**.\n\nHãy nêu các quy tắc nghiệp vụ (điều kiện → kết quả). Cần **ít nhất 2 rules**, mỗi rule nên có nguồn (PO / Policy / System…).';
+  }
+  if (sectionId === 'workflow') {
+    return 'Chuyển sang **Workflow**.\n\nMô tả Main Flow (≥3 bước: Step | Actor | Action | BR | Gateway | Task Type), Alternative Flows, Exception Flows và End States với Source Step / Target tường minh. Actors khớp Feature Definition.';
+  }
+  if (sectionId === 'use_cases') {
+    return 'Chuyển sang **User Stories**.\n\nCung cấp hoặc chỉnh sửa một hay nhiều User Story cùng lúc (dạng *Là …, tôi muốn … để …* + Acceptance Criteria Given / When / Then, Actor ID khớp Feature Definition và gắn mã Business Rule liên quan).';
+  }
+  return '';
+}
+
 async function loadSectionHistory(sectionId, { refresh = false } = {}) {
   const local = Array.isArray(chatHistories[sectionId]) ? chatHistories[sectionId] : [];
+  const sectionIntro = buildSectionIntro(sectionId);
   try {
     const historyRes = await getChatHistory(sessionId, sectionId);
     if (historyRes && historyRes.messages && historyRes.messages.length > 0) {
@@ -1238,6 +1335,13 @@ async function loadSectionHistory(sectionId, { refresh = false } = {}) {
       } else {
         chatHistories[sectionId] = serverMessages;
       }
+      if (
+        sectionIntro &&
+        chatHistories[sectionId].length > 0 &&
+        !chatHistories[sectionId].some((m) => m.sender === 'agent' && m.text.startsWith('Chuyển sang **'))
+      ) {
+        chatHistories[sectionId] = [{ sender: 'agent', text: sectionIntro }, ...chatHistories[sectionId]];
+      }
     } else if (local.length > 0) {
       // Keep rendered history when the API returns empty after an error/reload race.
       chatHistories[sectionId] = local;
@@ -1248,21 +1352,8 @@ async function loadSectionHistory(sectionId, { refresh = false } = {}) {
         // inspect it together with approved project knowledge before replying.
         // The internal start signal is hidden from the user transcript.
         setTimeout(() => { void handleSendWithAction(null, { internalStart: true }); }, 0);
-      } else if (sectionId === 'business_rules') {
-        chatHistories[sectionId].push({
-          sender: 'agent',
-          text: `Chuyển sang **Business Rules**.\n\nHãy nêu các quy tắc nghiệp vụ (điều kiện → kết quả). Cần **ít nhất 2 rules**, mỗi rule nên có nguồn (PO / Policy / System…).`,
-        });
-      } else if (sectionId === 'workflow') {
-        chatHistories[sectionId].push({
-          sender: 'agent',
-          text: `Chuyển sang **Workflow**.\n\nMô tả Main Flow (≥3 bước: Step | Actor | Action | BR | Gateway — XOR/AND/trống), Exception Flows và End States. Actors khớp Feature Definition.`,
-        });
-      } else if (sectionId === 'use_cases') {
-        chatHistories[sectionId].push({
-          sender: 'agent',
-          text: `Chuyển sang **User Stories**.\n\nLàm **một** user story tại một thời điểm (dạng *Là …, tôi muốn … để …* + Acceptance Criteria Given / When / Then). Khi story đang active đủ và bạn xác nhận xong, mới mở story tiếp theo.`,
-        });
+      } else if (sectionIntro) {
+        chatHistories[sectionId].push({ sender: 'agent', text: sectionIntro });
       }
     }
   } catch (err) {
@@ -1512,6 +1603,9 @@ function renderSectionList() {
   SECTIONS.forEach((sec, idx) => {
     const state = sectionStates[sec.id];
     const isActive = idx === activeSectionIndex;
+    if (sec.id === 'assumptions' && (!Array.isArray(assumptions) || assumptions.length === 0) && !isActive) {
+      return;
+    }
     const isLocked = state.status === 'locked';
 
     const flagValues = state.flagValues || {};
@@ -1706,23 +1800,6 @@ function renderSectionActionBar() {
         onClick: () => void selectSection(nextIdx),
       });
     }
-  }
-
-  if (sec.id === 'workflow' && sectionStates.workflow?.data?.workflow_md_content) {
-    const bpmnIdx = SECTIONS.findIndex((s) => s.id === 'bpmn_reference');
-    const canOpenBpmn = bpmnIdx >= 0 && (sectionStates.bpmn_reference?.status !== 'locked' || hasBpmnXml());
-    actions.push({
-      label: 'Xem sơ đồ BPMN',
-      tone: 'secondary',
-      onClick: () => {
-        if (canOpenBpmn) {
-          void selectSection(bpmnIdx);
-        } else {
-          chatInput.value = 'Hãy preview sơ đồ BPMN từ Workflow hiện tại.';
-          void handleSendWithAction();
-        }
-      },
-    });
   }
 
   const allTier1Done = TIER1_IDS.every((id) => sectionStates[id]?.status === 'completed');
@@ -2363,22 +2440,52 @@ function renderValidationFixBanner() {
 function renderChatMessages() {
   const sec = SECTIONS[activeSectionIndex];
   const messages = chatHistories[sec.id] || [];
+  const prevScrollTop = chatStream ? chatStream.scrollTop : 0;
 
   chatStream.innerHTML = '';
 
   messages.forEach(msg => {
+    const isAgent = msg.sender === 'agent';
+    const isStreaming = msg === streamingMsg;
+    const cleanText = isAgent ? stripAgentChoicesTag(msg.text) : msg.text;
     const row = document.createElement('div');
-    row.className = `message-row ${msg.sender === 'user' ? 'user' : ''} ${msg === streamingMsg ? 'is-streaming' : ''} animate-fadeIn`;
-    const body =
-      msg.sender === 'agent'
-        ? `<div class="bubble bubble-md">${formatChatMarkdown(stripAgentChoicesTag(msg.text))}</div>`
-        : `<div class="bubble">${escapeHtml(msg.text)}</div>`;
+    row.className = `message-row ${msg.sender === 'user' ? 'user' : ''} ${isStreaming ? 'is-streaming' : ''} animate-fadeIn`;
+    const body = isAgent
+      ? `<div class="bubble-wrap">
+          <div class="bubble bubble-md">${formatChatMarkdown(cleanText)}</div>
+          ${(!isStreaming && (cleanText.trim() || msg.retryText)) ? `<div class="msg-actions-bar">${cleanText.trim() ? `<button type="button" class="msg-copy-btn" title="Sao chép phản hồi">Sao chép</button>` : ''}${msg.retryText ? `<button type="button" class="msg-copy-btn msg-retry-btn" title="Thử gửi lại tin nhắn này">Thử gửi lại</button>` : ''}</div>` : ''}
+        </div>`
+      : `<div class="bubble">${escapeHtml(msg.text)}</div>`;
     row.innerHTML = `
       <div class="avatar ${msg.sender === 'user' ? 'user-avatar' : 'agent'}">
         ${msg.sender === 'user' ? 'Bạn' : 'BA'}
       </div>
       ${body}
     `;
+    const copyBtn = row.querySelector('.msg-copy-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(cleanText.trim());
+          copyBtn.textContent = 'Đã chép ✓';
+          copyBtn.classList.add('is-copied');
+          setTimeout(() => {
+            copyBtn.textContent = 'Sao chép';
+            copyBtn.classList.remove('is-copied');
+          }, COPY_FEEDBACK_RESET_MS);
+        } catch {
+          copyBtn.textContent = 'Không chép được';
+        }
+      });
+    }
+    const retryBtn = row.querySelector('.msg-retry-btn');
+    if (retryBtn && msg.retryText) {
+      retryBtn.addEventListener('click', () => {
+        if (isSending) return;
+        chatInput.value = msg.retryText;
+        void handleSendWithAction();
+      });
+    }
     chatStream.appendChild(row);
   });
 
@@ -2386,7 +2493,12 @@ function renderChatMessages() {
   if ((isSending || remotePending) && !streamingMsg) {
     showTypingIndicator();
   }
-  chatStream.scrollTop = chatStream.scrollHeight;
+  if (userScrolledUp && chatStream) {
+    chatStream.scrollTop = prevScrollTop;
+    updateScrollBottomBtn();
+  } else {
+    scrollChatToBottom(false);
+  }
   renderSectionActionBar();
   renderAgentChoiceCard();
   renderValidationFixBanner();
@@ -2427,12 +2539,33 @@ async function watchServerTurn() {
     pending = false;
     remotePendingTimedOutKey = turnKey;
   }
-  if (seenServerCount[sec.id] === undefined) seenServerCount[sec.id] = server.length;
+  const localHistory = chatHistories[sec.id] || [];
+  const localLast = localHistory[localHistory.length - 1];
+  const localExpectingReply = Boolean(
+    localLast && (localLast.sender === 'user' || (localLast.sender === 'agent' && localLast.retryText))
+  );
+  if (seenServerCount[sec.id] === undefined) {
+    // Only treat current server length as already seen when local UI is not waiting to recover a reply.
+    if (!(localExpectingReply && last && last.sender === 'agent')) {
+      seenServerCount[sec.id] = server.length;
+    } else {
+      seenServerCount[sec.id] = Math.max(0, server.length - 1);
+    }
+  }
   if (server.length !== seenServerCount[sec.id]) {
     seenServerCount[sec.id] = server.length;
     remotePendingTimedOutKey = '';
     remotePendingStartedAt = pending ? Date.now() : 0;
-    chatHistories[sec.id] = server.map((m) => ({ sender: m.sender, text: m.text }));
+    const sectionIntro = buildSectionIntro(sec.id);
+    const mapped = server.map((m) => ({ sender: m.sender, text: m.text }));
+    if (
+      sectionIntro &&
+      mapped.length > 0 &&
+      !mapped.some((m) => m.sender === 'agent' && m.text.startsWith('Chuyển sang **'))
+    ) {
+      mapped.unshift({ sender: 'agent', text: sectionIntro });
+    }
+    chatHistories[sec.id] = mapped;
     const reply = chatHistories[sec.id][chatHistories[sec.id].length - 1];
     remotePending = pending;
     if (reply && reply.sender === 'agent') {
@@ -2476,7 +2609,7 @@ function updateStreamingBubble() {
   const bubble = chatStream.querySelector('.message-row.is-streaming .bubble');
   if (!bubble || !streamingMsg) return renderChatMessages();
   bubble.innerHTML = formatChatMarkdown(stripAgentChoicesTag(streamingMsg.text));
-  chatStream.scrollTop = chatStream.scrollHeight;
+  scrollChatToBottom(false);
 }
 
 function typeTick() {
@@ -2624,13 +2757,7 @@ function renderWorkflowVisual(md) {
     `;
   }).join('');
 
-  return `
-    <div class="ws-wf-visual">${renderedSections}</div>
-    <details class="ws-wf-raw">
-      <summary>Xem Markdown gốc</summary>
-      <textarea class="field-textarea ws-md-preview" readonly>${escapeHtml(md)}</textarea>
-    </details>
-  `;
+  return `<div class="ws-wf-visual">${renderedSections}</div>`;
 }
 
 function renderWorkspace() {
@@ -2686,10 +2813,10 @@ function renderWorkspace() {
     const hasMemoryContext = actorMentions.length || relatedFeatures.length;
     const memoryPanel = projectMemoryContext.status !== 'ready' || !hasMemoryContext
       ? ''
-      : `<div class="field-group" style="padding:10px 11px;border:1px solid var(--border-color,#34364a);border-radius:9px;background:rgba(255,255,255,.02);">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;"><strong style="font-size:12px;">Nguồn tham khảo từ Project Wiki</strong><span style="font-size:10px;color:var(--text-dim);">Agent tự đánh giá mức áp dụng</span></div>
-      ${memorySummary}
-    </div>`;
+      : `<details class="field-group fd-screen-specs">
+      <summary><span class="field-label">Nguồn tham khảo từ Project Wiki</span><span class="count-pill">${relatedFeatures.length}</span></summary>
+      <div style="margin-top:8px;">${memorySummary}</div>
+    </details>`;
 
     const renderChips = (list, field, chipClass) => {
       if (!list || list.length === 0) {
@@ -2724,8 +2851,32 @@ function renderWorkspace() {
           </article>`).join('')}</div>
       </details>` : '';
 
+    const continuitySummaryParts = [];
+    if (incomingHandoffs.length || continuity.has_predecessor === true) {
+      continuitySummaryParts.push(`${incomingHandoffs.length || 1} đầu vào`);
+    }
+    if (handoffs.length || continuity.has_successor === true) {
+      continuitySummaryParts.push(`${handoffs.length || 1} tiếp nối`);
+    }
+    const continuitySummaryBadge = continuitySummaryParts.length ? continuitySummaryParts.join(' · ') : 'Độc lập';
+    const hasRootDeferred = !handoffs.length && Array.isArray(continuity.deferred_scope) && continuity.deferred_scope.length > 0;
+    const continuityPanel = `
+      <details class="field-group fd-screen-specs">
+        <summary><span class="field-label">Liên kết giữa các feature</span><span class="count-pill">${escapeHtml(continuitySummaryBadge)}</span></summary>
+        <div style="display:grid;gap:8px;margin-top:8px;">
+          <div class="ws-meta-row"><span class="ws-meta-pill">${escapeHtml(continuityStatus(continuity.has_predecessor, 'Có kế thừa', 'Không kế thừa'))}</span><span class="ws-meta-pill">${escapeHtml(continuityStatus(continuity.has_successor, 'Có feature tiếp nối', 'Không có feature tiếp nối'))}</span></div>
+          ${handoffs.length ? handoffs.map((handoff, index) => {
+            const branchScope = Array.isArray(handoff.deferred_scope) ? handoff.deferred_scope.filter(Boolean) : [];
+            return `<div class="ws-item-card"><div class="ws-item-header"><strong>Nhánh ${index + 1}</strong></div><div class="ws-item-body"><strong>Điều kiện:</strong> ${escapeHtml(handoff.branch_condition || 'Chưa xác nhận')}</div><div class="ws-item-body"><strong>Đích:</strong> ${escapeHtml(handoff.successor_feature_title || handoff.successor_feature_id || 'Chưa xác nhận')}</div><div class="ws-item-body"><strong>End State:</strong> ${escapeHtml(handoff.exit_state || 'Chưa xác nhận')} ${handoff.exit_state_id ? `(${escapeHtml(handoff.exit_state_id)})` : ''}</div>${branchScope.length ? `<div class="ws-item-body"><strong>Scope chuyển tiếp:</strong> ${escapeHtml(branchScope.join(', '))}</div>` : ''}</div>`;
+          }).join('') : ''}
+          ${incomingHandoffs.length ? incomingHandoffs.map((handoff, index) => `<div class="ws-item-card"><div class="ws-item-header"><strong>Đầu vào ${index + 1}</strong></div><div class="ws-item-body"><strong>Feature nguồn:</strong> ${escapeHtml(handoff.predecessor_feature_title || handoff.predecessor_feature_id || 'Chưa xác nhận')} · v${escapeHtml(handoff.predecessor_version || '?')}</div><div class="ws-item-body"><strong>End State nguồn:</strong> ${escapeHtml(handoff.predecessor_end_state_id || 'Chưa xác nhận')} — ${escapeHtml(handoff.predecessor_end_state || '')}</div><div class="ws-item-body"><strong>Điều kiện đầu vào:</strong> ${escapeHtml(handoff.entry_state || 'Chưa xác nhận')}</div></div>`).join('') : ''}
+          ${!handoffs.length && !incomingHandoffs.length && legacyRows.length ? `<div class="ws-item-card">${legacyRows.map(([label, value]) => `<div class="ws-item-body"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(value)}</div>`).join('')}</div>` : ''}
+          ${hasRootDeferred ? `<div class="ws-item-body"><strong>Phạm vi chuyển tiếp:</strong> ${escapeHtml(continuity.deferred_scope.join(', '))}</div>` : ''}
+        </div>
+      </details>
+    `;
+
     wsEl.innerHTML = `
-      ${memoryPanel}
       <div class="field-group">
         <label class="field-label">Mục tiêu (Goal)</label>
         <textarea class="field-textarea" readonly placeholder="Mục tiêu sẽ hiển thị khi được định nghĩa...">${escapeHtml(data.goal || '')}</textarea>
@@ -2744,7 +2895,6 @@ function renderWorkspace() {
         </div>
         ${renderChips(scopeInList, 'scope_in', 'chip-emerald')}
       </div>
-      ${screenSpecsPanel}
       <div class="field-group">
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <label class="field-label">Phạm vi ngoại trừ (Scope Out)</label>
@@ -2752,14 +2902,9 @@ function renderWorkspace() {
         </div>
         ${renderChips(scopeOutList, 'scope_out', 'chip-amber')}
       </div>
-      <div class="field-group">
-        <label class="field-label">Liên kết giữa các feature</label>
-        <div class="ws-meta-row"><span class="ws-meta-pill">${escapeHtml(continuityStatus(continuity.has_predecessor, 'Có kế thừa', 'Không kế thừa'))}</span><span class="ws-meta-pill">${escapeHtml(continuityStatus(continuity.has_successor, 'Có feature tiếp nối', 'Không có feature tiếp nối'))}</span></div>
-        ${handoffs.length ? handoffs.map((handoff, index) => `<div class="ws-item-card"><div class="ws-item-header"><strong>Nhánh ${index + 1}</strong></div><div class="ws-item-body"><strong>Điều kiện:</strong> ${escapeHtml(handoff.branch_condition || 'Chưa xác nhận')}</div><div class="ws-item-body"><strong>Đích:</strong> ${escapeHtml(handoff.successor_feature_title || handoff.successor_feature_id || 'Chưa xác nhận')}</div><div class="ws-item-body"><strong>End State:</strong> ${escapeHtml(handoff.exit_state || 'Chưa xác nhận')} ${handoff.exit_state_id ? `(${escapeHtml(handoff.exit_state_id)})` : ''}</div><div class="ws-item-body"><strong>Scope chuyển tiếp:</strong> ${escapeHtml((handoff.deferred_scope || []).join(', ') || 'Chưa ghi nhận phạm vi nghiệp vụ thuộc feature tiếp nối')}</div></div>`).join('') : ''}
-        ${incomingHandoffs.length ? incomingHandoffs.map((handoff, index) => `<div class="ws-item-card"><div class="ws-item-header"><strong>Đầu vào ${index + 1}</strong></div><div class="ws-item-body"><strong>Feature nguồn:</strong> ${escapeHtml(handoff.predecessor_feature_title || handoff.predecessor_feature_id || 'Chưa xác nhận')} · v${escapeHtml(handoff.predecessor_version || '?')}</div><div class="ws-item-body"><strong>End State nguồn:</strong> ${escapeHtml(handoff.predecessor_end_state_id || 'Chưa xác nhận')} — ${escapeHtml(handoff.predecessor_end_state || '')}</div><div class="ws-item-body"><strong>Điều kiện đầu vào:</strong> ${escapeHtml(handoff.entry_state || 'Chưa xác nhận')}</div></div>`).join('') : ''}
-        ${!handoffs.length && !incomingHandoffs.length && legacyRows.length ? `<div class="ws-item-card">${legacyRows.map(([label, value]) => `<div class="ws-item-body"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(value)}</div>`).join('')}</div>` : ''}
-        ${Array.isArray(continuity.deferred_scope) && continuity.deferred_scope.length ? `<div class="ws-item-body">Phạm vi chuyển tiếp: ${escapeHtml(continuity.deferred_scope.join(', '))}</div>` : ''}
-      </div>
+      ${screenSpecsPanel}
+      ${continuityPanel}
+      ${memoryPanel}
     `;
 
     bindWorkspaceRemovals(wsEl, 'actors');
@@ -2932,9 +3077,11 @@ async function selectSection(idx) {
   if (sectionStates[sec.id].status === 'locked' && !canPreviewLockedBpmn) return;
 
   activeSectionIndex = idx;
+  userScrolledUp = false;
   try { localStorage.setItem(activeSectionStorageKey(sessionId), sec.id); } catch { /* storage may be unavailable */ }
   await loadSectionHistory(sec.id, { refresh: true });
   renderAll();
+  scrollChatToBottom(true);
 }
 
 // ── Chat Messaging ───────────────────────────────────────────
@@ -3148,9 +3295,7 @@ async function handleRegenerateBpmn() {
     return;
   }
   try {
-    const { blob, filename } = await downloadBpmn(sessionId, true);
-    // Persist happens server-side; still offer the fresh file, then reload preview from state.
-    triggerBlobDownload(blob, filename);
+    await downloadBpmn(sessionId, true);
     await refreshFeatureState();
     const engine = sectionStates.bpmn_reference?.data?.layout_engine
       || (String(sectionStates.bpmn_reference?.data?.bpmn_xml_content || '').includes('exporterVersion')
@@ -3160,7 +3305,7 @@ async function handleRegenerateBpmn() {
     chatHistories[sec.id] = chatHistories[sec.id] || [];
     chatHistories[sec.id].push({
       sender: 'agent',
-      text: `🔄 BPMN regenerated (${filename}, layout=${engine}). Preview refreshed from session state.`,
+      text: `🔄 Đã dựng lại sơ đồ BPMN (layout=${engine}) và cập nhật bản xem trước.`,
     });
     renderChatMessages();
   } catch (err) {
@@ -3182,7 +3327,7 @@ function injectValidationReport(sectionId, agentMsg) {
   }
   const history = chatHistories[sectionId] || [];
   const last = history[history.length - 1];
-  if (last && last.sender === 'agent' && last.text && last.text.includes('Validation')) return;
+  if (last && last.sender === 'agent' && last.text && (last.text.includes('Kiểm tra Validate:') || last.text.includes('Validation'))) return;
   if (last && last.sender === 'agent' && last.text === report) return;
   history.push({ sender: 'agent', text: report });
   chatHistories[sectionId] = history;
@@ -3229,6 +3374,9 @@ async function handleSendWithAction(action = null, { internalStart = false, from
   if (isChatFrozen() && action !== 'validate') return;
 
   const sec = SECTIONS[activeSectionIndex];
+  if (!internalStart) {
+    userScrolledUp = false;
+  }
   if (!internalStart && !fromChoiceCard && sec && lastAnsweredQuestionBySec[sec.id]) {
     delete lastAnsweredQuestionBySec[sec.id];
     writeJsonStorage(CHOICE_LAST_QUESTION_KEY, lastAnsweredQuestionBySec);
@@ -3330,11 +3478,26 @@ async function handleSendWithAction(action = null, { internalStart = false, from
         finishTyping();
         // Snapshot before any refresh so a failed getFeature/wiki call cannot blank the thread.
         const preserved = (chatHistories[sec.id] || []).map((m) => ({ ...m }));
-        chatHistories[sec.id] = preserved;
-        chatHistories[sec.id].push({
+        // If connection dropped right after server finished generating, recover reply from history.
+        try {
+          const hist = await getChatHistory(sessionId, sec.id);
+          const serverMsgs = (hist && hist.messages) || [];
+          const serverLast = serverMsgs[serverMsgs.length - 1];
+          if (serverLast && serverLast.sender === 'agent' && serverMsgs.length >= preserved.length) {
+            await loadSectionHistory(sec.id, { refresh: true });
+            await refreshFeatureState();
+            renderChatMessages();
+            return;
+          }
+        } catch {
+          /* server unreachable — fall through to visible error with retry action */
+        }
+        const errMsg = {
           sender: 'agent',
-          text: `⚠️ Lỗi: ${truncateChatError(err && err.message)}`,
-        });
+          text: `⚠️ Lỗi kết nối: ${truncateChatError(err && err.message)}`,
+          retryText: internalStart ? '' : fullPayloadText,
+        };
+        chatHistories[sec.id] = [...preserved, errMsg];
         renderChatMessages();
         try {
           await refreshFeatureState();
@@ -3343,13 +3506,7 @@ async function handleSendWithAction(action = null, { internalStart = false, from
         }
         // Re-assert transcript if anything in refresh cleared or replaced this section.
         if (!chatHistories[sec.id] || chatHistories[sec.id].length < preserved.length + 1) {
-          chatHistories[sec.id] = [
-            ...preserved,
-            {
-              sender: 'agent',
-              text: `⚠️ Lỗi: ${truncateChatError(err && err.message)}`,
-            },
-          ];
+          chatHistories[sec.id] = [...preserved, errMsg];
         }
         renderChatMessages();
       },
@@ -3428,7 +3585,7 @@ function showTypingIndicator(label = 'Đang phân tích yêu cầu...') {
   `;
   row.querySelector('.typing-status-text').textContent = label;
   chatStream.appendChild(row);
-  chatStream.scrollTop = chatStream.scrollHeight;
+  scrollChatToBottom(false);
 
   if (typingElapsedTimer) clearInterval(typingElapsedTimer);
   typingElapsedTimer = setInterval(() => {
@@ -3450,7 +3607,7 @@ function updateTypingIndicator(label) {
   }
   const statusEl = row.querySelector('.typing-status-text');
   if (statusEl && label) statusEl.textContent = label;
-  chatStream.scrollTop = chatStream.scrollHeight;
+  scrollChatToBottom(false);
 }
 
 function removeTypingIndicator() {

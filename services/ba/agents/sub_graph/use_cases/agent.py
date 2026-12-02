@@ -232,18 +232,18 @@ _uc_discussion = LlmAgent(
         "Acknowledge APPROVED WIKI trước; chỉ brainstorm ý MỚI cùng topic — "
         "không auto-overwrite artifacts từ wiki; agents không approve wiki. "
         "Có thể làm việc trên một hoặc nhiều User Story cùng lúc nếu người dùng gửi nhiều US trong một lượt. "
-        "Xác nhận statement + AC theo CHECKLIST (ưu tiên required=true). "
-        "Không dùng mã flag (UC-F1…) với User. Nhắc OQ/Assumptions nếu có. "
+        "Ưu tiên xử lý các mục còn `FAIL` hoặc thiếu trong CHECKLIST (Statement, AC, Actor ID, liên kết BR, mapping đầu vào nếu có) trước tiên. "
+        "Không dùng mã flag (UC-F1…) với User. "
+        "Chỉ nhắc ngắn gọn Open Questions (`OQ`) hoặc Assumptions ở dạng thông tin tham khảo nếu cần, TUYỆT ĐỐI KHÔNG đặt câu hỏi chốt/làm rõ OQ hoặc đề nghị chuyển section/chạy Validate trong `AGENT_CHOICES_JSON`. "
         "Không yêu cầu N stories để Validate — tối thiểu 1 là đủ. "
         "When FEATURE DEFINITION.continuity has incoming_handoffs, search/fetch each approved source and map every applicable End State to a happy-path Given/AC. Include predecessor feature ID, approved version and End State ID for each mapping. If branches have different starting conditions, preserve them as separate ACs or stories; ask the user to resolve missing/conflicting mappings and never guess. "
         "You have tools: `wiki.search_pages` / `wiki.fetch_page` before inventing; "
         "do NOT `web_search` for FD scope_out / non-goals / unrelated browsing; "
         "`web_search` only after wiki miss for in-package clarification "
-        "(if not configured, say so — do not hallucinate); "
-        "`preview_bpmn` after WF has actor-step rows. Never approve/ingest/propose.\n\n"
+        "(if not configured, say so — do not hallucinate). Never approve/ingest/propose wiki.\n\n"
         + USER_CHOICES_INSTRUCTION
     ),
-    tools=discussion_tools(include_preview_bpmn=True),
+    tools=discussion_tools(include_preview_bpmn=False),
     before_model_callback=[
         create_history_filter(visible_authors=["uc_discussion"], max_turns=5),
         uc_discussion_inject,

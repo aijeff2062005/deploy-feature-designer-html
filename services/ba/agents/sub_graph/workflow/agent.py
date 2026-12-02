@@ -24,10 +24,12 @@ from agents.sub_graph.shared.semantic_flags import (
     empty_evaluation_response,
 )
 from agents.sub_graph.shared.discussion_tools import discussion_tools
+from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from agents.sub_graph.shared.choices_prompt import (
     USER_CHOICES_INSTRUCTION,
     ensure_choice_card_after_model,
-    ensure_confirmation_choice_card,
+    ensure_structured_choice_card,
+    sanitize_agent_choice_cards,
 )
 from agents.sub_graph.workflow.schemas import WorkflowData, WorkflowPatch
 from callbacks.filter_history import create_history_filter
@@ -403,38 +405,49 @@ async def wf_extractor_inject(
             if handoffs_ready:
                 return resp
 
-    wf = trim_workflow(callback_context.state.get("artifacts", {}).get("workflow", {}))
-    br = trim_business_rules(
-        callback_context.state.get("artifacts", {}).get("business_rules", [])
-    )
-    fd = trim_feature_definition(
-        callback_context.state.get("artifacts", {}).get("feature_definition", {})
-    )
     state = callback_context.state
+    raw_wf = state.get("artifacts", {}).get("workflow", {}) or {}
     wf_flags = {
         fid: info
         for fid, info in (state.get("flags", {}).get("wf", {}) or {}).items()
         if isinstance(info, dict) and str(info.get("status") or "").upper() != "PASS"
     }
+    wf_f7_failed = str((wf_flags.get("WF-F7") or {}).get("status") or "").upper() == "FAIL"
+    wf = raw_wf if wf_f7_failed else trim_workflow(raw_wf)
+    br = trim_business_rules(state.get("artifacts", {}).get("business_rules", []))
+    fd = trim_feature_definition(state.get("artifacts", {}).get("feature_definition", {}))
     change_review = state.get("_ba_change_review") or {}
     last_val = state.get("last_validation") or {}
     review_checks = [
         item
-        for item in (change_review.get("failed_checks") or last_val.get("errors") or [])
+        for item in (change_review.get("failed_checks") or last_val.get("failed_checks") or last_val.get("errors") or [])
         if isinstance(item, dict)
         and (
             "workflow" in (item.get("affected_sections") or [])
             or str(item.get("section") or "").lower() in {"workflow", "sec-03", ""}
         )
     ]
+    valid_main_flow_steps: list[str] = []
+    if wf_f7_failed and isinstance(raw_wf.get("workflow_md_content"), str) and raw_wf["workflow_md_content"].strip():
+        from managers.control.bpmn import parse_workflow_steps
+
+        parsed_wf = parse_workflow_steps(raw_wf["workflow_md_content"])
+        valid_main_flow_steps = [
+            str(s.get("step") or "").strip()
+            for s in (parsed_wf.get("steps") or [])
+            if str(s.get("step") or "").strip()
+        ]
     failed_block = ""
     if wf_flags or review_checks:
+        failed_payload: dict[str, Any] = {
+            "wf_flags": wf_flags,
+            "package_checks": review_checks,
+        }
+        if valid_main_flow_steps:
+            failed_payload["valid_main_flow_steps"] = valid_main_flow_steps
         failed_block = (
             "\n\n=== FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS ===\n"
-            + json.dumps(
-                {"wf_flags": wf_flags, "package_checks": review_checks},
-                ensure_ascii=False,
-            )
+            + json.dumps(failed_payload, ensure_ascii=False)
         )
     insert_context(
         llm_request,
@@ -516,7 +529,7 @@ async def wf_discussion_inject(
             "priority": i + 1,
             "flag_id": fid,
             "status": info.get("status"),
-            "required": fid in {"WF-F1", "WF-F2", "WF-F4"},
+            "required": fid in {"WF-F1", "WF-F2", "WF-F4", "WF-F6", "WF-F7"},
             "message": info.get("detail") or info.get("name"),
         }
         for i, (fid, info) in enumerate(flags.items())
@@ -531,8 +544,10 @@ async def wf_discussion_inject(
         )
         else {}
     )
+    wiki_block = format_approved_wiki_context(callback_context.state)
     insert_context(
         llm_request,
+        f"{wiki_block}\n"
         f"=== FEATURE DEFINITION ===\n{json.dumps(fd, ensure_ascii=False, indent=2)}\n\n"
         f"=== BUSINESS RULES ===\n{json.dumps(br, ensure_ascii=False, indent=2)}\n\n"
         f"=== WORKFLOW ===\n{json.dumps(wf, ensure_ascii=False, indent=2)}\n\n"
@@ -546,6 +561,8 @@ async def wf_discussion_inject(
 
 
 _WF_CONN_TRANSLATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(.+?) starts from missing Step (.+?)\.?$"), r"\1 bắt đầu từ Step \2 không tồn tại"),
+    (re.compile(r"^(.+?) starts from missing (.+?)\.?$"), r"\1 bắt đầu từ \2 không tồn tại"),
     (re.compile(r"^(.+?) references missing Step (.+?)\.?$"), r"\1 đang trỏ tới Step \2 không tồn tại"),
     (re.compile(r"^(.+?) references missing (.+?)\.?$"), r"\1 đang trỏ tới \2 không tồn tại"),
     (re.compile(r"^(.+?) has no explicit source Step\.?$"), r"\1 chưa có Source Step (bước nguồn) rõ ràng"),
@@ -602,10 +619,16 @@ async def wf_change_review_after(
             for finding in failed:
                 check_id = str(finding.get("check_id") or "")
                 if check_id == "WF-F7":
+                    if wf_f7_already_listed:
+                        continue
                     wf_f7_already_listed = True
                     lines.append("- **WF-F7 Kết nối luồng BPMN (chưa thể sinh BPMN):**")
                     for item in _format_wf_f7_detail_vi(str(finding.get("detail") or "")):
                         lines.append(f"  - {item}")
+                    lines.append(
+                        "  Gợi ý: Cần sửa lại bước nguồn (Source Step) và điểm đích (Target) của các nhánh trong Workflow trước khi sinh sơ đồ BPMN."
+                    )
+                    continue
                 else:
                     lines.append(
                         f"- **{check_id} {finding.get('name', '')}:** "
@@ -679,6 +702,11 @@ async def wf_change_review_after(
             "hoặc điểm đích (`Target`) tường minh nên chưa thể sinh sơ đồ BPMN."
             + choice_tail
         )
+    base_text = sanitize_agent_choice_cards(
+        base_text,
+        active_section="workflow",
+        section_completed=False,
+    )
     extra_block = "\n".join(lines)
     choice_marker = "<!-- AGENT_CHOICES_JSON:"
     marker_idx = base_text.find(choice_marker)
@@ -715,7 +743,7 @@ async def wf_change_review_after(
         str(sections_status.get("workflow") or "").lower() == "completed"
         and not has_failed_val
     )
-    llm_response.content.parts[0].text = ensure_confirmation_choice_card(
+    llm_response.content.parts[0].text = await ensure_structured_choice_card(
         updated_text,
         active_section="workflow",
         section_completed=wf_completed,
@@ -741,6 +769,7 @@ _wf_extractor = LlmAgent(
         "Khi user yêu cầu sửa lỗi Validation/Review hoặc chọn phương án `Sửa ...` / `Bổ sung ...` (hoặc có mục trong `FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS` như thiếu tham chiếu BR trong workflow `V-02` hoặc thiếu End State `WF-F6`), BẮT BUỘC phải tổng hợp và chèn đầy đủ các bước/nhánh/BR Ref/End State còn thiếu từ `BUSINESS RULES` và `FEATURE DEFINITION` vào workflow ngay trong lượt này. "
         "Chỉ dùng MỘT trong hai cách: hoặc `workflow_patches`, hoặc `workflow_md_content` — KHÔNG trả đồng thời cả hai. Nếu dùng `workflow_patches`, `append_to_section` CHỈ chứa tên tiêu đề ngắn (vd `'Alternative Flows'`, `'End States'`), còn các dòng bảng mới đặt trong `replace`. Nếu thay đổi nhiều nơi hoặc thêm nhánh mới, ưu tiên trả toàn bộ `workflow_md_content` đầy đủ. "
         "Artifact workflow có thể chứa NHIỀU workflow. Khi sửa một WF-ID bằng `workflow_md_content`, phải giữ nguyên đầy đủ mọi WF-ID khác và mọi bước/BR Ref hiện có; không được thay toàn bộ artifact bằng riêng luồng đang sửa. "
+        "Khi sửa lỗi kết nối `WF-F7` (đặc biệt các lỗi `missing Step`, `starts from missing`, `references missing`), BẮT BUỘC trả toàn bộ `workflow_md_content` đã cập nhật đầy đủ (KHÔNG trả `{}` và KHÔNG dùng `workflow_patches` rời rạc), đồng thời đối chiếu lại toàn bộ `Source Step` và `Target` trong `Alternative Flows`, `Exception Flows`, `End States` để khớp 100% với danh sách `valid_main_flow_steps` hiện có trong `Main Flow` (hoặc khôi phục các `Step` bị thiếu nếu luồng nghiệp vụ cần). "
         "Khi sửa lỗi kết nối `WF-F7`, trích xuất workflow mới từ mô tả, hoặc người dùng yêu cầu bổ sung `Source Step` / `Target` / `End State`, BẮT BUỘC chuẩn hóa theo một chuẩn bảng kết nối tường minh thống nhất gồm: "
         "`## Main Flow` (`| Step | Actor | Action | BR | Gateway | Task Type |`, chỉ giữ bảng 5 cột `Step | Actor | Action | BR | Gateway` nếu chỉ vá một phần bảng 5 cột sẵn có; dùng `userTask` cho thao tác người dùng, `serviceTask` cho xử lý hệ thống, để trống nếu chưa rõ), "
         "`## Alternative Flows` (`| ID | Source Step | Branch Condition | Target |`), "
@@ -765,7 +794,7 @@ _wf_extractor = LlmAgent(
     before_model_callback=[
         create_history_filter(
             visible_authors=["wf_discussion"],
-            process_latest_message_only=True,
+            max_turns=2,
         ),
         wf_extractor_inject,
     ],
@@ -801,18 +830,17 @@ _wf_discussion = LlmAgent(
         "Hỏi làm rõ theo CHECKLIST (ưu tiên required=true). "
         "Không dùng mã flag kỹ thuật (WF-F1…) trong câu trả lời User. "
         "After every Workflow change, read PACKAGE CHANGE REVIEW (deterministic checks) and review all existing workflows, BR references, User Stories, BPMN, and UI Touchpoints. Treat current artifact data and deterministic checks as the source of truth; prior assistant prose is not proof that a change was saved. Report concrete findings and affected sections. If failed_checks is non-empty, do not claim the package is okay and do not ask the user to Validate; guide them to fix the listed findings. Only when failed_checks is empty may you say the package is ready for the user to move to User Stories (or Validate after all 4 sections are complete). Never claim that Validate has already run. "
-        "TUYỆT ĐỐI KHÔNG đưa lựa chọn dạng 'Chạy Validate' / 'Validate ngay' vào `AGENT_CHOICES_JSON` vì tin nhắn chat không thể kích hoạt nút Validate (nút Validate nằm ở thanh công cụ và chỉ dùng sau khi hoàn thành cả 4 section). Khi `PACKAGE CHANGE REVIEW.failed_checks` còn lỗi, TUYỆT ĐỐI KHÔNG phát `AGENT_CHOICES_JSON` gợi ý 'Xem Preview BPMN' hoặc 'Chuyển sang User Stories (SEC-04)'. Chỉ khi `failed_checks` rỗng mới gợi ý chuyển sang **User Stories (SEC-04)** hoặc **Preview BPMN**. "
+        "TUYỆT ĐỐI KHÔNG đưa lựa chọn dạng 'Chạy Validate' / 'Validate ngay' hoặc 'Xem Preview BPMN' vào `AGENT_CHOICES_JSON` vì tin nhắn chat không thể kích hoạt các nút đó (sơ đồ BPMN chỉ được mở sau khi hoàn thành cả 4 section ở SEC-05, và nút Validate nằm ở thanh công cụ). Khi `PACKAGE CHANGE REVIEW.failed_checks` còn lỗi, TUYỆT ĐỐI KHÔNG phát `AGENT_CHOICES_JSON` gợi ý 'Chuyển sang User Stories (SEC-04)'. Chỉ khi `failed_checks` rỗng mới gợi ý chuyển sang **User Stories (SEC-04)**. "
         "When FEATURE DEFINITION.continuity.has_successor is true, include an explicit End States table with IDs and describe each distinct terminal branch separately. The validator requires a one-to-one mapping: every continuity.handoffs record must map to one End State, and each End State ID may map to only one handoff. If several roles or conditions share a broad success outcome, split it into separate End State rows with unique IDs. Generate unused technical IDs from the workflow itself; do not ask the user to provide IDs when branch conditions/destinations are clear. Keep successor detailed screens outside this feature's scope. "
         "Keep continuity `exit_state_id` (handoff outcome identity) separate from `workflow_end_state_id` (the referenced ID in the Workflow End States). Preserve user-provided End State IDs; never rename them or overwrite `exit_state_id` to force a match. The extractor must return the full one-to-one `handoff_mappings` list; mappings are saved atomically only if every index is present, every target ID is unique, and each exact ID exists once in the saved Markdown. Only report WF-F6 from the deterministic package review. "
         "When the existing workflow lacks distinct End States for clearly distinct handoff branches, update the workflow and mapping together; do not leave a many-to-one mapping or tell the user to enter codes. If a destination or branch condition is genuinely ambiguous, ask about that business meaning, not a technical ID. Never claim a mapping or BR reference was saved unless it appears in CURRENT WORKFLOW and the deterministic review confirms the result. "
         "Before finalizing, ensure every Business Rule ID in BUSINESS RULES appears in the saved workflow markdown, including cross-cutting rules such as security. Reference each rule in the relevant step's BR column; WF-F5 passing for some BR references does not prove V-02 traceability passed for all rules."
         "You have tools: wiki first (`wiki.search_pages` / `wiki.fetch_page`); "
         "do NOT `web_search` for FD scope_out / non-goals / unrelated browsing; "
-        "`web_search` only after wiki miss for in-package clarification; "
-        "`preview_bpmn` after actor-step rows. Never approve/ingest/propose wiki.\n\n"
+        "`web_search` only after wiki miss for in-package clarification. Never approve/ingest/propose wiki.\n\n"
         + USER_CHOICES_INSTRUCTION
     ),
-    tools=discussion_tools(include_preview_bpmn=True),
+    tools=discussion_tools(include_preview_bpmn=False),
     before_model_callback=[
         create_history_filter(visible_authors=["wf_discussion"], max_turns=3),
         wf_discussion_inject,

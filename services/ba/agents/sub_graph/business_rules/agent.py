@@ -23,16 +23,4 @@ def create_business_rules_pipeline():
     )
 
 
-# Singleton nodes for stable graph references
-_br_extractor = create_br_extractor_node()
-_br_flags = create_br_flags_checker_node()
-_br_discussion = create_br_discussion_node()
-
-br_subgraph = Workflow(
-    name="business_rules_workflow",
-    edges=[
-        ("START", _br_extractor),
-        (_br_extractor, _br_flags),
-        (_br_flags, _br_discussion),
-    ],
-)
+br_subgraph = create_business_rules_pipeline()

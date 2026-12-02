@@ -943,16 +943,31 @@ def assemble_flow_graph(
 
     end_state_nodes: dict[int, str] = {}
 
+    def _short_end_state_label(raw: str, fallback: str, max_len: int = 36) -> str:
+        cleaned = re.sub(r"[*_`]+", "", str(raw or "")).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if not cleaned:
+            return fallback
+        colon_idx = cleaned.find(":")
+        if 0 < colon_idx <= 60:
+            cleaned = cleaned[:colon_idx].strip()
+        if len(cleaned) <= max_len:
+            return cleaned
+        trimmed = cleaned[: max_len - 1].rsplit(" ", 1)[0].strip() or cleaned[: max_len - 1]
+        return f"{trimmed}…"
+
     def _end_state_node(index: int, actor: str = "") -> str:
         if index not in end_state_nodes:
             state_id = end_state_ids[index] if index < len(end_state_ids) else ""
+            raw_label = str(end_states[index] if index < len(end_states) else "").strip()
             node_id = "EndEvent_" + _slug(state_id or f"Outcome_{index + 1}", f"Outcome_{index + 1}")
             end_state_nodes[index] = _add_node(
                 node_id,
                 "event",
                 actor or first_lane,
                 element="endEvent",
-                name=end_states[index] or state_id or f"Outcome {index + 1}",
+                name=_short_end_state_label(raw_label, state_id or f"Outcome {index + 1}"),
+                documentation=raw_label or None,
             )
         return end_state_nodes[index]
 
@@ -960,7 +975,15 @@ def assemble_flow_graph(
         safe = _slug(key or label, "Outcome")
         node_id = f"EndEvent_{safe}"
         if node_id not in lane_of:
-            _add_node(node_id, "event", actor or first_lane, element="endEvent", name=label or key or "Complete")
+            raw_label = str(label or "").strip()
+            _add_node(
+                node_id,
+                "event",
+                actor or first_lane,
+                element="endEvent",
+                name=_short_end_state_label(raw_label, key or "Complete"),
+                documentation=raw_label or None,
+            )
         return node_id
 
     def _state_indexes_for_refs(refs: list[str]) -> list[int]:

@@ -13,7 +13,12 @@ from agents.sub_graph.shared.constants import (
     PENDING_SEMANTIC,
     WARNING,
 )
-from agents.sub_graph.shared.flag_helpers import apply_not_yet_reset, flag_dict, was_passed
+from agents.sub_graph.shared.flag_helpers import (
+    apply_not_yet_reset,
+    content_hash,
+    flag_dict,
+    was_passed,
+)
 from agents.sub_graph.use_cases.schemas import UseCasesData
 
 
@@ -216,19 +221,26 @@ def check_uc_flags_logic(ctx) -> dict[str, Any]:
     else:
         flags["UC-F4"] = flag_dict(4, "Rule linkage", PASS)
 
+    cases_hash = content_hash(cases)
+
     # UC-F5 no duplicate (blocker, semantic)
     if len(cases) < 2:
         flags["UC-F5"] = flag_dict(
-            5, "No duplicate", PASS if cases else MISSING_VALUE, "Chưa đủ UC để so trùng."
+            5,
+            "No duplicate",
+            PASS if cases else MISSING_VALUE,
+            "Chưa đủ UC để so trùng.",
+            content_hash_val=cases_hash,
         )
-    elif was_passed(existing, "UC-F5"):
-        flags["UC-F5"] = flag_dict(5, "No duplicate", PASS)
+    elif was_passed(existing, "UC-F5", current_hash=cases_hash):
+        flags["UC-F5"] = flag_dict(5, "No duplicate", PASS, content_hash_val=cases_hash)
     else:
         flags["UC-F5"] = flag_dict(
             5,
             "No duplicate",
             PENDING_SEMANTIC,
             "Cần kiểm tra 2 UC có trùng scope ngữ nghĩa không.",
+            content_hash_val=cases_hash,
         )
 
     # UC-F6 actor coverage (warning, code)
@@ -273,14 +285,15 @@ def check_uc_flags_logic(ctx) -> dict[str, Any]:
         flags["UC-F8"] = flag_dict(
             8, "Happy path AC", MISSING_VALUE, "Cần AC trước khi đánh giá happy path."
         )
-    elif was_passed(existing, "UC-F8"):
-        flags["UC-F8"] = flag_dict(8, "Happy path AC", PASS)
+    elif was_passed(existing, "UC-F8", current_hash=cases_hash):
+        flags["UC-F8"] = flag_dict(8, "Happy path AC", PASS, content_hash_val=cases_hash)
     else:
         flags["UC-F8"] = flag_dict(
             8,
             "Happy path AC",
             PENDING_SEMANTIC,
             "Cần xác nhận mỗi UC có ≥1 AC cho happy path.",
+            content_hash_val=cases_hash,
         )
 
     apply_not_yet_reset(flags, existing)

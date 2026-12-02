@@ -579,7 +579,6 @@
           <span style="font-size: 13px; font-weight: 600;" id="activeSecTitle">Feature Definition</span>
         </div>
         <div id="activeSecStamp"></div>
-        <button class="wiki-context-toggle" id="btnWikiToggle" type="button" hidden>Xem wiki</button>
       </div>
 
       <!-- Checklist -->
@@ -593,18 +592,6 @@
         </div>
         <div class="checklist-grid" id="checklistGrid"></div>
       </div>
-      <div class="checklist-card wiki-docs-card" id="wikiDocsCard" hidden>
-        <div class="checklist-header">
-          <span>Wiki đã duyệt · trạng thái VA</span>
-          <span class="wiki-card-actions">
-            <span id="wikiDocsCount" class="mono" style="color: var(--text-muted);">0</span>
-            <button class="wiki-card-close" id="btnWikiClose" type="button" aria-label="Hide approved wiki">×</button>
-          </span>
-        </div>
-        <div id="wikiDocsList" class="wiki-docs-list">
-          Chưa tải tài liệu wiki.
-        </div>
-      </div>
 
       <section class="bpmn-center-stage" id="bpmnCenterStage" hidden aria-label="BPMN diagram"></section>
 
@@ -614,6 +601,7 @@
 
       <!-- Input Dock -->
       <div class="input-dock">
+        <button type="button" id="btnScrollBottom" class="chat-scroll-bottom-btn" hidden title="Cuộn xuống dưới cùng" aria-label="Cuộn xuống dưới cùng">↓ Cuộn xuống dưới</button>
         <div id="sectionActionBar" class="section-action-bar" hidden></div>
         <div id="agentChoiceCard" class="agent-choice-card animate-fadeIn" hidden></div>
         <div id="pendingEditsBanner" class="pending-edits-banner animate-fadeIn" style="display: none;"></div>

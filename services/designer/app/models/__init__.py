@@ -244,6 +244,7 @@ class ScreenWrite(BaseModel):
     html: str = Field(min_length=1, max_length=400_000)
     note: str = Field(default="", max_length=400)
     expected_version: int | None = Field(default=None, ge=1)
+    position: int | None = Field(default=None, ge=0)
 
 
 class ScreenView(BaseModel):

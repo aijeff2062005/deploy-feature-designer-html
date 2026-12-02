@@ -96,16 +96,16 @@ def _actor_ids(fd: dict[str, Any]) -> set[str]:
 
 
 def _extract_policy_numbers(text: str) -> set[str]:
-    """Normalize amounts / percents / cutoffs for comparison."""
+    """Normalize explicit policy amounts / percents / durations / counts for comparison."""
     low = _norm(text)
     found: set[str] = set()
     for m in re.finditer(
-        r"(\d+(?:[.,]\d+)?)\s*(triệu|%|percent|phần trăm|vnd|usd|giờ|phút|\bh\b)?",
+        r"(\d+(?:[.,]\d+)?)\s*(triệu|%|percent|phần trăm|vnd|usd|giờ|phút|\bh\b|ngày|tháng|lần)",
         low,
     ):
         num = m.group(1).replace(",", ".")
-        unit = (m.group(2) or "").strip()
-        found.add(f"{num}:{unit}" if unit else num)
+        unit = m.group(2).strip()
+        found.add(f"{num}:{unit}")
     return found
 
 
@@ -123,9 +123,7 @@ def _numbers_disagree(a: str, b: str) -> bool:
     # Same unit families present but values differ.
     for item in na:
         num, _, unit = item.partition(":")
-        peers = {x for x in nb if x.endswith(f":{unit}")} if unit else {
-            x for x in nb if ":" not in x or x.startswith(num)
-        }
+        peers = {x for x in nb if x.endswith(f":{unit}")}
         if not peers:
             continue
         if item not in nb and peers:
@@ -133,12 +131,6 @@ def _numbers_disagree(a: str, b: str) -> bool:
             peer_nums = {p.partition(":")[0] for p in peers}
             if num not in peer_nums:
                 return True
-    # Also: wiki has amounts none of which appear in BR text at all.
-    br_blob = _norm(b)
-    for item in na:
-        num = item.partition(":")[0]
-        if num and num not in br_blob:
-            return True
     return False
 
 
@@ -196,6 +188,8 @@ def wiki_contradicts_br(page_body: str, br_text: str) -> bool:
     if not br_text or br_text.strip() in {"", "[]"}:
         return False
     if not _has_policy_signal(page_body):
+        return False
+    if not _topic_overlap(page_body, br_text):
         return False
     body_l = _norm(page_body)
     br_l = _norm(br_text)

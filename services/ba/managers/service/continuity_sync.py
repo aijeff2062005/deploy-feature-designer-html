@@ -164,11 +164,20 @@ async def reconcile_continuity(session_id):
     if updated == fd and fd == source_fd:
         await persist_control_delta(session_id, {"_continuity_sync_v2": key})
         return {"status": "needs_clarification"}
-    if updated == fd:
-        updated = fd
     latest["artifacts"]["feature_definition"] = updated
     check_fd_flags_logic(SimpleNamespace(state=latest))
-    updates = {k: latest[k] for k in ("artifacts", "flags", "sections_status", "section_completable") if k in latest}
+    updates = {
+        k: latest[k]
+        for k in (
+            "artifacts",
+            "flags",
+            "sections_status",
+            "section_completable",
+            "feature_status",
+            "can_proceed_to_validation",
+        )
+        if k in latest
+    }
     updates["_continuity_sync_v2"] = fingerprint(updated)
     saved = await persist_control_delta(session_id, updates)
     persist_session_artifacts(saved, session_id)

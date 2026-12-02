@@ -16,25 +16,18 @@ from agents.sub_graph.feature_definition.constants import (
     PENDING_SEMANTIC,
     WARNING,
 )
+from agents.sub_graph.shared.flag_helpers import (
+    content_hash,
+    flag_dict as _flag,
+    was_passed as _was_passed,
+)
 from utils import logging
 
 logger = logging()
 
 
 def check_fd_flags_logic(ctx) -> dict[str, Any]:
-    """Evaluate 5 completion flags for Feature Definition artifacts.
-
-    Accepts either an ADK Context or CallbackContext (both have `.state`).
-
-    Priority: FD-F1 > FD-F2 > FD-F3 > FD-F5 > FD-F4
-
-    Status flow:
-        MISSING_VALUE → data provided → FAIL or PENDING_SEMANTIC or PASS
-        FAIL → data added → PENDING_SEMANTIC or PASS
-        PENDING_SEMANTIC → agent evaluates → PASS or NOT_YET_REASONABLE
-        NOT_YET_REASONABLE → next turn reset → PENDING_SEMANTIC (re-evaluate)
-        PASS → preserved
-    """
+    """Evaluate 6 completion flags for Feature Definition artifacts."""
     fd = ctx.state.get("artifacts", {}).get("feature_definition", {})
     logger.info(f"check_fd_flags_logic: [ARTIFACT STATE] FD Artifact = {fd}")
 
@@ -43,6 +36,7 @@ def check_fd_flags_logic(ctx) -> dict[str, Any]:
 
     # P1: FD-F1 Goal — semantic flag
     goal = fd.get("goal", "")
+    goal_hash = content_hash(goal)
     if not goal or not str(goal).strip():
         flags["FD-F1"] = _flag(
             1,
@@ -50,14 +44,17 @@ def check_fd_flags_logic(ctx) -> dict[str, Any]:
             MISSING_VALUE,
             "Mục tiêu & lý do tồn tại của tính năng (WHY) chưa được khai báo.",
         )
-    elif _was_passed(existing_flags, "FD-F1"):
-        flags["FD-F1"] = _flag(1, "Mục tiêu tính năng (Goal)", PASS)
+    elif _was_passed(existing_flags, "FD-F1", current_hash=goal_hash):
+        flags["FD-F1"] = _flag(
+            1, "Mục tiêu tính năng (Goal)", PASS, content_hash_val=goal_hash
+        )
     else:
         flags["FD-F1"] = _flag(
             1,
             "Mục tiêu tính năng (Goal)",
             PENDING_SEMANTIC,
             "Cần xác nhận mục tiêu & giá trị của tính năng.",
+            content_hash_val=goal_hash,
         )
 
     # P2: FD-F2 Actors >= 2 — logic flag
@@ -101,18 +98,26 @@ def check_fd_flags_logic(ctx) -> dict[str, Any]:
         and isinstance(scope_out, list)
         and scope_out
     )
+    scope_hash = content_hash({"scope_in": scope_in, "scope_out": scope_out})
     if not has_both_scopes:
         flags["FD-F5"] = _flag(
-            4, "Kiểm tra mâu thuẫn phạm vi", PASS, "Chưa đủ dữ liệu để mâu thuẫn."
+            4,
+            "Kiểm tra mâu thuẫn phạm vi",
+            PASS,
+            "Chưa đủ dữ liệu để mâu thuẫn.",
+            content_hash_val=scope_hash,
         )
-    elif _was_passed(existing_flags, "FD-F5"):
-        flags["FD-F5"] = _flag(4, "Kiểm tra mâu thuẫn phạm vi", PASS)
+    elif _was_passed(existing_flags, "FD-F5", current_hash=scope_hash):
+        flags["FD-F5"] = _flag(
+            4, "Kiểm tra mâu thuẫn phạm vi", PASS, content_hash_val=scope_hash
+        )
     else:
         flags["FD-F5"] = _flag(
             4,
             "Kiểm tra mâu thuẫn phạm vi",
             PENDING_SEMANTIC,
             "Cần kiểm tra mâu thuẫn giữa Scope In và Scope Out.",
+            content_hash_val=scope_hash,
         )
 
     # P5: FD-F4 Scope Out >= 1 — warning flag (non-blocking)
@@ -215,15 +220,3 @@ def check_fd_flags_logic(ctx) -> dict[str, Any]:
     sync_sections_status_from_flags(ctx.state)
     logger.info(f"fd_flags_checker_node: Evaluated flags={flags}")
     return flags
-
-
-def _flag(
-    priority: int, name: str, status: str, detail: str | None = None
-) -> dict[str, Any]:
-    """Build a flag dict."""
-    return {"priority": priority, "name": name, "status": status, "detail": detail}
-
-
-def _was_passed(existing_flags: dict, flag_id: str) -> bool:
-    """Check if a flag was previously evaluated as PASS."""
-    return existing_flags.get(flag_id, {}).get("status") == PASS

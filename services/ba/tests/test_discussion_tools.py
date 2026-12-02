@@ -34,7 +34,7 @@ def test_fd_uc_wf_discussion_have_tools():
         assert "wiki.search_pages" in names
         assert "wiki.fetch_page" in names
         assert "web_search" in names
-        assert "preview_bpmn" in names
+        assert "preview_bpmn" not in names
         assert names.isdisjoint(FORBIDDEN_DISCUSSION_TOOLS)
 
 

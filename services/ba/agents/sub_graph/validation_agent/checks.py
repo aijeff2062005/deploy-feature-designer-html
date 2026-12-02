@@ -147,24 +147,28 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
     if wf_text.strip():
         issues = workflow_connection_issues(wf_text)
         if issues:
-            failed.append(_finding("WF-F7", "Workflow BPMN connections", " ".join(issues),
+            failed.append(_finding("WF-F7", "Kết nối luồng Workflow BPMN", " ".join(issues),
                                    ["workflow", "bpmn_reference"],
-                                   suggestion="Repair saved Workflow source/target connections before generating BPMN."))
+                                   suggestion="Cần sửa lại bước nguồn (Source Step) và điểm đích (Target) trong Workflow trước khi sinh BPMN."))
 
     if wf_text.strip() and rule_ids:
-        missing = [rid for rid in sorted(rule_ids) if rid not in wf_text]
+        missing = [
+            rid
+            for rid in sorted(rule_ids)
+            if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(rid)}(?![A-Za-z0-9_-])", wf_text, re.I)
+        ]
         if missing:
             failed.append(
                 _finding(
                     "V-02",
-                    "BR-WF traceability",
+                    "Đối chiếu BR ↔ Workflow",
                     "BR " + ", ".join(missing) + " không xuất hiện trong workflow",
                     ["business_rules", "workflow"],
                     suggestion="Thêm bước hoặc BR Ref trong workflow, hoặc bỏ rule không còn dùng.",
                 )
             )
         else:
-            passed.append({"check_id": "V-02", "name": "BR-WF traceability"})
+            passed.append({"check_id": "V-02", "name": "Đối chiếu BR ↔ Workflow"})
 
     for uc in ucs:
         actor = str(uc.get("actor_id") or "").strip()
@@ -172,17 +176,17 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
             failed.append(
                 _finding(
                     "V-03",
-                    "UC actor validity",
-                    f"UC {uc.get('id')} actor {actor} không có trong FD",
+                    "Hợp lệ Actor trong User Story",
+                    f"UC {uc.get('id')} dùng actor {actor} chưa khai báo trong Feature Definition",
                     ["use_cases", "feature_definition"],
-                    suggestion="Thêm actor vào Feature Definition hoặc sửa actor_id của UC.",
+                    suggestion="Thêm actor vào Feature Definition hoặc sửa actor_id của User Story.",
                 )
             )
     if ucs and actor_ids and all(
         str(uc.get("actor_id") or "").strip() in actor_set or not uc.get("actor_id")
         for uc in ucs
     ):
-        passed.append({"check_id": "V-03", "name": "UC actor validity"})
+        passed.append({"check_id": "V-03", "name": "Hợp lệ Actor trong User Story"})
 
     if wf_text.strip() and ucs:
         wf_l = wf_text.lower()
@@ -196,8 +200,8 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
                     warnings.append(
                         _finding(
                             "V-05",
-                            "UC-WF alignment",
-                            f"{ac.get('id') or 'AC'} của {uc.get('id')} mô tả “{then[:80]}” nhưng workflow không chứa từ khóa tương ứng",
+                            "Khớp User Story AC ↔ Workflow",
+                            f"{ac.get('id') or 'AC'} của {uc.get('id')} mô tả “{then[:80]}” nhưng workflow chưa có từ khóa tương ứng",
                             ["use_cases", "workflow"],
                             severity="warning",
                             suggestion="Cập nhật AC hoặc thêm bước workflow khớp hành vi.",
@@ -212,10 +216,10 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
                 failed.append(
                     _finding(
                         "V-06",
-                        "UC-BR traceability",
-                        f"UC {uc.get('id')} tham chiếu {rid_s} nhưng BR không có id đó",
+                        "Đối chiếu User Story ↔ BR",
+                        f"UC {uc.get('id')} tham chiếu {rid_s} nhưng Business Rules chưa có mã này",
                         ["use_cases", "business_rules"],
-                        suggestion="Thêm BR hoặc sửa rule_ids trên UC.",
+                        suggestion="Thêm Business Rule hoặc sửa rule_ids trên User Story.",
                     )
                 )
 
@@ -224,15 +228,15 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
         warnings.append(
             _finding(
                 "V-07",
-                "Exception flow coverage",
-                "Workflow chưa có exception flow (E-01…). Feature thường cần ít nhất một nhánh lỗi/timeout.",
+                "Độ bao phủ Exception Flow",
+                "Workflow chưa có Exception Flow (E-01…). Tính năng thường cần ít nhất một nhánh lỗi/timeout.",
                 ["workflow"],
                 severity="warning",
-                suggestion="Thêm Exception Flows với điều kiện và handling.",
+                suggestion="Thêm bảng Exception Flows với điều kiện rẽ nhánh và cách xử lý.",
             )
         )
     elif wf_text.strip() and exceptions:
-        passed.append({"check_id": "V-07", "name": "Exception flow coverage"})
+        passed.append({"check_id": "V-07", "name": "Độ bao phủ Exception Flow"})
 
     uc_actors = {str(uc.get("actor_id") or "").strip() for uc in ucs if uc.get("actor_id")}
     for aid in actor_ids:
@@ -240,11 +244,11 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
             warnings.append(
                 _finding(
                     "V-08",
-                    "Actor completeness",
-                    f"Actor {aid} chưa có Use Case nào",
+                    "Độ đầy đủ Actor",
+                    f"Actor {aid} chưa có User Story nào",
                     ["feature_definition", "use_cases"],
                     severity="warning",
-                    suggestion="Thêm Use Case cho actor này hoặc bỏ actor khỏi FD.",
+                    suggestion="Thêm User Story cho actor này hoặc bỏ actor khỏi Feature Definition.",
                 )
             )
 
@@ -261,7 +265,7 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
             warnings.append(
                 _finding(
                     "V-09",
-                    "Touchpoint-UC mapping",
+                    "Liên kết UI Touchpoint ↔ User Story",
                     "UI touchpoint " + ", ".join(orphan[:6]) + " không trỏ tới UC hiện có",
                     ["ui_touchpoints", "use_cases"],
                     severity="warning",

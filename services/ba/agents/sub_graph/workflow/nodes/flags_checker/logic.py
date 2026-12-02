@@ -13,7 +13,12 @@ from agents.sub_graph.shared.constants import (
     PENDING_SEMANTIC,
     WARNING,
 )
-from agents.sub_graph.shared.flag_helpers import apply_not_yet_reset, flag_dict, was_passed
+from agents.sub_graph.shared.flag_helpers import (
+    apply_not_yet_reset,
+    content_hash,
+    flag_dict,
+    was_passed,
+)
 from managers.control.bpmn import parse_workflow_steps, workflow_connection_issues
 
 
@@ -25,6 +30,9 @@ def check_wf_flags_logic(ctx) -> dict[str, Any]:
     has_content = bool(content.strip())
     parsed = parse_workflow_steps(content)
     steps = len(parsed.get("steps") or [])
+    wf_hash = content_hash(content)
+    fd_actors = ((ctx.state.get("artifacts") or {}).get("feature_definition") or {}).get("actors") or []
+    wf_actor_hash = content_hash({"wf": content, "actors": fd_actors})
 
     # WF-F1: Main flow ≥3 steps (blocker) — code count, sticky PASS
     if not has_content:
@@ -43,14 +51,15 @@ def check_wf_flags_logic(ctx) -> dict[str, Any]:
         flags["WF-F2"] = flag_dict(
             2, "End-to-end coverage", MISSING_VALUE, "Cần Main Flow đủ bước trước."
         )
-    elif was_passed(existing, "WF-F2"):
-        flags["WF-F2"] = flag_dict(2, "End-to-end coverage", PASS)
+    elif was_passed(existing, "WF-F2", current_hash=wf_hash):
+        flags["WF-F2"] = flag_dict(2, "End-to-end coverage", PASS, content_hash_val=wf_hash)
     else:
         flags["WF-F2"] = flag_dict(
             2,
             "End-to-end coverage",
             PENDING_SEMANTIC,
             "Cần xác nhận luồng liên tục từ trigger → End State.",
+            content_hash_val=wf_hash,
         )
 
     # WF-F3: Exception flows (warning) — heuristic + optional sticky
@@ -69,14 +78,15 @@ def check_wf_flags_logic(ctx) -> dict[str, Any]:
     # WF-F4: Actor consistency (blocker, semantic) — needs FD actors
     if not has_content:
         flags["WF-F4"] = flag_dict(4, "Actor consistency", MISSING_VALUE)
-    elif was_passed(existing, "WF-F4"):
-        flags["WF-F4"] = flag_dict(4, "Actor consistency", PASS)
+    elif was_passed(existing, "WF-F4", current_hash=wf_actor_hash):
+        flags["WF-F4"] = flag_dict(4, "Actor consistency", PASS, content_hash_val=wf_actor_hash)
     else:
         flags["WF-F4"] = flag_dict(
             4,
             "Actor consistency",
             PENDING_SEMANTIC,
             "Cần đối chiếu actors trong Workflow với Feature Definition.actors[].",
+            content_hash_val=wf_actor_hash,
         )
 
     # WF-F5: BR references (warning)

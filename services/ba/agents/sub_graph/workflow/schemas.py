@@ -51,19 +51,13 @@ class WorkflowData(BaseModel):
     workflow_md_content: str | None = Field(
         None,
         description=(
-            "Full workflow markdown. Bắt buộc có các section dạng bảng: "
-            "Nếu tài liệu có Sequence Flows (Source Step, Target), Alternative Flows (ID, Source Step, Branch Condition, Target), Exception Flows (ID, Source Step, Branch Condition, Handling, Target, BR), End States (ID, Source Step, Branch Condition, End State), giữ cấu trúc này và đủ mọi dòng, không chuyển sang format cũ dưới đây. "
-            "## Main Flow (bảng | Step | Actor | Action | BR | Gateway | Task Type |, BẮT BUỘC ≥3 bước; mỗi dòng chỉ 1 hành động của 1 Actor. Task Type: userTask cho thao tác của người dùng, serviceTask cho bước hệ thống tự xử lý; nếu chưa rõ thì để trống. Giữ Task Type hiện có khi sửa bảng), "
-            "## Alternative Flows (bảng | Step | Actor | Action | BR | Gateway |, ghi riêng từng nhánh phụ thực sự có trong nghiệp vụ), "
-            "## Exception Flows (BẮT BUỘC dùng bảng | Step | Actor | Action | BR | Gateway |, không dùng bullet list), "
-            "## End States (bảng | ID | Description | Branch Condition |, đủ ES-xx cho mọi nhánh). "
-            "Dùng ID Step số duy nhất, tăng dần; mọi tham chiếu trong Action phải viết chuẩn `Step NN` (không viết kiểu `Tên nhánh (NN)`). "
-            "Mỗi gateway XOR/AND phải có tối thiểu hai đường ra được khai báo rõ bằng đích `Step NN`, `AF-xx`, `EX-xx` hoặc `ES-xx`; không để nhánh chỉ nằm trong tiêu đề hay văn xuôi. "
-            "Mỗi Alternative Flow dùng một AF-xx ổn định cho các dòng thuộc cùng nhánh; dòng đầu ghi `AF-xx from Step NN`, các Action là bước nguyên tử và dòng cuối ghi đích Step/AF/EX/ES rõ ràng. "
-            "Mỗi Exception Flow dùng một EX-xx ổn định; ô Step ghi `EX-xx from Step NN`, Action ghi cách quay lại `Step NN` hoặc trạng thái kết thúc `ES-xx`. "
-            "Branch Condition của mỗi ES-xx phải nêu rõ nguồn kết thúc như `after Step NN`, `after AF-xx`, hoặc `after EX-xx`; mọi ID được tham chiếu phải tồn tại đúng một lần. "
-            "Không mã hóa nhiều luồng độc lập thành các tiêu đề Nhánh A/B trong Main Flow; thể hiện liên kết bằng đích tường minh và dùng Alternative Flows khi đó là nhánh rẽ. "
-            "Chỉ đặt Gateway=XOR tại bước User chọn nhiều hướng hoặc bước System kiểm tra điều kiện rẽ E-xx; bước nhập liệu/CTA đơn dùng None. Dùng mũi tên Unicode → (không dùng LaTeX \\rightarrow). "
+            "Full workflow markdown. Bắt buộc có các section dạng bảng kết nối tường minh thống nhất: "
+            "## Main Flow (bảng | Step | Actor | Action | BR | Gateway | Task Type |, BẮT BUỘC ≥3 bước; mỗi dòng chỉ 1 hành động của 1 Actor; chỉ giữ bảng 5 cột khi vá một phần bảng cũ; dùng userTask cho thao tác người dùng, serviceTask cho bước hệ thống tự xử lý, để trống nếu chưa rõ), "
+            "## Alternative Flows (bảng | ID | Source Step | Branch Condition | Target |, ghi riêng từng nhánh phụ thực sự có trong nghiệp vụ), "
+            "## Exception Flows (bảng | ID | Source Step | Branch Condition | Handling | Target | BR |, giữ nguyên prefix mã E-xx hoặc EX-xx theo đầu vào), "
+            "## End States (bảng | ID | Source Step | Branch Condition | End State |, đủ ES-xx cho mọi nhánh kết thúc). "
+            "Dùng ID Step số duy nhất, tăng dần; mọi tham chiếu nguồn/đích phải viết chuẩn `Step NN`, `AF-xx`, `E-xx`/`EX-xx` hoặc `ES-xx` (không viết kiểu `Tên nhánh (NN)`). "
+            "Mỗi gateway XOR/AND phải có tối thiểu hai đường ra tường minh; bước nhập liệu/CTA đơn dùng Gateway=None. Dùng mũi tên Unicode → (không dùng LaTeX \\rightarrow). "
             "Chỉ cập nhật khi User cung cấp/chỉnh sửa luồng."
         ),
     )
