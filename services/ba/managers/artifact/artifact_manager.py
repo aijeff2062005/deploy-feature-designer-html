@@ -26,20 +26,15 @@ class FeatureDefinitionFlags(BaseModel):
     FD_F4: FlagStatus = FlagStatus.WARNING
 
 
-def _slug_actor_id(text: str) -> str:
-    """Build ACT-* id token from free text (ASCII alnum + hyphen)."""
+def _slug_actor_id(text: str, max_words: int = 4, max_len: int = 24) -> str:
+    """Build a compact ACT-* id token from free text (ASCII alnum + hyphen)."""
     text = text.replace("Đ", "D").replace("đ", "d")
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    cleaned = []
-    for ch in text.upper():
-        if ch.isalnum():
-            cleaned.append(ch)
-        elif ch in {" ", "-", "_"} and cleaned and cleaned[-1] != "-":
-            cleaned.append("-")
-    slug = "".join(cleaned).strip("-")
-    if not slug:
-        slug = f"X{abs(hash(text)) % 10000}"
-    return slug
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", text.upper()) if w]
+    if not words:
+        return f"X{abs(hash(text)) % 10000}"
+    slug = "-".join(words[:max_words])[:max_len].rstrip("-")
+    return slug or f"X{abs(hash(text)) % 10000}"
 
 
 def canonicalize_actor(actor: str) -> str:
@@ -64,10 +59,20 @@ def canonicalize_actor(actor: str) -> str:
         if id_part.startswith("ACT-ACT-") and desc.upper().startswith("ACT-"):
             return canonicalize_actor(desc)
         if not id_part.startswith("ACT-"):
-            id_part = f"ACT-{_slug_actor_id(id_part)}"
+            embedded = re.search(r"\b(ACT-[A-Z0-9_-]+)\b", raw, re.I)
+            if embedded:
+                id_part = embedded.group(1).upper()
+                desc = re.sub(r"\(\s*\)|[-:]\s*$", "", raw.replace(embedded.group(0), "")).strip(" :-")
+            else:
+                id_part = f"ACT-{_slug_actor_id(id_part)}"
         return f"{id_part}: {desc}" if desc else id_part
     if re.fullmatch(r"ACT-[A-Z0-9_-]+", raw, re.I):
         return raw.upper()
+    embedded = re.search(r"\b(ACT-[A-Z0-9_-]+)\b", raw, re.I)
+    if embedded:
+        id_part = embedded.group(1).upper()
+        desc = re.sub(r"\(\s*\)", "", raw.replace(embedded.group(0), "")).strip(" :-–—")
+        return f"{id_part}: {desc}" if desc else id_part
     return f"ACT-{_slug_actor_id(raw)}: {raw}"
 
 

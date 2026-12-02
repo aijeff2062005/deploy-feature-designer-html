@@ -77,7 +77,8 @@ class FeatureDefinitionData(BaseModel):
     )
     actors: list[str] | None = Field(
         None,
-        description="Danh sách actors liên quan (format: 'ACT-NAME: mô tả vai trò'). "
+        description="Danh sách actors liên quan (format: 'ACT-ID: mô tả vai trò'). "
+        "Giữ nguyên mã ACT-* ngắn gọn mà User đã đặt; nếu đặt mã mới chỉ dùng 1–3 từ ngắn gọn (vd ACT-USER, ACT-SYSTEM), phần giải thích chi tiết để sau dấu ':'. "
         "Nếu có thay đổi, trả về toàn bộ danh sách mới; null nếu không thay đổi; [] nếu người dùng xóa toàn bộ.",
     )
     scope_in: list[str] | None = Field(

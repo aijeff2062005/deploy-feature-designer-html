@@ -38,7 +38,12 @@ function normalizeQuestionItem(item) {
         !rawValue || isSlug(rawValue) || (label.length > rawValue.length && rawValue.split(/\s+/).length < 2)
           ? label
           : rawValue;
-      return { label, value, recommended: Boolean(opt.recommended) };
+      return {
+        label,
+        value,
+        recommended: Boolean(opt.recommended),
+        targetSection: String(opt.target_section || opt.targetSection || '').trim().toLowerCase(),
+      };
     })
     .filter((opt) => opt.label && opt.value)
     .slice(0, 6);
@@ -47,19 +52,74 @@ function normalizeQuestionItem(item) {
   return {
     question: cleanText(item.question || 'Chọn phương án bạn muốn thực hiện'),
     multi: Boolean(item.multi ?? item.is_multi_select),
+    kind: String(item.kind || '').trim().toLowerCase(),
+    section: String(item.section || '').trim().toLowerCase(),
     options,
   };
 }
 
-export function extractAgentChoices(text) {
+const ALLOWED_CHOICE_KINDS = new Set(['clarify_field', 'confirm_update']);
+const CROSS_SECTION_REFS = [
+  ['feature_definition', /(?:cập nhật|đồng bộ|sửa|bổ sung|chỉnh)\b[^.?!]{0,80}\b(?:feature\s*definition|sec[-\s]?0?1|định nghĩa tính năng)\b/i],
+  ['business_rules', /(?:cập nhật|đồng bộ|sửa|bổ sung|chỉnh)\b[^.?!]{0,80}\b(?:business\s*rules?|sec[-\s]?0?2|quy tắc nghiệp vụ)\b/i],
+  ['workflow', /(?:cập nhật|đồng bộ|sửa|bổ sung|chỉnh)\b[^.?!]{0,80}\b(?:workflow|sec[-\s]?0?3|quy trình luồng)\b/i],
+  ['use_cases', /(?:cập nhật|đồng bộ|sửa|bổ sung|chỉnh)\b[^.?!]{0,80}\b(?:user\s*stor(?:y|ies)|use\s*cases?|sec[-\s]?0?4)\b/i],
+];
+
+export function resolveOptionTargetSection(opt, activeSection) {
+  const current = String(activeSection || '').trim().toLowerCase();
+  const explicit = String(opt?.targetSection || opt?.target_section || '').trim().toLowerCase();
+  if (explicit && explicit !== current) return explicit;
+  const text = `${opt?.label || ''} ${opt?.value || ''}`;
+  for (const [secId, re] of CROSS_SECTION_REFS) {
+    if (secId !== current && re.test(text)) return secId;
+  }
+  return '';
+}
+
+const FORBIDDEN_CHOICE_TOPIC_RE = /(\boq-\d+\b|open\s*question|câu hỏi tồn đọng|validate|export|xuất tài liệu|preview\s*bpmn|sơ đồ bpmn|chuyển sang section|sang sec-)/i;
+
+function isForbiddenChoiceItem(item, context = {}) {
+  if (!item) return true;
+  const { activeSection = '', sectionCompleted = false, hasFailedValidation = false } = context;
+  if (item.kind && !ALLOWED_CHOICE_KINDS.has(item.kind)) return true;
+  if (item.section && activeSection && item.section !== String(activeSection).trim().toLowerCase()) {
+    return true;
+  }
+  if (sectionCompleted && !hasFailedValidation && item.kind !== 'confirm_update') {
+    return true;
+  }
+  if (FORBIDDEN_CHOICE_TOPIC_RE.test(String(item.question || ''))) return true;
+  const opts = Array.isArray(item.options) ? item.options : [];
+  if (
+    opts.length > 0 &&
+    opts.every((o) => FORBIDDEN_CHOICE_TOPIC_RE.test(`${o?.label || ''} ${o?.value || ''}`))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function extractAgentChoices(text, context = {}) {
   const raw = String(text || '');
   if (!raw.trim()) return null;
 
   for (const match of raw.matchAll(CHOICE_TAG_RE)) {
     try {
       const parsed = JSON.parse(match[1]);
+      const rootKind = String(parsed?.kind || '').trim().toLowerCase();
+      const rootSection = String(parsed?.section || '').trim().toLowerCase();
       const rawItems = Array.isArray(parsed?.questions) ? parsed.questions : [parsed];
-      const questions = rawItems.map(normalizeQuestionItem).filter(Boolean).slice(0, 4);
+      const questions = rawItems
+        .map((rawItem) => {
+          const norm = normalizeQuestionItem(rawItem);
+          if (!norm) return null;
+          if (!norm.kind && rootKind) norm.kind = rootKind;
+          if (!norm.section && rootSection) norm.section = rootSection;
+          return norm;
+        })
+        .filter((item) => item && !isForbiddenChoiceItem(item, context))
+        .slice(0, 4);
       if (questions.length > 0) {
         return {
           questions,

@@ -14,7 +14,10 @@ from google.adk.workflow import Workflow
 
 from agents.sub_graph.shared.constants import PENDING_SEMANTIC
 from agents.sub_graph.shared.discussion_tools import discussion_tools
-from agents.sub_graph.shared.choices_prompt import USER_CHOICES_INSTRUCTION
+from agents.sub_graph.shared.choices_prompt import (
+    USER_CHOICES_INSTRUCTION,
+    ensure_choice_card_after_model,
+)
 from agents.sub_graph.shared.semantic_flags import (
     SemanticFlagsEvaluation,
     apply_semantic_flag_evaluations,
@@ -245,6 +248,7 @@ _uc_discussion = LlmAgent(
         create_history_filter(visible_authors=["uc_discussion"], max_turns=5),
         uc_discussion_inject,
     ],
+    after_model_callback=ensure_choice_card_after_model,
 )
 
 uc_subgraph = Workflow(

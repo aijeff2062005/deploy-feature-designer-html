@@ -16,6 +16,7 @@ from agents.sub_graph.feature_definition.constants import (
     PENDING_SEMANTIC,
 )
 from callbacks.inject_context import insert_context
+from agents.sub_graph.shared.choices_prompt import ensure_choice_card_after_model
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from agents.sub_graph.shared.project_context import fd_context_prompt
 from utils import logging
@@ -143,6 +144,7 @@ async def oq_sync_report_after(
         or not llm_response.content
         or not llm_response.content.parts
     ):
+        await ensure_choice_card_after_model(callback_context, llm_response)
         return
     pending = result.get("pending_oq_ids") or []
     lines = ["\n\n**Đồng bộ sau khi chốt Open Question:**"]
@@ -201,3 +203,4 @@ async def oq_sync_report_after(
     llm_response.content.parts[0].text = (
         (llm_response.content.parts[0].text or "") + "\n".join(lines)
     )
+    await ensure_choice_card_after_model(callback_context, llm_response)

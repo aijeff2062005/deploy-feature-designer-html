@@ -24,7 +24,11 @@ from agents.sub_graph.shared.semantic_flags import (
     empty_evaluation_response,
 )
 from agents.sub_graph.shared.discussion_tools import discussion_tools
-from agents.sub_graph.shared.choices_prompt import USER_CHOICES_INSTRUCTION
+from agents.sub_graph.shared.choices_prompt import (
+    USER_CHOICES_INSTRUCTION,
+    ensure_choice_card_after_model,
+    ensure_confirmation_choice_card,
+)
 from agents.sub_graph.workflow.schemas import WorkflowData, WorkflowPatch
 from callbacks.filter_history import create_history_filter
 from callbacks.inject_context import insert_context
@@ -518,13 +522,22 @@ async def wf_discussion_inject(
         for i, (fid, info) in enumerate(flags.items())
         if str(info.get("status", "")).upper() in actionable
     ]
+    raw_review = callback_context.state.get("_ba_change_review") or {}
+    current_review = (
+        raw_review
+        if (
+            raw_review.get("edited_section") == "workflow"
+            and raw_review.get("turn") == callback_context.state.get("current_turn")
+        )
+        else {}
+    )
     insert_context(
         llm_request,
         f"=== FEATURE DEFINITION ===\n{json.dumps(fd, ensure_ascii=False, indent=2)}\n\n"
         f"=== BUSINESS RULES ===\n{json.dumps(br, ensure_ascii=False, indent=2)}\n\n"
         f"=== WORKFLOW ===\n{json.dumps(wf, ensure_ascii=False, indent=2)}\n\n"
         f"=== CHECKLIST ===\n{json.dumps(checklist, ensure_ascii=False, indent=2)}\n\n"
-        f"=== PACKAGE CHANGE REVIEW (deterministic checks; source of truth) ===\n{json.dumps(callback_context.state.get('_ba_change_review') or {}, ensure_ascii=False, indent=2)}\n\n"
+        f"=== PACKAGE CHANGE REVIEW (deterministic checks; source of truth) ===\n{json.dumps(current_review, ensure_ascii=False, indent=2)}\n\n"
         f"=== OPEN QUESTIONS ===\n{json.dumps(trim_open_items(callback_context.state.get('open_questions', [])), ensure_ascii=False)}\n\n"
         f"=== ASSUMPTIONS ===\n{json.dumps(trim_open_items(callback_context.state.get('assumptions', [])), ensure_ascii=False)}\n\n"
         f"=== OQ SYNC RESULT ===\n{json.dumps(callback_context.state.get('_oq_sync_result') or {}, ensure_ascii=False)}\n"
@@ -625,12 +638,35 @@ async def wf_change_review_after(
             lines.append(f"- {oq_id}: {label}")
 
     structural = (state.get("flags", {}).get("wf") or {}).get("WF-F7") or {}
-    wf_f7_failed = str(structural.get("status") or "").upper() == "FAIL"
+    wf_f7_status = str(structural.get("status") or "").upper()
+    wf_f7_failed = wf_f7_status == "FAIL"
+    has_current_failures = wf_f7_failed or (review_is_current and bool(review.get("failed_checks") or []))
     if wf_f7_failed and not wf_f7_already_listed:
         lines.append("\n\n**Lưu ý lỗi kết nối Workflow (`WF-F7` — chưa thể sinh BPMN):**")
         for item in _format_wf_f7_detail_vi(str(structural.get("detail") or "")):
             lines.append(f"- {item}")
     if not lines:
+        raw_text = llm_response.content.parts[0].text or ""
+        if (
+            not has_current_failures
+            and wf_f7_status == "PASS"
+            and "WF-F7" in raw_text
+            and any(
+                marker in raw_text
+                for marker in (
+                    "has no explicit source Step",
+                    "chưa có Source Step",
+                    "Còn các lỗi bắt buộc",
+                    "chưa thể sinh BPMN",
+                )
+            )
+        ):
+            llm_response.content.parts[0].text = (
+                "Workflow **SEC-03** hiện đã vượt qua toàn bộ kiểm tra kết nối và sẵn sàng cho bước tiếp theo.\n\n"
+                "- Bạn có thể chuyển sang **SEC-04 (User Stories)** để tiếp tục hoàn thiện 4 phần bắt buộc.\n"
+                "- Sau khi hoàn thành **SEC-04**, sơ đồ **SEC-05 (BPMN Reference)** sẽ được mở khóa và sinh tự động đầy đủ."
+            )
+        await ensure_choice_card_after_model(callback_context, llm_response)
         return
 
     base_text = llm_response.content.parts[0].text or ""
@@ -672,7 +708,18 @@ async def wf_change_review_after(
                 ensure_ascii=False,
             )
             updated_text = f"{updated_text}\n\n<!-- AGENT_CHOICES_JSON:{wf_f7_choice} -->"
-    llm_response.content.parts[0].text = updated_text
+    sections_status = state.get("sections_status") or {}
+    last_validation = state.get("last_validation") or {}
+    has_failed_val = str(last_validation.get("status") or "").lower() == "failed"
+    wf_completed = (
+        str(sections_status.get("workflow") or "").lower() == "completed"
+        and not has_failed_val
+    )
+    llm_response.content.parts[0].text = ensure_confirmation_choice_card(
+        updated_text,
+        active_section="workflow",
+        section_completed=wf_completed,
+    )
 
 
 _wf_prompt = (
@@ -694,19 +741,19 @@ _wf_extractor = LlmAgent(
         "Khi user yêu cầu sửa lỗi Validation/Review hoặc chọn phương án `Sửa ...` / `Bổ sung ...` (hoặc có mục trong `FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS` như thiếu tham chiếu BR trong workflow `V-02` hoặc thiếu End State `WF-F6`), BẮT BUỘC phải tổng hợp và chèn đầy đủ các bước/nhánh/BR Ref/End State còn thiếu từ `BUSINESS RULES` và `FEATURE DEFINITION` vào workflow ngay trong lượt này. "
         "Chỉ dùng MỘT trong hai cách: hoặc `workflow_patches`, hoặc `workflow_md_content` — KHÔNG trả đồng thời cả hai. Nếu dùng `workflow_patches`, `append_to_section` CHỈ chứa tên tiêu đề ngắn (vd `'Alternative Flows'`, `'End States'`), còn các dòng bảng mới đặt trong `replace`. Nếu thay đổi nhiều nơi hoặc thêm nhánh mới, ưu tiên trả toàn bộ `workflow_md_content` đầy đủ. "
         "Artifact workflow có thể chứa NHIỀU workflow. Khi sửa một WF-ID bằng `workflow_md_content`, phải giữ nguyên đầy đủ mọi WF-ID khác và mọi bước/BR Ref hiện có; không được thay toàn bộ artifact bằng riêng luồng đang sửa. "
-        "Khi sửa lỗi kết nối `WF-F7` hoặc người dùng yêu cầu bổ sung `Source Step` / `Target` / `End State`, BẮT BUỘC chuẩn hóa các bảng nhánh sang định dạng kết nối tường minh gồm: "
+        "Khi sửa lỗi kết nối `WF-F7`, trích xuất workflow mới từ mô tả, hoặc người dùng yêu cầu bổ sung `Source Step` / `Target` / `End State`, BẮT BUỘC chuẩn hóa theo một chuẩn bảng kết nối tường minh thống nhất gồm: "
+        "`## Main Flow` (`| Step | Actor | Action | BR | Gateway | Task Type |`, chỉ giữ bảng 5 cột `Step | Actor | Action | BR | Gateway` nếu chỉ vá một phần bảng 5 cột sẵn có; dùng `userTask` cho thao tác người dùng, `serviceTask` cho xử lý hệ thống, để trống nếu chưa rõ), "
         "`## Alternative Flows` (`| ID | Source Step | Branch Condition | Target |`), "
         "`## Exception Flows` (`| ID | Source Step | Branch Condition | Handling | Target | BR |`), "
-        "và `## End States` (`| ID | Source Step | Branch Condition | End State |`), đảm bảo mọi `Source Step` và `Target` đều trỏ đúng tới ID `Step ...` / `AF-...` / `EX-...` / `ES-...` đã khai báo. "
-        "Với Workflow chưa có bảng kết nối tường minh, dùng định dạng bảng Markdown 5 cột: "
-        "`Step | Actor | Action | BR | Gateway` "
-        "(BẮT BUỘC dùng đúng tiêu đề `## Main Flow`, `## Exception Flows`, `## End States`; TUYỆT ĐỐI KHÔNG sao chép block `=== FEATURE DEFINITION ===`, KHÔNG dùng mã flag như `WF-F6` làm tiêu đề bảng Main Flow, và KHÔNG viết Exception Flows dưới dạng tiêu đề con #### + gạch đầu dòng; End States dùng bảng `| ID | Description | Branch Condition |`). "
+        "và `## End States` (`| ID | Source Step | Branch Condition | End State |`). "
+        "TUYỆT ĐỐI KHÔNG sao chép block `=== FEATURE DEFINITION ===`, KHÔNG dùng mã flag như `WF-F6` làm tiêu đề bảng Main Flow, không ghi nhầm tiêu đề thành `## SEC-01: WORKFLOW` (nếu có tiêu đề đầu hãy dùng `## SEC-03: WORKFLOW`), và KHÔNG viết Alternative/Exception Flows dưới dạng tiêu đề con #### + gạch đầu dòng. "
         "Actors phải khớp FD actors (sẽ thành lanes). "
         "Main Flow BẮT BUỘC có ≥3 dòng (Step), mỗi dòng chỉ là 1 hành động nguyên tử của ĐÚNG 1 Actor — TUYỆT ĐỐI KHÔNG gộp thao tác của User (nhập/bấm CTA) và xử lý của System (xác thực/cấp token/điều hướng/bàn giao) vào chung 1 Step; nếu user mô tả gộp, phải tự tách thành từng Step riêng theo Actor để có ≥3 bước rõ ràng cho BPMN swimlanes. "
-        "Dùng ID Step dạng số, duy nhất và tăng dần. Trong mọi Action tham chiếu bước phải ghi `Step NN`; không dùng dạng mơ hồ `Tên nhánh (NN)` hoặc chỉ ghi số. Không đổi số đích để khớp suy đoán: mọi tham chiếu phải trỏ tới Step thực sự có trong Main Flow. "
-        "Đặt `XOR`/`AND` chỉ tại điểm quyết định/phân luồng. Mỗi Gateway phải có ít nhất hai đường ra được khai báo tường minh trong Action bằng `Step NN`, `AF-xx`, `EX-xx` hoặc `ES-xx`; không để nhánh chỉ nằm trong tiêu đề hay văn xuôi. "
-        "Mỗi Alternative Flow phải có AF-xx ổn định; dòng đầu trong cột Step ghi `AF-xx from Step NN`, các dòng tiếp theo dùng cùng AF-xx, và Action của dòng cuối ghi đích Step/AF/EX/ES rõ ràng. Mỗi Exception Flow phải ghi `EX-xx from Step NN` và Action nêu đích quay lại `Step NN` hoặc kết thúc tại `ES-xx`. Không tự suy diễn nguồn hay đích; nếu nghiệp vụ chưa rõ, hỏi người dùng. "
-        "Mỗi End State có ID ES-xx duy nhất và Branch Condition tham chiếu nguồn kết thúc cụ thể (`Step NN`, `AF-xx` hoặc `EX-xx`). Không mã hóa các luồng độc lập chỉ bằng tiêu đề Nhánh A/B trong Main Flow; dùng các bảng nhánh và tham chiếu rõ ràng để generator nối đúng. "
+        "Dùng ID Step dạng số, duy nhất và tăng dần (`Step 1`, `Step 2`... hoặc `Step 01`... giữ thống nhất trong toàn bài). Trong mọi Action và cột `Source Step` / `Target` phải ghi đúng ID `Step ...`, `AF-...`, `E-...`/`EX-...` hoặc `ES-...`; không dùng dạng mơ hồ `Tên nhánh (NN)` hoặc chỉ ghi số. "
+        "Giữ nguyên prefix mã ngoại lệ (`E-xx` hoặc `EX-xx`) đúng theo đầu vào của người dùng / workflow hiện có trên toàn bộ `Main Flow`, `Exception Flows` và `End States`; TUYỆT ĐỐI KHÔNG tự ý đổi `E-xx` thành `EX-xx` hoặc ngược lại. "
+        "Đặt `XOR`/`AND` chỉ tại điểm quyết định/phân luồng. Mỗi Gateway phải có ít nhất hai đường ra tường minh tới `Step ...`, `AF-xx`, `E-xx`/`EX-xx` hoặc `ES-xx`; không để nhánh chỉ nằm trong tiêu đề hay văn xuôi. "
+        "Mọi nhánh trong `Alternative Flows` và `Exception Flows` phải khai báo rõ `Source Step` và `Target` (bước quay lại `Step ...` hoặc kết thúc tại `ES-xx`); mọi `End State` (`ES-xx`) phải ghi rõ `Source Step` và `Branch Condition` nối từ bước/nhánh kết thúc tương ứng. "
+        "Khi người dùng mô tả luồng tự nhiên mà chưa viết sẵn cột `Source Step`, `Target` hay `Task Type`, BẮT BUỘC bạn phải chủ động suy luận từ ngữ cảnh SEC-01 (`actors`, `continuity/handoffs`), SEC-02 (`business_rules`) và `Main Flow` của SEC-03 để điền đầy đủ ngay từ lượt trích xuất đầu tiên thay vì bỏ trống và bắt người dùng tự điền mã kỹ thuật. Chỉ để discussion hỏi lại phần nghiệp vụ nếu thực sự không thể xác định được nhánh đó rẽ từ bước nào hay kết thúc ra sao. "
         "LUÔN dùng ký tự mũi tên Unicode `→` trong văn bản thường; TUYỆT ĐỐI KHÔNG dùng LaTeX (`$\\rightarrow$`, `\\rightarrow`). "
         "Bao gồm đủ Exception Flows và End States. "
         "Không lặp lại toàn bộ BR — chỉ tham chiếu BR-XX."
@@ -738,16 +785,21 @@ _wf_discussion = LlmAgent(
     name="wf_discussion",
     model=base_model,
     instruction=(
-        "Bạn là BA Agent section Workflow. "
-        "Xác nhận Main Flow / Exception / End States cho **một** luồng tại một thời điểm. "
-        "Main Flow dùng bảng `Step | Actor | Action | BR | Gateway | Task Type`; giữ bảng 5 cột nếu cập nhật một phần bảng cũ. Dùng userTask cho thao tác người dùng, serviceTask cho xử lý tự động, để trống nếu chưa rõ. Nếu đã có Sequence Flows và các bảng Source Step/Target thì giữ nguyên. Với format cũ, Alternative/Exception Flows dùng 5 cột; End States dùng `ID | Description | Branch Condition`. "
-        "Dùng ID Step số duy nhất; tham chiếu đích bằng đúng cú pháp `Step NN`, không ghi `Tên nhánh (NN)` hay chỉ ghi số. Mọi gateway XOR/AND phải có ít nhất hai đường ra được nối rõ tới `Step NN`, `AF-xx`, `EX-xx` hoặc `ES-xx`; không để nhánh chỉ xuất hiện trong tiêu đề. Mỗi AF-xx/EX-xx ghi nguồn `from Step NN` trong cột Step; Action của nhánh ghi đích hoặc End State; Branch Condition của ES-xx phải tham chiếu đúng nguồn kết thúc. Nếu nguồn/đích chưa rõ, hỏi nghĩa nghiệp vụ thay vì tự đoán. Luôn dùng mũi tên Unicode `→`, không dùng LaTeX `\\rightarrow`. "
-        "Khi cờ `WF-F7` báo tham chiếu thiếu/sai, gateway thiếu nhánh, hoặc tác vụ không tới được từ Start, nêu đúng Step/AF/EX/ES bị ảnh hưởng và sửa liên kết từ dữ liệu nghiệp vụ; không đánh dấu BPMN đã sẵn sàng chỉ vì XML sinh được. "
+        "Bạn là BA Agent section Workflow. Luôn trả lời hoàn toàn bằng tiếng Việt tự nhiên, không chêm câu tiếng Anh. "
+        "Xác nhận Main Flow / Alternative / Exception / End States cho **một** luồng tại một thời điểm. "
+        "Thống nhất dùng chuẩn bảng kết nối tường minh: "
+        "`## Main Flow` (`| Step | Actor | Action | BR | Gateway | Task Type |`; chỉ giữ bảng 5 cột nếu vá một phần bảng cũ; dùng `userTask` cho thao tác người dùng, `serviceTask` cho xử lý tự động, để trống nếu chưa rõ), "
+        "`## Alternative Flows` (`| ID | Source Step | Branch Condition | Target |`), "
+        "`## Exception Flows` (`| ID | Source Step | Branch Condition | Handling | Target | BR |`), "
+        "và `## End States` (`| ID | Source Step | Branch Condition | End State |`). "
+        "Giữ nguyên prefix mã ngoại lệ (`E-xx` hoặc `EX-xx`) theo đúng input của người dùng trên toàn bộ `Main Flow`, `Exception Flows` và `End States`, không tự đổi `E-xx` sang `EX-xx` hoặc ngược lại. "
+        "Dùng ID Step số duy nhất; tham chiếu đích bằng đúng ID `Step ...`, `AF-...`, `E-...`/`EX-...` hoặc `ES-...`, không ghi `Tên nhánh (NN)` hay chỉ ghi số. Mọi gateway XOR/AND phải có ít nhất hai đường ra tường minh tới `Step ...`, `AF-xx`, `E-xx`/`EX-xx` hoặc `ES-xx`; không để nhánh chỉ xuất hiện trong tiêu đề. Nếu nguồn/đích chưa rõ, hỏi nghĩa nghiệp vụ thay vì tự đoán. Luôn dùng mũi tên Unicode `→`, không dùng LaTeX `\\rightarrow`. "
+        "Khi cờ `WF-F7` báo tham chiếu thiếu/sai, gateway thiếu nhánh, hoặc tác vụ không tới được từ Start, nêu đúng Step/AF/E/EX/ES bị ảnh hưởng và sửa liên kết từ dữ liệu nghiệp vụ; không đánh dấu BPMN đã sẵn sàng chỉ vì XML sinh được. "
+        "Ngược lại, khi `=== CHECKLIST ===` không có mục `FAIL` và `=== PACKAGE CHANGE REVIEW ===` rỗng (`{}`), TUYỆT ĐỐI KHÔNG nhắc lại hay sao chép các lỗi `WF-F7` cũ từ lịch sử chat trước đó. "
         "Main Flow phải có ≥3 bước nguyên tử (tách riêng bước thao tác của User và bước xử lý/phản hồi của System thành từng dòng theo Actor, không gộp 2 Actor vào 1 Step). "
-        "Actors phải khớp Feature Definition (không invent Management/Supplier). "
+        "Actors phải khớp Feature Definition (không tự bịa Actor ngoài FD). "
         "Hỏi làm rõ theo CHECKLIST (ưu tiên required=true). "
         "Không dùng mã flag kỹ thuật (WF-F1…) trong câu trả lời User. "
-        "Nhắc OQ/Assumptions nếu có. "
         "After every Workflow change, read PACKAGE CHANGE REVIEW (deterministic checks) and review all existing workflows, BR references, User Stories, BPMN, and UI Touchpoints. Treat current artifact data and deterministic checks as the source of truth; prior assistant prose is not proof that a change was saved. Report concrete findings and affected sections. If failed_checks is non-empty, do not claim the package is okay and do not ask the user to Validate; guide them to fix the listed findings. Only when failed_checks is empty may you say the package is ready for the user to move to User Stories (or Validate after all 4 sections are complete). Never claim that Validate has already run. "
         "TUYỆT ĐỐI KHÔNG đưa lựa chọn dạng 'Chạy Validate' / 'Validate ngay' vào `AGENT_CHOICES_JSON` vì tin nhắn chat không thể kích hoạt nút Validate (nút Validate nằm ở thanh công cụ và chỉ dùng sau khi hoàn thành cả 4 section). Khi `PACKAGE CHANGE REVIEW.failed_checks` còn lỗi, TUYỆT ĐỐI KHÔNG phát `AGENT_CHOICES_JSON` gợi ý 'Xem Preview BPMN' hoặc 'Chuyển sang User Stories (SEC-04)'. Chỉ khi `failed_checks` rỗng mới gợi ý chuyển sang **User Stories (SEC-04)** hoặc **Preview BPMN**. "
         "When FEATURE DEFINITION.continuity.has_successor is true, include an explicit End States table with IDs and describe each distinct terminal branch separately. The validator requires a one-to-one mapping: every continuity.handoffs record must map to one End State, and each End State ID may map to only one handoff. If several roles or conditions share a broad success outcome, split it into separate End State rows with unique IDs. Generate unused technical IDs from the workflow itself; do not ask the user to provide IDs when branch conditions/destinations are clear. Keep successor detailed screens outside this feature's scope. "

@@ -349,3 +349,202 @@ def test_wf_change_review_after_strips_parroted_english_wf_f7_dump() -> None:
     assert "has no explicit source Step" not in out
     assert "AF-01 chưa có Source Step" in out
     assert "<!-- AGENT_CHOICES_JSON:" in out
+
+
+def test_ensure_confirmation_choice_card_catches_artifact_confirmation_questions() -> None:
+    from agents.sub_graph.shared.choices_prompt import ensure_confirmation_choice_card
+
+    msg = (
+        "Tôi đã rà soát lại các bước và actor.\n\n"
+        "Bạn có muốn tôi lưu ngay bản cập nhật WORKFLOW ở trên và cập nhật FEATURE DEFINITION để nhất quán Actor không?"
+    )
+    out = ensure_confirmation_choice_card(msg)
+    assert "<!-- AGENT_CHOICES_JSON:" in out
+    assert "Đồng ý: Lưu ngay bản cập nhật WORKFLOW ở trên và cập nhật FEATURE DEFINITION để nhất quán Actor" in out
+    assert "Chưa áp dụng" in out
+
+    # Forbidden topics must NOT get an auto choice card
+    for forbidden in (
+        "Bạn có muốn chốt OQ-001 không?",
+        "Bạn có muốn chạy Validate ngay không?",
+        "Bạn có muốn Export tài liệu không?",
+        "Bạn có muốn tiếp tục không?",
+    ):
+        assert ensure_confirmation_choice_card(forbidden) == forbidden
+
+    # Existing choice tag must not be duplicated
+    already = msg + '\n\n<!-- AGENT_CHOICES_JSON:{"question":"Q","multi":false,"options":[{"label":"A","value":"A"},{"label":"B","value":"B"}]} -->'
+    assert ensure_confirmation_choice_card(already) == already
+
+
+def test_wf_discussion_inject_ignores_stale_package_review_from_earlier_turn() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_discussion_inject
+
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 17,
+            "artifacts": {"workflow": {"workflow_md_content": "## Main Flow\n"}, "feature_definition": {}, "business_rules": []},
+            "flags": {"wf": {"WF-F7": {"status": "PASS", "detail": None}}},
+            "_ba_change_review": {
+                "edited_section": "workflow",
+                "turn": 16,
+                "failed_checks": [{"check_id": "WF-F7", "detail": "STALE_ERROR_FROM_TURN_16"}],
+            },
+        }
+    )
+    req = SimpleNamespace(
+        contents=[types.Content(role="user", parts=[types.Part(text="ok")])],
+        config=types.GenerateContentConfig(),
+    )
+    asyncio.run(wf_discussion_inject(ctx, req))
+    injected_text = "\n".join(p.text for c in req.contents for p in (c.parts or []) if p.text)
+    assert "STALE_ERROR_FROM_TURN_16" not in injected_text
+
+
+def test_wf_change_review_after_replaces_hallucinated_wf_f7_when_pass() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_change_review_after
+
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 18,
+            "flags": {"wf": {"WF-F7": {"status": "PASS", "detail": None}}},
+            "_ba_change_review": {
+                "edited_section": "workflow",
+                "turn": 16,
+                "failed_checks": [{"check_id": "WF-F7", "detail": "AF-01 has no explicit source Step."}],
+            },
+        }
+    )
+    hallucinated = (
+        "**Kết quả kiểm tra Workflow:**\n"
+        "Còn các lỗi bắt buộc cần xử lý trước khi hoàn tất/Validate:\n"
+        "- **WF-F7 Kết nối luồng BPMN (chưa thể sinh BPMN):**\n"
+        "  - AF-01 has no explicit source Step."
+    )
+    resp = SimpleNamespace(
+        content=types.Content(role="model", parts=[types.Part(text=hallucinated)])
+    )
+    asyncio.run(wf_change_review_after(ctx, resp))
+    out = resp.content.parts[0].text
+    assert "has no explicit source Step" not in out
+    assert "SEC-04 (User Stories)" in out
+
+
+def test_ensure_confirmation_choice_card_strips_forbidden_llm_emitted_choices() -> None:
+    from agents.sub_graph.shared.choices_prompt import ensure_confirmation_choice_card
+
+    validate_msg = (
+        "SEC-04 đã hoàn thành.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"question":"Bạn có muốn tôi chạy Validate toàn bộ SEC-04 để xác nhận không còn lỗi nào không?","multi":false,"options":[{"label":"Phương án 1: Có, chạy Validate toàn bộ SEC-04","value":"Chạy Validate toàn bộ SEC-04","recommended":true},{"label":"Phương án 2: Không, chuyển sang section tiếp theo","value":"Chuyển sang section tiếp theo"}]} -->'
+    )
+    cleaned_validate = ensure_confirmation_choice_card(validate_msg)
+    assert "<!-- AGENT_CHOICES_JSON:" not in cleaned_validate
+    assert "SEC-04 đã hoàn thành." in cleaned_validate
+
+    oq_msg = (
+        "Mình ghi nhận thêm câu hỏi.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"question":"Chốt OQ-001 như thế nào?","multi":false,"options":[{"label":"Phương án 1: Cách A","value":"Chọn cách A"},{"label":"Phương án 2: Cách B","value":"Chọn cách B"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" not in ensure_confirmation_choice_card(oq_msg)
+
+    valid_msg = (
+        "Chọn quy tắc khóa.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"question":"Khóa tài khoản bao lâu sau 5 lần sai?","multi":false,"options":[{"label":"Phương án 1: Khóa 15 phút","value":"Khóa tài khoản 15 phút sau 5 lần nhập sai mật khẩu.","recommended":true},{"label":"Phương án 2: Khóa 30 phút","value":"Khóa tài khoản 30 phút sau 5 lần nhập sai mật khẩu."}]} -->'
+    )
+    assert ensure_confirmation_choice_card(valid_msg) == valid_msg
+
+
+def test_sanitize_agent_choice_cards_read_time_filter() -> None:
+    from agents.sub_graph.shared.choices_prompt import sanitize_agent_choice_cards
+
+    plain_question = "Bạn có muốn tôi lưu ngay bản cập nhật này không?"
+    assert sanitize_agent_choice_cards(plain_question) == plain_question
+
+    stale_validate = (
+        "Đã xong.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"question":"Bạn có muốn chạy Validate ngay không?","multi":false,"options":[{"label":"Có","value":"Chạy Validate"},{"label":"Không","value":"Bỏ qua"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" not in sanitize_agent_choice_cards(stale_validate)
+
+    valid_card = (
+        "Chọn cách xử lý.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"question":"Hết hạn OTP xử lý thế nào?","multi":false,"options":[{"label":"Gửi lại OTP mới","value":"Cho phép gửi lại OTP mới sau 60 giây."},{"label":"Khóa tạm thời","value":"Khóa yêu cầu OTP 15 phút."}]} -->'
+    )
+    assert sanitize_agent_choice_cards(valid_card) == valid_card
+
+
+def test_canonicalize_actor_preserves_short_id_and_bounds_slug() -> None:
+    from managers.artifact.artifact_manager import canonicalize_actor
+
+    assert canonicalize_actor("Cư dân (ACT-RESIDENT)") == "ACT-RESIDENT: Cư dân"
+    assert (
+        canonicalize_actor("ACT-RESIDENT: Cư dân sinh sống tại khu đô thị")
+        == "ACT-RESIDENT: Cư dân sinh sống tại khu đô thị"
+    )
+    long_desc = canonicalize_actor("Cư dân sinh sống tại khu đô thị sử dụng ứng dụng UrbanLife")
+    id_part = long_desc.split(":", 1)[0]
+    assert id_part.startswith("ACT-")
+    assert len(id_part) <= 28
+
+
+def test_choice_card_state_completion_and_schema_scope_gates() -> None:
+    from agents.sub_graph.shared.choices_prompt import sanitize_agent_choice_cards
+
+    # Rule 1: Completed section hides untyped / clarify_field cards (e.g. "tiếp tục sang phần tiếp theo")
+    next_sec_card = (
+        "Xong rồi.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"business_rules","question":"Bạn có muốn tiếp tục sang phần tiếp theo (User Stories/Workflow) không?","multi":false,"options":[{"label":"Phương án 1: Tạo User Stories","value":"Tạo User Stories"},{"label":"Phương án 2: Vẽ Workflow","value":"Vẽ Workflow"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" not in sanitize_agent_choice_cards(
+        next_sec_card, active_section="business_rules", section_completed=True
+    )
+
+    # Confirm update IS allowed even when section is completed
+    confirm_card = (
+        "Mình đã chuẩn bị bản cập nhật.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"business_rules","question":"Lưu bản cập nhật?","multi":false,"options":[{"label":"Đồng ý: Lưu ngay","value":"Lưu ngay"},{"label":"Chưa lưu","value":"Chưa lưu"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" in sanitize_agent_choice_cards(
+        confirm_card, active_section="business_rules", section_completed=True
+    )
+
+    # Rule 2: Wrong section or disallowed kind is stripped
+    wrong_section = (
+        "Gợi ý.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"use_cases","question":"Chọn actor cho story?","multi":false,"options":[{"label":"ACT-USER","value":"Chọn ACT-USER"},{"label":"ACT-ADMIN","value":"Chọn ACT-ADMIN"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" not in sanitize_agent_choice_cards(
+        wrong_section, active_section="business_rules", section_completed=False
+    )
+
+    wrong_kind = (
+        "Chọn.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"navigation","section":"business_rules","question":"Đi đâu?","multi":false,"options":[{"label":"A","value":"Đi A"},{"label":"B","value":"Đi B"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" not in sanitize_agent_choice_cards(
+        wrong_kind, active_section="business_rules", section_completed=False
+    )
+
+    # Matching section + allowed kind when section in_progress is preserved
+    valid_scoped = (
+        "Cần chốt rule.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"business_rules","question":"Timeout PIN bao lâu?","multi":false,"options":[{"label":"3 phút","value":"Timeout 3 phút"},{"label":"5 phút","value":"Timeout 5 phút"}]} -->'
+    )
+    assert "<!-- AGENT_CHOICES_JSON:" in sanitize_agent_choice_cards(
+        valid_scoped, active_section="business_rules", section_completed=False
+    )
+
+
+def test_cross_section_confirmation_attaches_target_section() -> None:
+    import json
+    from agents.sub_graph.shared.choices_prompt import ensure_confirmation_choice_card
+
+    msg = "Bạn có muốn tôi lưu bản cập nhật WORKFLOW và đồng bộ Actor ở FEATURE DEFINITION không?"
+    out = ensure_confirmation_choice_card(msg, active_section="workflow", section_completed=False)
+    payload_str = out.split("<!-- AGENT_CHOICES_JSON:", 1)[1].rsplit("-->", 1)[0]
+    payload = json.loads(payload_str)
+    assert payload["options"][0].get("target_section") == "feature_definition"

@@ -13,7 +13,7 @@ import { isEmbedded } from './platform.js';
 import { sendChatMessage, reconcileContinuity, getFeature, getChatHistory, exportFeature, exportAndOpenDesigner, getFeatureWikiPreview, getFeatureDocuments, downloadBpmn, saveTouchpoints } from './api.js';
 import { initColumnResize } from './column-resize.js';
 import { escapeHtml, formatChatMarkdown } from './markdown.js';
-import { extractAgentChoices, extractFeedbackFixChoices, formatBatchSubmission, formatChoiceSubmission, isLocalDismissChoice, isProceduralChoicePrompt, isUpdateChoice, stripAgentChoicesTag } from './agent-choices.js';
+import { extractAgentChoices, extractFeedbackFixChoices, formatBatchSubmission, formatChoiceSubmission, isLocalDismissChoice, isProceduralChoicePrompt, isUpdateChoice, resolveOptionTargetSection, stripAgentChoicesTag } from './agent-choices.js';
 import { buildAgentFixPrompt, groupValidationFindings } from './validation-fix.js';
 import { destroyBpmnPreview, fitBpmnPreview, renderBpmnDiagram, resizeBpmnPreview } from './bpmn-viewer.js';
 import { createBpmnStoryViews } from './bpmn-story-views.js';
@@ -56,6 +56,7 @@ const SECTIONS = [
       { id: 'WF-F4', label: 'Actor consistency', severity: 'blocker' },
       { id: 'WF-F5', label: 'BR references', severity: 'warning' },
       { id: 'WF-F6', label: 'End states defined', severity: 'warning', conditionalRequired: true },
+      { id: 'WF-F7', label: 'Workflow BPMN connections', severity: 'blocker' },
     ],
   },
   {
@@ -1770,6 +1771,8 @@ function isQuestionAnswered(ans) {
   return Boolean(ans && (ans.selected.size > 0 || (ans.useCustom && ans.customText.trim().length > 0)));
 }
 
+const pendingCrossSectionChoiceBySec = {};
+
 function renderAgentChoiceCard() {
   const card = document.getElementById('agentChoiceCard');
   if (!card) return;
@@ -1779,15 +1782,61 @@ function renderAgentChoiceCard() {
 
   const isTier1Completed = TIER1_IDS.includes(sec.id) && sectionStates[sec.id]?.status === 'completed';
 
-  if (
-    !lastMsg ||
-    lastMsg.sender !== 'agent' ||
-    sec.id === 'open_questions' ||
-    isSending ||
-    remotePending ||
-    streamingMsg ||
-    isChatFrozen()
-  ) {
+  if (isSending || remotePending || streamingMsg || isChatFrozen()) {
+    card.hidden = true;
+    card.innerHTML = '';
+    return;
+  }
+
+  const crossDraft = pendingCrossSectionChoiceBySec[sec.id];
+  if (crossDraft) {
+    card.hidden = false;
+    card.classList.remove('is-multi', 'is-minimized');
+    card.classList.add('is-single');
+    card.innerHTML = `
+      <div class="agent-choice-head">
+        <div class="agent-choice-title-wrap">
+          <strong>Thực hiện cập nhật được chuyển sang ${escapeHtml(sec.num)} (${escapeHtml(sec.title)})</strong>
+          <small class="agent-choice-confirm-summary">${escapeHtml(crossDraft.summary || crossDraft.text)}</small>
+        </div>
+        <div class="agent-choice-head-actions">
+          <button type="button" class="agent-choice-close" aria-label="Ẩn khung lựa chọn" title="Ẩn khung lựa chọn">✕</button>
+        </div>
+      </div>
+      <div class="agent-choice-list" role="radiogroup">
+        <button type="button" class="agent-choice-opt" data-cross-action="apply">
+          <span class="agent-choice-num">1</span>
+          <span class="agent-choice-label">Áp dụng ngay tại ${escapeHtml(sec.num)}</span>
+          <span class="agent-choice-badge">Đề xuất</span>
+        </button>
+        <button type="button" class="agent-choice-opt" data-cross-action="edit">
+          <span class="agent-choice-num">2</span>
+          <span class="agent-choice-label">Đưa vào ô nhập để tôi chỉnh sửa thêm</span>
+        </button>
+      </div>
+    `;
+    const clearCross = () => {
+      delete pendingCrossSectionChoiceBySec[sec.id];
+      card.hidden = true;
+      card.innerHTML = '';
+    };
+    card.querySelector('.agent-choice-close')?.addEventListener('click', clearCross);
+    card.querySelector('[data-cross-action="apply"]')?.addEventListener('click', () => {
+      const text = crossDraft.text;
+      clearCross();
+      chatInput.value = text;
+      void handleSendWithAction(null, { fromChoiceCard: true });
+    });
+    card.querySelector('[data-cross-action="edit"]')?.addEventListener('click', () => {
+      const text = crossDraft.text;
+      clearCross();
+      chatInput.value = text;
+      chatInput.focus();
+    });
+    return;
+  }
+
+  if (!lastMsg || lastMsg.sender !== 'agent' || sec.id === 'open_questions') {
     card.hidden = true;
     card.innerHTML = '';
     return;
@@ -1802,7 +1851,11 @@ function renderAgentChoiceCard() {
     return;
   }
 
-  let batch = extractAgentChoices(lastMsg.text);
+  let batch = extractAgentChoices(lastMsg.text, {
+    activeSection: sec.id,
+    sectionCompleted: sectionStates[sec.id]?.status === 'completed',
+    hasFailedValidation: lastValidation?.status === 'failed',
+  });
   const isCompletedOqOnly = Boolean(
     isTier1Completed &&
     !hasBlockingReview &&
@@ -1941,10 +1994,13 @@ function renderAgentChoiceCard() {
           ${q.options
             .map((opt, oIdx) => {
               const isSel = ans.selected.has(opt.value);
+              const targetSecId = resolveOptionTargetSection(opt, sec.id);
+              const targetSec = targetSecId ? SECTIONS.find((s) => s.id === targetSecId) : null;
               return `
                 <button type="button" class="agent-choice-opt${isSel ? ' is-selected' : ''}" data-q-idx="${qIdx}" data-opt-idx="${oIdx}" aria-pressed="${isSel}">
                   <span class="agent-choice-num">${oIdx + 1}</span>
                   <span class="agent-choice-label">${escapeHtml(opt.label)}</span>
+                  ${targetSec ? `<span class="agent-choice-badge">→ ${escapeHtml(targetSec.num)}</span>` : ''}
                   ${opt.recommended ? '<span class="agent-choice-badge">Đề xuất</span>' : ''}
                   <span class="agent-choice-check" aria-hidden="true">${isSel ? '✓' : ''}</span>
                 </button>
@@ -1989,7 +2045,7 @@ function renderAgentChoiceCard() {
     if (isBatch) submitBtn.textContent = `Gửi ${count}/${questions.length} lựa chọn →`;
   };
 
-  const submitChoice = () => {
+  const submitChoice = async () => {
     const msg = isBatch
       ? formatBatchSubmission(questions, activeChoiceState.answers)
       : formatChoiceSubmission(
@@ -2000,6 +2056,22 @@ function renderAgentChoiceCard() {
     if (!isBatch && isLocalDismissChoice(msg)) {
       dismissCard();
       return;
+    }
+    if (!isBatch) {
+      const selectedOpt = singlePrompt.options.find((opt) => getChoiceAnswerState(0).selected.has(opt.value));
+      const targetSecId = selectedOpt ? resolveOptionTargetSection(selectedOpt, sec.id) : '';
+      const targetIdx = targetSecId ? SECTIONS.findIndex((s) => s.id === targetSecId) : -1;
+      if (targetIdx >= 0 && targetIdx !== activeSectionIndex) {
+        const sourceContext = stripAgentChoicesTag(lastMsg?.text || '').trim().slice(0, 1500);
+        const fullCrossMsg = sourceContext
+          ? `${msg}\n\n[Ngữ cảnh cần đồng bộ từ ${sec.num} (${sec.title})]:\n${sourceContext}`
+          : msg;
+        dismissCard();
+        pendingCrossSectionChoiceBySec[targetSecId] = { summary: msg, text: fullCrossMsg, fromSecId: sec.id };
+        await selectSection(targetIdx);
+        renderAgentChoiceCard();
+        return;
+      }
     }
     if (!isBatch && isUpdateChoice(msg)) {
       activeChoiceState.pendingConfirmText = msg;
@@ -2322,7 +2394,10 @@ function renderChatMessages() {
 
 // ── Remote turns: a turn sent from another tab / user / script ─
 // The server history is the truth: last message from the user = the agent is working.
+const REMOTE_PENDING_TIMEOUT_MS = 90_000;
 let remotePending = false;
+let remotePendingStartedAt = 0;
+let remotePendingTimedOutKey = '';
 const seenServerCount = {};
 
 async function watchServerTurn() {
@@ -2336,10 +2411,27 @@ async function watchServerTurn() {
   }
   const server = (res && res.messages) || [];
   const last = server[server.length - 1];
-  const pending = Boolean(last && last.sender === 'user');
+  const turnKey = `${sec.id}:${server.length}`;
+  let pending = Boolean(last && last.sender === 'user');
+  if (pending && last.timestamp) {
+    const parsedTs = Date.parse(last.timestamp);
+    if (!Number.isNaN(parsedTs) && Date.now() - parsedTs > REMOTE_PENDING_TIMEOUT_MS) {
+      pending = false;
+      remotePendingTimedOutKey = turnKey;
+    }
+  }
+  if (pending && remotePendingTimedOutKey === turnKey) {
+    pending = false;
+  }
+  if (pending && remotePendingStartedAt && Date.now() - remotePendingStartedAt > REMOTE_PENDING_TIMEOUT_MS) {
+    pending = false;
+    remotePendingTimedOutKey = turnKey;
+  }
   if (seenServerCount[sec.id] === undefined) seenServerCount[sec.id] = server.length;
   if (server.length !== seenServerCount[sec.id]) {
     seenServerCount[sec.id] = server.length;
+    remotePendingTimedOutKey = '';
+    remotePendingStartedAt = pending ? Date.now() : 0;
     chatHistories[sec.id] = server.map((m) => ({ sender: m.sender, text: m.text }));
     const reply = chatHistories[sec.id][chatHistories[sec.id].length - 1];
     remotePending = pending;
@@ -2360,6 +2452,12 @@ async function watchServerTurn() {
       /* next poll retries */
     }
     return;
+  }
+  if (pending && !remotePendingStartedAt && remotePendingTimedOutKey !== turnKey) {
+    remotePendingStartedAt = Date.now();
+  }
+  if (!pending) {
+    remotePendingStartedAt = 0;
   }
   if (pending !== remotePending) {
     remotePending = pending;

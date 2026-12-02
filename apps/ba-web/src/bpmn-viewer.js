@@ -71,9 +71,16 @@ function fitTaskLabel(name, width, height, measure) {
 function preparePreview(xml, showBranchLabels) {
   const preview = new DOMParser().parseFromString(xml, 'application/xml');
   const fullNames = new Map();
+  const docById = new Map();
   const conditions = new Map();
   const byId = new Map(Array.from(preview.getElementsByTagNameNS(BPMN_NS, '*'),
     element => [element.getAttribute('id'), element]));
+  for (const [id, element] of byId.entries()) {
+    if (!id) continue;
+    const docEl = element.getElementsByTagNameNS(BPMN_NS, 'documentation')[0];
+    const docText = docEl?.textContent?.trim();
+    if (docText) docById.set(id, docText);
+  }
   const changeName = (element, name) => {
     fullNames.set(element.getAttribute('id'), element.getAttribute('name'));
     if (name) element.setAttribute('name', name);
@@ -120,6 +127,7 @@ function preparePreview(xml, showBranchLabels) {
   return {
     previewXml: fullNames.size ? new XMLSerializer().serializeToString(preview) : xml,
     fullNames,
+    docById,
     conditions,
   };
 }
@@ -190,7 +198,7 @@ export async function renderBpmnDiagram(container, xml, {
   container.replaceChildren();
 
   try {
-    const { previewXml, fullNames, conditions } = preparePreview(ensureBpmnDi(xml, relayout), showBranchLabels);
+    const { previewXml, fullNames, docById, conditions } = preparePreview(ensureBpmnDi(xml, relayout), showBranchLabels);
     if (gen !== importGen) return;
 
     const instance = new NavigatedViewer({ container });
@@ -198,10 +206,50 @@ export async function renderBpmnDiagram(container, xml, {
     await instance.importXML(previewXml);
     if (gen !== importGen || viewer !== instance) return;
 
+    const tooltip = document.createElement('div');
+    tooltip.className = 'bpmn-hover-tooltip';
+    tooltip.hidden = true;
+    if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
+    container.appendChild(tooltip);
+
+    const describeElement = (selected) => {
+      if (!selected) return '';
+      const title = String(fullNames.get(selected.id) || selected.businessObject?.name || '').trim();
+      const doc = String(
+        docById.get(selected.id)
+        || selected.businessObject?.documentation?.[0]?.text
+        || ''
+      ).trim();
+      if (doc && title && doc !== title && !doc.startsWith(title)) {
+        return `${title}\n${doc}`;
+      }
+      return doc || title;
+    };
+
+    instance.on('element.hover', ({ element }) => {
+      const selected = element.labelTarget || element;
+      const type = selected?.businessObject?.$type || '';
+      if (['bpmn:Process', 'bpmn:Collaboration', 'bpmn:Participant', 'bpmn:Lane'].includes(type)) {
+        tooltip.hidden = true;
+        return;
+      }
+      const details = describeElement(selected);
+      if (!details) {
+        tooltip.hidden = true;
+        return;
+      }
+      tooltip.textContent = details;
+      tooltip.hidden = false;
+    });
+    instance.on('element.out', () => {
+      tooltip.hidden = true;
+    });
+
     if (selectionDetails) {
+      selectionDetails.style.whiteSpace = 'pre-line';
       instance.on('element.click', ({ element }) => {
         const selected = element.labelTarget || element;
-        selectionDetails.textContent = fullNames.get(selected.id) || selected.businessObject?.name || '';
+        selectionDetails.textContent = describeElement(selected);
       });
       labelExtent = placeBpmnPreviewLabels(instance, conditions, transitions, selectionDetails, branchList);
     }

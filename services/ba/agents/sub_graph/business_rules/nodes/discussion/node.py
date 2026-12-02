@@ -6,7 +6,10 @@ from google.adk.agents import LlmAgent
 
 from callbacks.filter_history import create_history_filter
 from config.model_config import base_model
-from agents.sub_graph.shared.choices_prompt import USER_CHOICES_INSTRUCTION
+from agents.sub_graph.shared.choices_prompt import (
+    USER_CHOICES_INSTRUCTION,
+    ensure_choice_card_after_model,
+)
 
 from .callback import br_discussion_inject_callback
 
@@ -29,4 +32,5 @@ def create_br_discussion_node():
             create_history_filter(visible_authors=["br_discussion"], max_turns=3),
             br_discussion_inject_callback,
         ],
+        after_model_callback=ensure_choice_card_after_model,
     )

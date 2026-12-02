@@ -20,25 +20,53 @@ export function createBpmnStoryViews(xml, stories) {
     label: el.getAttribute('name') || '',
   }));
   const outgoing = new Map();
+  const edgeTargetByLabel = new Map();
   for (const edge of edges) {
     if (!outgoing.has(edge.from)) outgoing.set(edge.from, []);
     outgoing.get(edge.from).push(edge);
+    const labelKey = edge.label.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-');
+    if (labelKey && !edgeTargetByLabel.has(labelKey)) edgeTargetByLabel.set(labelKey, edge.to);
+  }
+
+  function resolveRefToNodeId(rawRef) {
+    const cleaned = String(rawRef || '').trim();
+    if (!cleaned) return '';
+    if (nodes.has(cleaned)) return cleaned;
+    const step = cleaned.match(/^Step[\s_-]+0*(\d+)$/i);
+    if (step) {
+      const id = `Task_${step[1]}`;
+      return nodes.has(id) ? id : `Task_${step[1].padStart(2, '0')}`;
+    }
+    const labelKey = cleaned.toUpperCase().replace(/[^A-Z0-9]+/g, '-');
+    if (edgeTargetByLabel.has(labelKey)) return edgeTargetByLabel.get(labelKey);
+    const alt = cleaned.match(/^AF[\s_-]*0*(\d+)$/i);
+    if (alt) {
+      const id = `Task_Alternative_${Number(alt[1])}`;
+      if (nodes.has(id)) return id;
+    }
+    const exc = cleaned.match(/^E(?:X)?[\s_-]*0*(\d+)$/i);
+    if (exc) {
+      const id = `Task_Exception_${Number(exc[1])}`;
+      if (nodes.has(id)) return id;
+    }
+    const es = cleaned.match(/^ES[\s_-]*0*(\d+)$/i);
+    if (es) {
+      for (const cand of [`EndEvent_ES_${es[1].padStart(2, '0')}`, `EndEvent_ES_${Number(es[1])}`]) {
+        if (nodes.has(cand)) return cand;
+      }
+    }
+    return cleaned;
   }
 
   const views = [];
   const seen = new Set();
   for (const story of stories) {
     if (!story?.id || seen.has(story.id) || !Array.isArray(story.bpmn_node_ids)) continue;
-    const refs = story.bpmn_node_ids.map(ref => {
-      const step = String(ref).trim().match(/^Step[\s_-]+0*(\d+)$/i);
-      if (!step) return String(ref).trim();
-      const id = `Task_${step[1]}`;
-      return nodes.has(id) ? id : `Task_${step[1].padStart(2, '0')}`;
-    });
+    const refs = story.bpmn_node_ids.map(resolveRefToNodeId).filter(id => nodes.has(id));
     const tasks = new Set(refs.filter(id => /task$|activity$|subprocess$/i.test(nodes.get(id)?.localName || '')));
     if (!tasks.size) continue;
     seen.add(story.id);
-    const included = new Set(tasks);
+    const included = new Set([...tasks, ...refs.filter(id => nodes.get(id)?.localName === 'endEvent')]);
     for (const id of tasks) {
       for (const edge of outgoing.get(id) || []) {
         if (/Gateway$/.test(nodes.get(edge.to)?.localName || '')) included.add(edge.to);

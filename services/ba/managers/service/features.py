@@ -798,7 +798,27 @@ async def get_chat_history(
                 messages.append(ChatMessageItem(sender="user", text=pending_user))
                 pending_user = None
                 pending_section = None
-            messages.append(ChatMessageItem(sender="agent", text=full_text))
+            from agents.sub_graph.shared.choices_prompt import sanitize_agent_choice_cards
+
+            session_state = dict(session.state) if session is not None else {}
+            sections_status = session_state.get("sections_status") or {}
+            last_val = session_state.get("last_validation") or {}
+            has_failed_val = str(last_val.get("status") or "").lower() == "failed"
+            sec_completed = bool(
+                message_section
+                and str(sections_status.get(message_section) or "").lower() == "completed"
+                and not has_failed_val
+            )
+            messages.append(
+                ChatMessageItem(
+                    sender="agent",
+                    text=sanitize_agent_choice_cards(
+                        full_text,
+                        active_section=message_section,
+                        section_completed=sec_completed,
+                    ),
+                )
+            )
 
     # Keep the last user turn even when the agent/API errored before a reply.
     # Otherwise a failed turn drops that message (and a reload looks like a wipe).
