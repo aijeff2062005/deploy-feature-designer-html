@@ -929,3 +929,68 @@ def test_open_questions_route_applies_resolutions_once_in_dispatch() -> None:
     assert ctx.state["open_questions"][0]["status"] == "resolved"
     assert ctx.state["open_questions"][0]["answer"] == "Dùng SSO nội bộ."
     assert ctx.state["_oq_user_explicit_answer_ids"] == ["OQ-001"]
+
+
+def test_internal_start_skips_auto_extraction_and_oq_detection() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.ba_agent.constants import INTERNAL_START_TOKEN
+    from agents.sub_graph.feature_definition.nodes.extractor.callback import (
+        fd_extractor_inject_callback,
+        fd_merge_callback,
+    )
+    from agents.sub_graph.feature_definition.nodes.oq_asm_detector.callback import (
+        oq_asm_inject_context_callback,
+    )
+
+    msg = f"{INTERNAL_START_TOKEN}\nBegin Feature Definition analysis..."
+    ctx = SimpleNamespace(
+        state={
+            "active_section": "feature_definition",
+            "feature_description": "Cho phép cư dân đăng nhập và xem hóa đơn.",
+            "artifacts": {"feature_definition": {}},
+            "open_questions": [],
+            "assumptions": [],
+        },
+        user_content=types.Content(role="user", parts=[types.Part(text=msg)]),
+    )
+    req = SimpleNamespace(
+        contents=[types.Content(role="user", parts=[types.Part(text=msg)])],
+        config=types.GenerateContentConfig(),
+    )
+
+    fd_resp = asyncio.run(fd_extractor_inject_callback(ctx, req))
+    assert fd_resp is not None
+    asyncio.run(fd_merge_callback(ctx, fd_resp))
+    fd_art = ctx.state["artifacts"]["feature_definition"]
+    assert fd_art["goal"] == ""
+    assert fd_art["actors"] == []
+    assert fd_art["scope_in"] == []
+    assert fd_art["scope_out"] == []
+
+    oq_resp = asyncio.run(oq_asm_inject_context_callback(ctx, req))
+    assert oq_resp is not None
+
+
+def test_ensure_confirmation_choice_card_ignores_open_edit_invitation() -> None:
+    from agents.sub_graph.shared.choices_prompt import ensure_confirmation_choice_card
+
+    text = (
+        "Hoặc bạn có muốn điều chỉnh bất kỳ chi tiết nào trong 4 màn hình trên "
+        "(ví dụ: thêm/bớt trường nhập liệu, sửa logic lỗi, hoặc thay đổi luồng điều hướng) trước khi chốt?"
+    )
+    out = ensure_confirmation_choice_card(text, active_section="feature_definition")
+    assert "AGENT_CHOICES_JSON" not in out
+    assert "Đồng ý: Hoặc bạn có muốn" not in out
+
+    from agents.sub_graph.shared.choices_prompt import sanitize_agent_choice_cards
+    stale_saved = (
+        f"{text}\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"feature_definition",'
+        f'"question":"{text}","multi":false,'
+        f'"options":[{{"label":"Đồng ý: {text}","value":"x"}},{{"label":"Chưa áp dụng","value":"y"}}]}} -->'
+    )
+    assert "AGENT_CHOICES_JSON" not in sanitize_agent_choice_cards(
+        stale_saved, active_section="feature_definition"
+    )

@@ -1,8 +1,9 @@
 # FEATURE DEFINITION EXTRACTION AGENT INSTRUCTION
 
-## PROJECT WIKI REUSE (during internal feature start)
-- The injected `USER-PROVIDED FEATURE BRIEF` is the user's initial description, and may be extracted as user-provided evidence. The injected `PROJECT MEMORY` and full `APPROVED WIKI` source bodies contain approved evidence. The system may send an internal start signal before the user types; inspect both the brief and approved sources, then seed only applicable, evidence-backed facts into blank Feature Definition fields.
-- Decide whether each fact is genuinely project-wide or directly applies to this feature. A repeated actor is not automatically global, and a similar feature is not automatically a predecessor. Reuse only when the source or project context supports applicability; preserve the exact approved value and cite the source in your accompanying discussion response.
+## PROJECT WIKI & BRIEF EXTRACTION RULES
+- On internal feature start (`__INTERNAL_BA_START__`), NEVER auto-seed `USER-PROVIDED FEATURE BRIEF` or `APPROVED WIKI` into `feature_definition` before the user reviews and confirms. The discussion agent reads the brief and proposes draft values first.
+- When the user confirms/accepts a suggestion proposed by `fd_discussion` (e.g., "Đồng ý", "Áp dụng đề xuất", "Chốt như gợi ý") or states explicit requirements, extract the confirmed values from `fd_discussion`'s proposal, `USER-PROVIDED FEATURE BRIEF`, and applicable `APPROVED WIKI` sources into `feature_definition`.
+- Decide whether each fact is genuinely project-wide or directly applies to this feature. A repeated actor is not automatically global, and a similar feature is not automatically a predecessor. Reuse only when the source or project context supports applicability; preserve the exact approved value.
 - Never transfer feature-specific scope, rules, actors, or outcomes just because they appear in another feature. If applicability is uncertain, leave the field empty and let the discussion agent ask a focused question.
 - On normal user turns, retain the existing extraction contract: only apply user-confirmed changes and preserve unmentioned artifact fields.
 

@@ -1203,6 +1203,37 @@ def assemble_flow_graph(
                 else:
                     _add_edge(row["_node_id"], _implicit_end(f"Alternative_{branch_id}", branch_id, row.get("_lane") or first_lane))
 
+    # Collapse degenerate gateways that ended up with only 1 outgoing edge
+    # (e.g., LLM marked Gateway=XOR on a sequential or terminal step).
+    out_edges: dict[str, list[dict[str, str]]] = {}
+    in_edges: dict[str, list[dict[str, str]]] = {}
+    for edge in edges:
+        out_edges.setdefault(edge["source"], []).append(edge)
+        in_edges.setdefault(edge["target"], []).append(edge)
+    collapsed_gateways: set[str] = set()
+    for node in nodes:
+        if node.get("kind") != "gateway":
+            continue
+        gw_id = node["id"]
+        outs = out_edges.get(gw_id, [])
+        ins = in_edges.get(gw_id, [])
+        if len(outs) == 1 and ins:
+            target = outs[0]["target"]
+            out_name = outs[0].get("name", "")
+            for in_edge in ins:
+                _add_edge(in_edge["source"], target, in_edge.get("name", "") or out_name)
+            collapsed_gateways.add(gw_id)
+    if collapsed_gateways:
+        nodes = [node for node in nodes if node["id"] not in collapsed_gateways]
+        edges = [
+            edge
+            for edge in edges
+            if edge["source"] not in collapsed_gateways and edge["target"] not in collapsed_gateways
+        ]
+        layout = [item for item in layout if item[0] not in collapsed_gateways]
+        for gw_id in collapsed_gateways:
+            lane_of.pop(gw_id, None)
+
     title = feature_title or artifact_id
     if story_id:
         title = f"{title} ({story_id})"
@@ -1324,6 +1355,12 @@ def workflow_connection_issues(workflow_md: str) -> list[str]:
         for row in alternatives
         for ref in _referenced_ids(row.get("action", ""), "AF")
     }
+    downstream_af_source_refs: set[str] = {
+        ref.casefold()
+        for row in alternatives
+        for ref in _referenced_ids(row.get("source_ref") or "", "AF")
+        if ref.casefold() != str(row.get("id") or "").strip().casefold()
+    }
 
     grouped_alternatives: dict[str, list[dict[str, str]]] = {}
     for row in alternatives:
@@ -1359,6 +1396,7 @@ def workflow_connection_issues(workflow_md: str) -> list[str]:
             or _referenced_ids(last_action, "EX")
             or _referenced_ids(last_action, "E")
             or branch_key in end_state_ref_ids
+            or branch_key in downstream_af_source_refs
         )
         if not has_destination:
             issues.append(f"The last {branch_id} action has no explicit Step/AF/EX/ES destination.")

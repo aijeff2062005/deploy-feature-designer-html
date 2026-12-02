@@ -77,7 +77,13 @@ export function resolveOptionTargetSection(opt, activeSection) {
   return '';
 }
 
-const FORBIDDEN_CHOICE_TOPIC_RE = /(\boq-\d+\b|open\s*question|câu hỏi tồn đọng|validate|export|xuất tài liệu|preview\s*bpmn|sơ đồ bpmn|chuyển sang section|sang sec-)/i;
+const NEXT_SECTION_NAV_RE = /(?:chuyển(?:\s+(?:sang|qua|tiếp))?\s+(?:phần|bước|mục|sec(?:tion)?)\s+(?:tiếp\s+theo|kế\s+tiếp)|(?:sang|tới|đến)\s+(?:phần|bước|mục)\s+(?:tiếp\s+theo|kế\s+tiếp))/i;
+
+export function isNextSectionNavigationChoice(text) {
+  return NEXT_SECTION_NAV_RE.test(String(text || '').trim());
+}
+
+const FORBIDDEN_CHOICE_TOPIC_RE = /(\boq-\d+\b|open\s*question|câu hỏi tồn đọng|validate|export|xuất tài liệu|preview\s*bpmn|sơ đồ bpmn|chuyển sang section|sang sec-|chuyển(?:\s+(?:sang|qua))?\s+(?:phần|bước|mục)\s+(?:tiếp\s+theo|kế\s+tiếp))/i;
 
 function isForbiddenChoiceItem(item, context = {}) {
   if (!item) return true;

@@ -11,6 +11,7 @@ from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
+from agents.ba_agent.constants import INTERNAL_START_TOKEN
 from agents.sub_graph.feature_definition.schemas import (
     OQASMDetectionData,
     OQFollowThroughData,
@@ -282,7 +283,10 @@ async def oq_asm_merge_callback(
 
 
 def should_skip_oq_asm_detection(user_message: str, state: dict[str, Any]) -> bool:
-    """Return True for short confirmation replies that carry no OQ/ASM signals."""
+    """Return True for internal start or short confirmation replies with no OQ/ASM signals."""
+    text = (user_message or "").strip()
+    if text.startswith(INTERNAL_START_TOKEN):
+        return True
     if state.get("active_section") == "open_questions":
         return False
     if any(
@@ -291,7 +295,6 @@ def should_skip_oq_asm_detection(user_message: str, state: dict[str, Any]) -> bo
         if isinstance(item, dict)
     ):
         return False
-    text = (user_message or "").strip()
     if not text or len(text) > OQ_SKIP_MAX_CONFIRM_CHARS:
         return False
     if _OQ_SIGNAL_RE.search(text):

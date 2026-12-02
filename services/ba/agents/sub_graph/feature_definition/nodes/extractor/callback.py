@@ -7,7 +7,9 @@ import json
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
+from google.genai import types
 
+from agents.ba_agent.constants import INTERNAL_START_TOKEN
 from agents.sub_graph.feature_definition.schemas import FeatureDefinitionData
 from callbacks.inject_context import insert_context
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
@@ -75,10 +77,28 @@ async def fd_merge_callback(
 async def fd_extractor_inject_callback(
     callback_context: CallbackContext,
     llm_request: LlmRequest,
-) -> None:
+) -> LlmResponse | None:
     """
     Inject current Feature Definition current artifact into context.
     """
+    content = getattr(callback_context, "user_content", None)
+    parts = getattr(content, "parts", None) or []
+    user_text = "\n".join(str(getattr(part, "text", "") or "") for part in parts).strip()
+    if user_text.lstrip().startswith(INTERNAL_START_TOKEN):
+        logger.info(
+            "fd_extractor_inject_callback: skipping auto-extraction on internal start so discussion can propose first"
+        )
+        return LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        text='{"goal":"","actors":null,"scope_in":null,"scope_out":null,"screen_specs":null,"continuity":null}'
+                    )
+                ],
+            )
+        )
+
     state = callback_context.state
     artifacts = state.get("artifacts", {}).get("feature_definition", {})
 

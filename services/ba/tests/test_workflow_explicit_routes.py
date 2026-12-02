@@ -194,3 +194,49 @@ def test_exception_source_inferred_from_alternative_flow():
     graph = assemble_flow_graph(feature_title="Billing", workflow_md=md)
     edge_pairs = {(e["source"], e["target"]) for e in graph["edges"]}
     assert ("Task_Alternative_1", "Task_Exception_1") in edge_pairs
+
+
+def test_chained_alternative_flows_via_source_step_have_valid_destinations():
+    md = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-GUEST | Nhập SĐT và mật khẩu. | BR-01 | XOR |
+| Step 2 | ACT-SYS | Xác thực và hoàn tất. | BR-01 | None -> ES-01 |
+
+## Alternative Flows
+| ID | Source Step | Branch Condition | Target |
+|---|---|---|---|
+| AF-01 | Step 1 | Nhấn liên kết Đăng ký hội viên | Mở màn hình đăng ký |
+| AF-02 | AF-01 | Nhấn nút Tạo tài khoản | Hệ thống xử lý đăng ký |
+| AF-03 | AF-02 | Hoàn tất tạo tài khoản hợp lệ | Quay về đăng nhập |
+
+## Exception Flows
+| ID | Source Step | Branch Condition | Handling | Target | BR |
+|---|---|---|---|---|---|
+| E-01 | Step 2 | Sai mật khẩu | Báo lỗi | Step 1 | BR-01 |
+| E-02 | AF-02 | SĐT đã tồn tại | Báo lỗi | AF-01 | BR-02 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 2 | Thành công | Đăng nhập thành công |
+| ES-02 | AF-03 | Hoàn tất tạo tài khoản hợp lệ | Quay về đăng nhập |
+"""
+    assert workflow_connection_issues(md) == []
+
+
+def test_single_outgoing_xor_gateway_on_final_step_is_collapsed():
+    md = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-MEMBER | Mở màn hình chính. | BR-01 | None |
+| Step 2 | ACT-SYS | Xác nhận hoàn tất và bàn giao. | BR-01 | XOR |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 2 | Hoàn tất quy trình | Bàn giao thành công |
+"""
+    assert workflow_connection_issues(md) == []
+    graph = assemble_flow_graph(feature_title="Single Outgoing Gateway", workflow_md=md)
+    assert not any(node.get("kind") == "gateway" for node in graph["nodes"])

@@ -52,11 +52,19 @@ _ARTIFACT_ACTION_RE = re.compile(
     re.I,
 )
 _FORBIDDEN_CHOICE_TOPIC_RE = re.compile(
-    r"(\boq(?:-\d+)?\b|open questions?|câu hỏi tồn đọng|câu hỏi mở|\bvalidate\b|export|xuất tài liệu|preview bpmn|sơ đồ bpmn|chuyển(?:\s+(?:sang|qua|về))?\s+(?:section|sec[-\s]?\d+|user\s*stor(?:y|ies)|workflow|business\s*rules?|feature\s*definition)|sang\s+(?:sec[-\s]?\d+|user\s*stor(?:y|ies)))",
+    r"(\boq(?:-\d+)?\b|open questions?|câu hỏi tồn đọng|câu hỏi mở|\bvalidate\b|export|xuất tài liệu|preview bpmn|sơ đồ bpmn|chuyển(?:\s+(?:sang|qua|về))?\s+(?:section|sec[-\s]?\d+|user\s*stor(?:y|ies)|workflow|business\s*rules?|feature\s*definition)|sang\s+(?:sec[-\s]?\d+|user\s*stor(?:y|ies))|chuyển(?:\s+(?:sang|qua))?\s+(?:phần|bước|mục)\s+(?:tiếp\s+theo|kế\s+tiếp))",
     re.I,
 )
 _LEADING_CONFIRM_RE = re.compile(
-    r"^(?:vậy\s+|như vậy\s+|nếu đồng ý[,:\s]+)?(?:bạn có muốn(?:\s+(?:tôi|mình|em|agent))?|bạn xác nhận(?:\s+(?:muốn|cho))?|tôi có thể|mình có thể|có cần(?:\s+(?:tôi|mình))?)\s+",
+    r"^(?:(?:hoặc|hay|vậy|như vậy|nếu đồng ý)[,:\s]+)*(?:bạn có muốn(?:\s+(?:tôi|mình|em|agent))?|bạn xác nhận(?:\s+(?:muốn|cho))?|tôi có thể|mình có thể|có cần(?:\s+(?:tôi|mình))?)\s+",
+    re.I,
+)
+_OPEN_EDIT_INVITATION_RE = re.compile(
+    r"(?:có muốn|muốn)\s+(?:điều chỉnh|chỉnh sửa|sửa|thay đổi|thêm|bớt)\b[^?]{0,120}(?:nào|gì|không|trước khi)",
+    re.I,
+)
+_SAVE_APPLY_ACTION_RE = re.compile(
+    r"\b(?:lưu|áp dụng|cập nhật|đồng bộ|ghi nhận)\b",
     re.I,
 )
 _TRAILING_CONFIRM_RE = re.compile(r"(?:\s+(?:không|chưa|nhé|nha|chứ|ạ))*\s*\?+\s*$", re.I)
@@ -114,11 +122,18 @@ def _is_forbidden_choice_block(
             return True
         if section_completed and kind != "confirm_update":
             return True
-        if _FORBIDDEN_CHOICE_TOPIC_RE.search(str(q.get("question") or "")):
+        q_text = str(q.get("question") or "")
+        if _FORBIDDEN_CHOICE_TOPIC_RE.search(q_text):
+            return True
+        if _OPEN_EDIT_INVITATION_RE.search(q_text) and not _SAVE_APPLY_ACTION_RE.search(q_text):
             return True
         opts = [o for o in (q.get("options") or []) if isinstance(o, dict)]
         if opts and any(
             _FORBIDDEN_CHOICE_TOPIC_RE.search(f"{o.get('label', '')} {o.get('value', '')}")
+            or (
+                str(o.get("label") or "").startswith("Đồng ý:")
+                and _CONFIRM_FRAMING_RE.search(str(o.get("label") or ""))
+            )
             for o in opts
         ):
             return True
@@ -185,10 +200,12 @@ def ensure_confirmation_choice_card(
         return raw
     if _FORBIDDEN_CHOICE_TOPIC_RE.search(question):
         return raw
+    if _OPEN_EDIT_INVITATION_RE.search(question) and not _SAVE_APPLY_ACTION_RE.search(question):
+        return raw
 
     action = _LEADING_CONFIRM_RE.sub("", question).strip()
     action = _TRAILING_CONFIRM_RE.sub("", action).strip(" .,:;")
-    if len(action) < 6:
+    if len(action) < 6 or _CONFIRM_FRAMING_RE.match(action):
         return raw
 
     label_action = action[0].upper() + action[1:] if len(action) > 1 else action.upper()

@@ -22,7 +22,7 @@ Trong mỗi lượt, bạn sẽ nhận được các khối thông tin được 
 ## 0. APPROVED WIKI (already agreed)
 - Approved Wiki sources are scoped to this project; drafts are excluded.
 - Read the sources and decide which facts are truly project-wide or directly apply to this feature.
-- Reuse evidence-backed applicable facts without asking BA to repeat them. Cite the source in your reply and update the artifact when applicability is clear.
+- Reuse evidence-backed applicable facts without asking BA to repeat them. Cite the source in your reply and propose them clearly for the user to confirm before treating them as saved in `CURRENT ARTIFACT DATA`.
 - Similarity or frequency alone does not prove applicability. Do not copy feature-specific actors, scope, rules, or outcomes without evidence.
 - If sources conflict or applicability is uncertain, leave the field empty and ask BA one focused question. Do not announce that no context was found; ask naturally about unresolved requirements.
 - Agents never approve or ingest Wiki content.

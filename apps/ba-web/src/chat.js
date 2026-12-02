@@ -13,7 +13,7 @@ import { isEmbedded } from './platform.js';
 import { sendChatMessage, reconcileContinuity, getFeature, getChatHistory, exportFeature, exportAndOpenDesigner, getFeatureWikiPreview, getFeatureDocuments, downloadBpmn, saveTouchpoints } from './api.js';
 import { initColumnResize } from './column-resize.js';
 import { escapeHtml, formatChatMarkdown } from './markdown.js';
-import { extractAgentChoices, extractFeedbackFixChoices, formatBatchSubmission, formatChoiceSubmission, isLocalDismissChoice, isProceduralChoicePrompt, isUpdateChoice, resolveOptionTargetSection, stripAgentChoicesTag } from './agent-choices.js';
+import { extractAgentChoices, extractFeedbackFixChoices, formatBatchSubmission, formatChoiceSubmission, isLocalDismissChoice, isNextSectionNavigationChoice, isProceduralChoicePrompt, isUpdateChoice, resolveOptionTargetSection, stripAgentChoicesTag } from './agent-choices.js';
 import { buildAgentFixPrompt, groupValidationFindings } from './validation-fix.js';
 import { destroyBpmnPreview, fitBpmnPreview, renderBpmnDiagram, resizeBpmnPreview } from './bpmn-viewer.js';
 import { createBpmnStoryViews } from './bpmn-story-views.js';
@@ -1603,6 +1603,9 @@ function renderSectionList() {
   SECTIONS.forEach((sec, idx) => {
     const state = sectionStates[sec.id];
     const isActive = idx === activeSectionIndex;
+    if (sec.id === 'open_questions' && (!Array.isArray(openQuestions) || openQuestions.length === 0) && !isActive) {
+      return;
+    }
     if (sec.id === 'assumptions' && (!Array.isArray(assumptions) || assumptions.length === 0) && !isActive) {
       return;
     }
@@ -1867,6 +1870,7 @@ function renderAgentChoiceCard() {
 
   const crossDraft = pendingCrossSectionChoiceBySec[sec.id];
   if (crossDraft) {
+    const originSec = crossDraft.fromSecId ? SECTIONS.find((s) => s.id === crossDraft.fromSecId) : null;
     card.hidden = false;
     card.classList.remove('is-multi', 'is-minimized');
     card.classList.add('is-single');
@@ -1883,7 +1887,7 @@ function renderAgentChoiceCard() {
       <div class="agent-choice-list" role="radiogroup">
         <button type="button" class="agent-choice-opt" data-cross-action="apply">
           <span class="agent-choice-num">1</span>
-          <span class="agent-choice-label">Áp dụng ngay tại ${escapeHtml(sec.num)}</span>
+          <span class="agent-choice-label">Áp dụng tại ${escapeHtml(sec.num)}${originSec ? ` &amp; tự đồng bộ lại ${escapeHtml(originSec.num)}` : ''}</span>
           <span class="agent-choice-badge">Đề xuất</span>
         </button>
         <button type="button" class="agent-choice-opt" data-cross-action="edit">
@@ -1900,9 +1904,10 @@ function renderAgentChoiceCard() {
     card.querySelector('.agent-choice-close')?.addEventListener('click', clearCross);
     card.querySelector('[data-cross-action="apply"]')?.addEventListener('click', () => {
       const text = crossDraft.text;
+      const returnSecId = crossDraft.fromSecId || '';
       clearCross();
       chatInput.value = text;
-      void handleSendWithAction(null, { fromChoiceCard: true });
+      void handleSendWithAction(null, { fromChoiceCard: true, returnToSecId: returnSecId });
     });
     card.querySelector('[data-cross-action="edit"]')?.addEventListener('click', () => {
       const text = crossDraft.text;
@@ -2136,6 +2141,15 @@ function renderAgentChoiceCard() {
     }
     if (!isBatch) {
       const selectedOpt = singlePrompt.options.find((opt) => getChoiceAnswerState(0).selected.has(opt.value));
+      if (isNextSectionNavigationChoice(`${selectedOpt?.label || ''} ${msg}`)) {
+        const nextIdx = activeSectionIndex + 1;
+        const nextSec = nextIdx < SECTIONS.length ? SECTIONS[nextIdx] : null;
+        if (nextSec && sectionStates[nextSec.id]?.status !== 'locked') {
+          dismissCard();
+          await selectSection(nextIdx);
+          return;
+        }
+      }
       const targetSecId = selectedOpt ? resolveOptionTargetSection(selectedOpt, sec.id) : '';
       const targetIdx = targetSecId ? SECTIONS.findIndex((s) => s.id === targetSecId) : -1;
       if (targetIdx >= 0 && targetIdx !== activeSectionIndex) {
@@ -3368,7 +3382,7 @@ async function refreshFeatureState() {
   updateGlobalProgress();
 }
 
-async function handleSendWithAction(action = null, { internalStart = false, fromChoiceCard = false } = {}) {
+async function handleSendWithAction(action = null, { internalStart = false, fromChoiceCard = false, returnToSecId = '' } = {}) {
   const text = internalStart ? '__INTERNAL_BA_START__' : chatInput.value.trim();
   if (!text || isSending) return;
   if (isChatFrozen() && action !== 'validate') return;
@@ -3414,6 +3428,7 @@ async function handleSendWithAction(action = null, { internalStart = false, from
   receivedStateUpdate = false;
 
   let currentAgentMsg = null;
+  let shouldAutoReturnSync = false;
   try {
     await sendChatMessage(sessionId, fullPayloadText, sec.id, { action, assets: referenceAssets, internalStart, signal: activeChatAbortController?.signal }, {
       onProgress: (p) => {
@@ -3448,7 +3463,11 @@ async function handleSendWithAction(action = null, { internalStart = false, from
         } catch (err) {
           console.warn('getFeature after chat failed:', err);
         }
-        followAgentToNextSection(sec.id, wasCompleted);
+        if (returnToSecId && returnToSecId !== sec.id) {
+          shouldAutoReturnSync = true;
+        } else {
+          followAgentToNextSection(sec.id, wasCompleted);
+        }
         if (action === 'validate') {
           try {
             if (!lastValidation || !lastValidation.agent_response) {
@@ -3522,6 +3541,17 @@ async function handleSendWithAction(action = null, { internalStart = false, from
     syncControlButtons();
     renderSectionActionBar();
     renderAgentChoiceCard();
+    if (shouldAutoReturnSync && returnToSecId) {
+      const originIdx = SECTIONS.findIndex((s) => s.id === returnToSecId);
+      if (originIdx >= 0) {
+        const originSec = SECTIONS[originIdx];
+        setTimeout(async () => {
+          await selectSection(originIdx);
+          chatInput.value = `Đã cập nhật xong ${sec.num} (${sec.title}) theo thống nhất. Hãy đồng bộ lại ${originSec.num} (${originSec.title}) cho khớp hoàn toàn với ${sec.num} mới.`;
+          void handleSendWithAction(null, { fromChoiceCard: true });
+        }, 0);
+      }
+    }
   }
 }
 

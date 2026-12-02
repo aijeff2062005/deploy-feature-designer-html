@@ -15,6 +15,7 @@ from google.genai import types
 
 from agents.ba_agent.constants import (
     DEFAULT_SECTION,
+    INTERNAL_START_TOKEN,
     SECTION_OPEN_QUESTIONS,
     STATE_ACTIVE_SECTION,
     STATE_TICKET_TYPE,
@@ -35,10 +36,10 @@ from managers.service.state_helpers import (
 from utils import logging
 
 logger = logging()
-INTERNAL_START_TOKEN = "__INTERNAL_BA_START__"
 INTERNAL_START_PROMPT = (
-    "Begin the Feature Definition analysis using the user-provided feature brief and the injected approved Project Wiki and project-memory sources. "
-    "Decide which facts are truly project-wide or directly applicable, reuse those with their source, and ask only focused questions for unresolved requirements. "
+    "Read the user-provided feature brief and any injected approved Project Wiki or project-memory sources, "
+    "then present a clear, structured suggestion/proposal for Feature Definition (Goal, Actors, Scope In, Scope Out, and Continuity if applicable) for the user to review. "
+    "Do NOT assume or claim that these suggested fields have already been saved into CURRENT ARTIFACT DATA — ask the user to confirm (e.g. apply the proposal) or adjust them, and ask only focused questions for any unclear or missing details. "
     "Do not mention that no context was found and do not invent applicability."
 )
 
