@@ -97,6 +97,12 @@ async def list_screens(request: Request, session_id: UUID) -> list[ScreenView]:
     return await request.app.state.store.list_screens(session_id)
 
 
+@router.get("/sessions/{session_id}/pending-screen-edit-proposals")
+async def pending_screen_edit_proposals(request: Request, session_id: UUID) -> list[dict[str, str]]:
+    await _session(request, session_id)
+    return await request.app.state.store.list_pending_screen_edit_proposals(session_id)
+
+
 @router.get("/sessions/{session_id}/screens/{screen_id}", response_model=ScreenView)
 async def get_screen(request: Request, session_id: UUID, screen_id: str, version: int | None = None) -> ScreenView:
     return await _screen(request, session_id, screen_id, version)

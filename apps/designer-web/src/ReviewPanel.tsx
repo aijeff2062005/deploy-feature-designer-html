@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, canvasUrl } from "./api";
+import type { PendingScreenEditProposal } from "./api";
+import { PendingScreenEditsDialog } from "./PendingScreenEditsDialog";
 import type { Run, RunArtifacts, Screen, ScreenSpec } from "./types";
 
 interface Props {
@@ -34,6 +36,8 @@ export function ReviewPanel({ run, sessionId, artifacts, screensVersion, onRevie
     const [feedback, setFeedback] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [screens, setScreens] = useState<Screen[]>([]);
+    const [pendingEditProposals, setPendingEditProposals] = useState<PendingScreenEditProposal[]>([]);
+    const [pendingEditsCheckError, setPendingEditsCheckError] = useState("");
 
     const spec = run?.specification?.schema_version === "html-1" ? run.specification : undefined;
     const specScreens: ScreenSpec[] = spec?.screens ?? [];
@@ -59,8 +63,34 @@ export function ReviewPanel({ run, sessionId, artifacts, screensVersion, onRevie
     const submit = async (decision: "approved" | "changes_requested") => {
         setSubmitting(true);
         try {
+            if (decision === "approved" && run?.stage === "review_final") {
+                if (!sessionId) {
+                    setPendingEditsCheckError("Không xác định được feature để kiểm tra các chỉnh sửa đang chờ.");
+                    return;
+                }
+                setPendingEditsCheckError("");
+                try {
+                    const proposals = await api.pendingScreenEditProposals(sessionId);
+                    if (proposals.length) {
+                        setPendingEditProposals(proposals);
+                        return;
+                    }
+                } catch {
+                    setPendingEditsCheckError("Không thể kiểm tra các chỉnh sửa đang chờ. Hãy thử lại trước khi duyệt thiết kế.");
+                    return;
+                }
+            }
             await onReview(decision, feedback);
             setFeedback("");
+        } catch (error) {
+            if ((error as Error & { code?: string }).code === "SCREEN_EDIT_PROPOSALS_PENDING" && sessionId) {
+                const proposals = await api.pendingScreenEditProposals(sessionId).catch(() => []);
+                if (proposals.length) {
+                    setPendingEditProposals(proposals);
+                    return;
+                }
+            }
+            throw error;
         } finally {
             setSubmitting(false);
         }
@@ -172,6 +202,7 @@ export function ReviewPanel({ run, sessionId, artifacts, screensVersion, onRevie
                     )}
                     {canReview && (
                         <div className="review-actions">
+                            {pendingEditsCheckError && <p className="pending-screen-edits-error" role="alert">{pendingEditsCheckError}</p>}
                             <textarea
                                 value={feedback}
                                 onChange={(e) => setFeedback(e.target.value)}
@@ -254,6 +285,14 @@ export function ReviewPanel({ run, sessionId, artifacts, screensVersion, onRevie
                     <pre className="json-view">{JSON.stringify(spec ?? run?.specification ?? {}, null, 2)}</pre>
                 </div>
             )}
+            <PendingScreenEditsDialog
+                proposals={pendingEditProposals}
+                onClose={() => setPendingEditProposals([])}
+                onOpenDesign={(screenId) => {
+                    setPendingEditProposals([]);
+                    onOpenCanvas(screenId);
+                }}
+            />
         </aside>
     );
 }

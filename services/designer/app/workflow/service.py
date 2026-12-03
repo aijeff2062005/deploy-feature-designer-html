@@ -344,6 +344,15 @@ class RunService:
         })
         if run.status != RunStatus.WAITING_REVIEW or run.stage != expected:
             raise AppError("REVIEW_NOT_EXPECTED", "Nothing to review", f"Run is {run.stage}/{run.status}.", 409)
+        if request.checkpoint == "final" and request.decision == "approved":
+            pending_edits = await self.store.list_pending_screen_edit_proposals(run.session_id)
+            if pending_edits:
+                raise AppError(
+                    "SCREEN_EDIT_PROPOSALS_PENDING",
+                    "Screen edits are still pending",
+                    "Apply or discard all pending screen edit proposals before approving this design.",
+                    409,
+                )
         preview = self.project_wiki_previews.get(run_id)
         if request.decision == "approved" and request.checkpoint == "final" and preview:
             current_wiki = await self.store.get_project_design_wiki(preview["project_id"])

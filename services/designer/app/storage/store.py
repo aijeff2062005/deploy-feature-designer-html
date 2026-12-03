@@ -281,6 +281,27 @@ class Store:
         )
         return [self._run_from_row(row) for row in rows]
 
+    async def list_pending_screen_edit_proposals(self, session_id: UUID) -> list[dict[str, str]]:
+        """Return unresolved per-screen edit candidates for a feature session."""
+        screens = await self.list_screens(session_id)
+        screen_names = {screen.id: screen.name for screen in screens}
+        proposals: list[dict[str, str]] = []
+        for run in await self.list_runs(session_id):
+            data = await self.get_run_data(run.id, run.revision, "screen_edit_candidates") or {}
+            if data.get("status") not in {"pending", "partially_resolved"}:
+                continue
+            html_by_screen = data.get("html_by_screen") or {}
+            statuses = data.get("screen_statuses") or {}
+            for screen_id, html in html_by_screen.items():
+                if not html or statuses.get(screen_id) in {"applied", "discarded"}:
+                    continue
+                proposals.append({
+                    "screen_id": str(screen_id),
+                    "screen_name": screen_names.get(str(screen_id), str(screen_id)),
+                    "run_id": str(run.id),
+                })
+        return proposals
+
     async def get_run(self, run_id: UUID) -> RunView | None:
         row = await self._fetchone("SELECT * FROM runs WHERE id = ?", (str(run_id),))
         return self._run_from_row(row) if row else None

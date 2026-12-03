@@ -19,6 +19,7 @@ async function failure(response: Response): Promise<Error> {
     const problem = (await response
         .json()
         .catch(() => ({ detail: response.statusText }))) as {
+        code?: string;
         detail?: string | { loc?: (string | number)[]; msg?: string }[] | { code?: string; message?: string };
         title?: string;
     };
@@ -36,7 +37,9 @@ async function failure(response: Response): Promise<Error> {
         : typeof detail === "object" && detail
           ? detail.message || problem.title || "Request failed"
           : detail || problem.title || "Request failed";
-    return new Error(message);
+    const error = new Error(message) as Error & { code?: string };
+    error.code = problem.code ?? (typeof detail === "object" && !Array.isArray(detail) ? detail.code : undefined);
+    return error;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -70,6 +73,8 @@ function fileAsBase64(file: File): Promise<string> {
 const projectQuery = () => (projectId ? `?project_id=${encodeURIComponent(projectId)}` : "");
 
 export const api = {
+    pendingScreenEditProposals: (sessionId: string) =>
+        request<PendingScreenEditProposal[]>(`/sessions/${sessionId}/pending-screen-edit-proposals`, { cache: "no-store" }),
     getProjectWiki: (projectId: string) =>
         request<ProjectWikiResponse>(`/project-wiki?project_id=${encodeURIComponent(projectId)}`),
     projectWikiPreview: (runId: string) =>
@@ -226,6 +231,12 @@ export const api = {
         request<import("./types").HulyAttachmentPreview>(`/sessions/${sessionId}/huly/preview?run_id=${encodeURIComponent(runId)}`),
     projectPrototype: (pid: string) =>
         request<ProjectPrototype>(`/projects/${encodeURIComponent(pid)}/prototype`),
+};
+
+export type PendingScreenEditProposal = {
+    screen_id: string;
+    screen_name: string;
+    run_id: string;
 };
 
 export type PrototypeFeature = {

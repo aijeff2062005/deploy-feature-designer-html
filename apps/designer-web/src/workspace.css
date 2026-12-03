@@ -5159,6 +5159,18 @@
 
 @keyframes designer-wiki-spin{to{transform:rotate(360deg)}}
 .designer-wiki-approval-spinner{animation:designer-wiki-spin .8s linear infinite}
+.pending-screen-edits-dialog{width:min(560px,96vw);height:auto;max-height:88vh;padding:0;overflow:hidden;border-color:color-mix(in srgb,var(--violet) 38%,var(--border-strong));}
+.pending-screen-edits-dialog .designer-wiki-approval-head{padding:18px 20px 14px;background:linear-gradient(100deg,color-mix(in srgb,var(--violet) 15%,var(--bg-surface)),var(--bg-surface) 74%);}
+.pending-screen-edits-dialog .designer-wiki-approval-head h2{display:flex;align-items:center;flex-wrap:wrap;gap:9px;}
+.pending-screen-edits-count{padding:3px 8px;border:1px solid color-mix(in srgb,var(--violet) 35%,transparent);border-radius:999px;background:var(--violet-soft);color:var(--violet);font-size:11px;font-weight:650;white-space:nowrap;}
+.pending-screen-edits-dialog .designer-wiki-approval-head p{margin:7px 0 0;line-height:1.55;}
+.pending-screen-edits-list{display:grid;gap:8px;padding:14px 20px 2px;max-height:32vh;overflow:auto;}
+.pending-screen-edits-list>strong{color:var(--text-secondary);font-size:12px;}
+.pending-screen-edits-row{display:flex;align-items:center;gap:9px;padding:9px 11px;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg-surface-raised);color:var(--text-primary);font-size:12px;line-height:1.4;}
+.pending-screen-edits-row svg{flex:none;color:var(--violet);}
+.pending-screen-edits-dialog footer{padding:14px 20px 18px;}
+.pending-screen-edits-dialog footer>span{line-height:1.5;}
+.pending-screen-edits-error{margin:9px 0 0;color:var(--coral);font-size:12px;line-height:1.45;}
 
 /* Native Huly metadata configuration cards */
 .huly-metadata-loading { padding: 18px; color: #a78bfa; background: #1b1727; border: 1px solid #4c3677; border-radius: 12px; }
