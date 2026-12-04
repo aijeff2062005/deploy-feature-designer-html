@@ -23,12 +23,29 @@ def _unique_in_order(values: list[Any]) -> list[Any]:
     return result
 
 
+class ScreenEditOperation(BaseModel):
+    """One explicit, independently verifiable operation in a screen edit request."""
+
+    operation: Literal["add", "remove", "hide", "replace", "move", "restyle", "change_behavior", "other"]
+    target: str = Field(min_length=1, max_length=300)
+    screen_ids: list[str] = Field(default_factory=list, max_length=20)
+    selected_element_indexes: list[int] = Field(default_factory=list, max_length=20)
+    desired_result: str = Field(min_length=1, max_length=500)
+    acceptance_criteria: list[str] = Field(min_length=1, max_length=10)
+
+    @field_validator("screen_ids")
+    @classmethod
+    def screen_slugs(cls, value: list[str]) -> list[str]:
+        return [slug(item, "screen") for item in value]
+
+
 class DesignDecision(BaseModel):
     intent: Literal["chat", "clarify_design", "propose_scope", "gather", "start_design", "edit_screens"]
     reply: str = Field(min_length=1)
     brief: DesignBrief = Field(default_factory=DesignBrief)
     target_screen_ids: list[str] = Field(default_factory=list)
     instruction: str = ""
+    edit_plan: list[ScreenEditOperation] = Field(default_factory=list)
 
     @field_validator("target_screen_ids")
     @classmethod

@@ -75,6 +75,8 @@ const projectQuery = () => (projectId ? `?project_id=${encodeURIComponent(projec
 export const api = {
     pendingScreenEditProposals: (sessionId: string) =>
         request<PendingScreenEditProposal[]>(`/sessions/${sessionId}/pending-screen-edit-proposals`, { cache: "no-store" }),
+    screensChangedSinceBuild: (sessionId: string, runId: string) =>
+        request<PendingScreenEditProposal[]>(`/sessions/${sessionId}/runs/${runId}/changed-screens`, { cache: "no-store" }),
     getProjectWiki: (projectId: string) =>
         request<ProjectWikiResponse>(`/project-wiki?project_id=${encodeURIComponent(projectId)}`),
     projectWikiPreview: (runId: string) =>
@@ -140,6 +142,8 @@ export const api = {
             method: "POST",
             body: JSON.stringify({ checkpoint, decision, revision, feedback }),
         }),
+    reopenFinalReview: (runId: string) =>
+        request<{ status: string }>(`/runs/${runId}/reopen-final-review`, { method: "POST" }),
     retry: (runId: string) =>
         request<{ status: string }>(`/runs/${runId}/retry`, { method: "POST" }),
     cancel: (runId: string) =>

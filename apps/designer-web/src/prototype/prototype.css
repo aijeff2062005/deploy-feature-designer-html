@@ -256,6 +256,7 @@
 }
 
 .proto-device-frame {
+    position: relative;
     background: #1c1f2b;
     border-radius: 28px;
     padding: 12px;
@@ -269,6 +270,11 @@
     padding: 8px;
 }
 
+.proto-device-fit-stage {
+    position: relative;
+    flex: 0 0 auto;
+}
+
 .proto-device-iframe {
     display: block;
     width: 100%;
@@ -278,7 +284,24 @@
     background: #fff;
 }
 
+.proto-device-loading {
+    position: absolute;
+    z-index: 2;
+    inset: 12px;
+    display: grid;
+    place-items: center;
+    border-radius: 18px;
+    background: #f8fafc;
+    color: #64748b;
+    font-size: 13px;
+}
+
 .proto-device-frame.is-desktop .proto-device-iframe {
+    border-radius: 8px;
+}
+
+.proto-device-frame.is-desktop .proto-device-loading {
+    inset: 8px;
     border-radius: 8px;
 }
 

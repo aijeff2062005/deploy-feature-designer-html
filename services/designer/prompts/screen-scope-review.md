@@ -9,6 +9,8 @@ Interpretation: `content_outline` and `actions` may be semantic descriptions of 
 Generated UI specification (must stay within the user-confirmed brief):
 {{screen_spec}}
 
+For an existing screen edit, `requested_screen_edits` takes precedence over the original brief for the affected controls. Treat explicitly hidden controls as valid in their requested state as long as the underlying controls remain in the HTML. Flag a requested hide if its control is still visible in the rendered state it applies to.
+
 APPROVED SELECTED STYLE CONTRACT
 {{visual_contract}}
 

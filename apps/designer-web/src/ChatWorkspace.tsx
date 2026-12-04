@@ -720,12 +720,18 @@ export function ChatWorkspace({
         } catch { /* Keep the current in-memory proposal if session storage is unavailable. */ }
     }, [hulyProposalCacheKey, hulyProposalCacheOwner, hulyProposal, selectedProposalKey, selectedProposalKeys, hulyTaskConfigs, hulyDialogStage, clarificationDecisions, clarificationAnswers, hulyProjectId, hulyEpicId, hulyBulkCreated]);
 
+    const isScreenEditRun = (candidate: Run) => candidate.prompt.startsWith("[[DESIGNER_SCREEN_EDIT:");
+    const currentDesignApproved = Boolean(run?.stage === "finished" && run.status === "completed" &&
+        run.specification?.schema_version === "html-1" && run.specification.screens.length > 0);
     const reviewRun =
-        (run?.status === "waiting_review" &&
+        currentDesignApproved
+            ? undefined
+            : (run?.status === "waiting_review" && !isScreenEditRun(run) &&
         (run.stage === "review_spec" || run.stage === "review_final"))
             ? run
             : runs.find(
                   (item) =>
+                      !isScreenEditRun(item) &&
                       (item.stage === "review_spec" || item.stage === "review_final") &&
                       item.status === "waiting_review",
               );
@@ -737,13 +743,8 @@ export function ChatWorkspace({
             : run?.specification?.schema_version === "html-1"
               ? run.specification.screens
               : [];
-    const finalApproved = Boolean(
-        !reviewRun &&
-        run?.stage === "finished" &&
-        run.status === "completed" &&
-        run.specification?.schema_version === "html-1" &&
-        run.specification.screens.length > 0,
-    );
+    const finalApproved = currentDesignApproved;
+    const approvalEvent = [...(events ?? [])].reverse().find((event) => event.type === "design.approval.completed");
     const selectedProposedTask = hulyProposal?.proposal.tasks.find((task) => task.key === selectedProposalKey) ?? null;
     const selectedProposedTasks = hulyProposal?.proposal.tasks.filter((task) => selectedProposalKeys.includes(task.key)) ?? [];
     const proposalPriorityLabel: Record<string, string> = { urgent: "Urgent", high: "High", medium: "Medium", low: "Low", none: "Chưa đề xuất" };
@@ -783,8 +784,12 @@ export function ChatWorkspace({
         setPendingEditsCheckError("");
         try {
             const proposals = await api.pendingScreenEditProposals(sessionId);
-            setPendingEditProposals(proposals);
-            if (proposals.length) {
+            const changed = reviewRun?.stage === "review_final"
+                ? await api.screensChangedSinceBuild(sessionId, reviewRun.id)
+                : [];
+            const screensToReview = [...new Map([...proposals, ...changed].map((item) => [item.screen_id, item])).values()];
+            setPendingEditProposals(screensToReview);
+            if (screensToReview.length) {
                 setWikiApprovalOpen(false);
                 return false;
             }
@@ -1726,11 +1731,13 @@ export function ChatWorkspace({
                                 {pendingEditsCheckError && <p className="pending-screen-edits-error" role="alert">{pendingEditsCheckError}</p>}
                                 {wikiApprovalOpen && reviewRun.stage === "review_final" && (
                                     <div className="designer-wiki-approval-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !submittingReview) setWikiApprovalOpen(false); }}>
-                                        <section className="designer-wiki-approval" role="dialog" aria-modal="true" aria-label="Xác nhận lưu Design System vào Wiki">
-                                            <header className="designer-wiki-approval-head"><div><h2>Chốt Designer · Xác nhận Design System vào Wiki</h2><p>Preview lấy từ backend; chính snapshot này sẽ được lưu nếu bạn xác nhận. Bấm từng file để xem.</p></div><button type="button" aria-label="Đóng" onClick={() => setWikiApprovalOpen(false)} disabled={submittingReview}><X size={18} /></button></header>
+                                        <section className="designer-wiki-approval" role="dialog" aria-modal="true" aria-label="Xác nhận duyệt thiết kế">
+                                            <header className="designer-wiki-approval-head"><div><h2>Chốt Designer · Duyệt thiết kế</h2><p>Phê duyệt các màn hình ở phiên bản đã lưu mới nhất.</p></div><button type="button" aria-label="Đóng" onClick={() => setWikiApprovalOpen(false)} disabled={submittingReview}><X size={18} /></button></header>
                                             <div className="designer-wiki-approval-source"><strong>{sessionId ? `Feature · ${sessionId}` : "Design feature"}</strong><span>Design System · v{wikiVersion} · nguồn Designer hiện tại</span><b>Chờ xác nhận</b></div>
                                             {wikiPreviewError && <p className="designer-wiki-approval-note" role="alert">Không lấy được preview chính xác: {wikiPreviewError}</p>}
-                                            {designWikiFiles.length > 0 && <div className="designer-wiki-approval-files">
+                                            {approvalEvent?.payload.wiki_managed_by_project_agent ? (
+                                                <p className="designer-wiki-approval-note">Project Agent quản lý Design System chung. Lần duyệt feature trước đó giữ nguyên Wiki, theo cấu hình hiện tại.</p>
+                                            ) : designWikiFiles.length > 0 && <div className="designer-wiki-approval-files">
                                                 <nav aria-label="File Design System sẽ lưu">{designWikiFiles.map((file, index) => <button key={file.path} type="button" className={wikiPreviewIndex === index ? "is-active" : ""} onClick={() => setWikiPreviewIndex(index)}><strong>{file.path}</strong><span>{file.path.endsWith(".css") ? "Compiled CSS for the selected UI sample" : file.path.endsWith(".jpg") ? "Preview image of the selected UI sample" : file.path.endsWith(".html") ? "Shared HTML template from the selected UI sample" : file.summary}</span></button>)}</nav>
                                                 <section className="designer-wiki-approval-preview"><strong>{designWikiFiles[wikiPreviewIndex]?.path}</strong>
                                                     {designWikiFiles[wikiPreviewIndex]?.path.endsWith(".jpg") ? (
@@ -1738,9 +1745,7 @@ export function ChatWorkspace({
                                                     ) : <pre>{designWikiFiles[wikiPreviewIndex]?.content}</pre>}
                                                 </section>
                                             </div>}
-                                            <div className="designer-wiki-approval-meta">project_id · version · status · approved_by · source_feature · applies_to</div>
-                                            <p className="designer-wiki-approval-note">Khi xác nhận, contract JSON, Markdown, template HTML và asset manifest được lưu theo version; Basic Memory lập chỉ mục Markdown sau đó.</p>
-                                            <footer><span>Wiki chưa được cập nhật. Xác nhận mới duyệt và lưu snapshot đang xem.</span><div><button type="button" onClick={() => setWikiApprovalOpen(false)} disabled={submittingReview}>Để sau</button><button type="button" className="confirm" onClick={() => { void confirmDesignWikiApproval(); }} disabled={submittingReview || designWikiFiles.length === 0}>{submittingReview ? "Đang lưu…" : `Duyệt & lưu Design System v${wikiVersion}`}</button></div></footer>
+                                            <footer><span>Phiên bản Wiki mới {approvalEvent?.payload.wiki_managed_by_project_agent ? "không được ghi" : "sẽ được ghi"} khi duyệt.</span><div><button type="button" onClick={() => setWikiApprovalOpen(false)} disabled={submittingReview}>Để sau</button><button type="button" className="confirm" onClick={() => { void confirmDesignWikiApproval(); }} disabled={submittingReview || (!approvalEvent?.payload.wiki_managed_by_project_agent && designWikiFiles.length === 0)}>{submittingReview ? "Đang duyệt…" : approvalEvent?.payload.wiki_managed_by_project_agent ? "Duyệt thiết kế" : `Duyệt & lưu Design System v${wikiVersion}`}</button></div></footer>
                                         </section>
                                     </div>
                                 )}

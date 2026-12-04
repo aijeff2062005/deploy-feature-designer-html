@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from app.render import Renderer, build_document, fragment_of
+from app.render.renderer import SCREEN_URL, VENDOR_BASE
 
 pytest.importorskip("playwright")
 
@@ -58,6 +59,44 @@ def test_fragment_of_accepts_a_whole_document():
     whole = "<html><head><style>.x{color:red}</style></head><body class='a'><p>Hi</p></body></html>"
     assert fragment_of(whole) == "<style>.x{color:red}</style>\n<p>Hi</p>"
     assert fragment_of("  <p>Hi</p> ") == "<p>Hi</p>"
+
+
+def test_selection_of_lucide_path_reports_the_enclosing_control():
+    async def go():
+        renderer = Renderer(allow_network=False)
+        try:
+            browser = await renderer._ensure()
+            parent = await browser.new_page()
+            fragment = '<button><i data-lucide="log-out"></i>Đăng xuất</button>'
+            document = build_document(fragment, vendor_base=VENDOR_BASE)
+            await parent.route("**/*", lambda route: renderer._route(route, document))
+            await parent.set_content(f'<iframe src="{SCREEN_URL}" sandbox="allow-scripts"></iframe>')
+            await parent.evaluate("""() => {
+                const frame = document.querySelector('iframe');
+                window.addEventListener('message', event => {
+                    if (event.source === frame.contentWindow && event.data.type === 'select') {
+                        window.selectedElement = event.data.element;
+                    }
+                });
+            }""")
+            path = parent.frame_locator("iframe").locator('svg[data-lucide="log-out"][data-d] path').first
+            await path.evaluate("""el => {
+                window.dispatchEvent(new MessageEvent('message', {data: {type: 'designer:select', on: true}}));
+                el.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+            }""")
+            selection = await parent.wait_for_function("() => window.selectedElement", timeout=5_000)
+            return await selection.json_value()
+        except Exception as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Chromium is not installed")
+            raise
+        finally:
+            await renderer.close()
+
+    element = run(go())
+    assert element["tag"] == "button"
+    assert element["text"] == "Đăng xuất"
+    assert element["id"]
 
 
 def test_render_applies_tailwind_states_and_screenshot():
