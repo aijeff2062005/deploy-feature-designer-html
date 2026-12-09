@@ -4012,23 +4012,56 @@
 
 .chat-review-actions {
     display: flex;
-    align-items: center;
-    justify-content: flex-end;
+    flex-direction: column;
     gap: 10px;
-    margin-top: 2px;
+    width: 100%;
+    margin-top: 4px;
+}
+
+.chat-review-utility-actions,
+.chat-review-decision-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+}
+
+@media (max-width: 520px) {
+    .chat-review-utility-actions,
+    .chat-review-decision-actions {
+        grid-template-columns: 1fr;
+    }
 }
 
 .chat-review-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 9px 18px;
+    justify-content: center;
+    gap: 7px;
+    min-height: 40px;
+    padding: 9px 16px;
     border-radius: 10px;
     font-family: var(--font-main);
     font-size: 13.5px;
     font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    text-decoration: none;
+    box-sizing: border-box;
     cursor: pointer;
     transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.chat-review-btn.secondary {
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+    background: var(--bg-surface-raised);
+}
+
+.chat-review-btn.secondary:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    border-color: var(--violet);
+    transform: translateY(-1px);
 }
 
 .chat-review-btn:disabled {
@@ -4391,8 +4424,8 @@
 .huly-preview-dialog.is-flow-overview .huly-preview-header { padding-top: 12px; padding-bottom: 12px; }
 .huly-preview-dialog.is-flow-overview .huly-preview-tabs { flex: 0 0 auto; }
 .huly-preview-dialog.is-flow-overview .huly-png-preview-body { gap: 9px; padding: 10px 18px 12px; }
-.huly-preview-dialog.is-flow-overview .huly-flow-overview-track { gap: 14px; }
-.huly-preview-dialog.is-flow-overview .huly-flow-step { flex: 1 0 clamp(230px, 20vw, 340px); max-height: none; }
+.huly-preview-dialog.is-flow-overview .huly-flow-overview-track { gap: 14px; justify-content: safe center; }
+.huly-preview-dialog.is-flow-overview .huly-flow-step { flex: 0 0 clamp(250px, 22vw, 320px); max-height: none; }
 .huly-preview-dialog.is-flow-overview .huly-flow-screen { min-height: 0; border-radius: 16px; }
 .huly-preview-dialog.is-flow-overview .huly-flow-screen-title { padding: 12px 12px 0; }
 .huly-preview-dialog.is-flow-overview .huly-flow-screen-title strong { font-size: 12px; }
@@ -4427,8 +4460,8 @@
 .huly-flow-screen-title { display: flex; min-width: 0; align-items: center; gap: 7px; padding: 10px 9px 0; }
 .huly-flow-screen-title b { display: grid; width: 22px; height: 22px; flex: 0 0 auto; place-items: center; border-radius: 7px; background: var(--violet); color: white; font-size: 11px; }
 .huly-flow-screen-title strong { overflow: hidden; color: var(--text-primary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.huly-flow-screen-image { display: flex; min-height: 0; flex: 1; align-items: flex-start; justify-content: center; overflow: hidden; margin: 0 8px 8px; border: 1px solid var(--border-strong); border-radius: 10px; background: #fff8ef; }
-.huly-flow-screen-image img { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; object-position: top center; }
+.huly-flow-screen-image { display: flex; min-height: 0; flex: 1; align-items: flex-start; justify-content: center; overflow-y: auto; overflow-x: hidden; margin: 0 8px 8px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-app); }
+.huly-flow-screen-image img { display: block; width: 100%; height: auto; max-width: 100%; border-radius: 8px; object-fit: contain; object-position: top center; }
 .huly-flow-connector { color: var(--violet); font-size: 24px; font-weight: 700; }
 .huly-png-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .huly-png-toolbar > div:first-child { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -5159,6 +5192,18 @@
 
 @keyframes designer-wiki-spin{to{transform:rotate(360deg)}}
 .designer-wiki-approval-spinner{animation:designer-wiki-spin .8s linear infinite}
+.pending-screen-edits-dialog{width:min(560px,96vw);height:auto;max-height:88vh;padding:0;overflow:hidden;border-color:color-mix(in srgb,var(--violet) 38%,var(--border-strong));}
+.pending-screen-edits-dialog .designer-wiki-approval-head{padding:18px 20px 14px;background:linear-gradient(100deg,color-mix(in srgb,var(--violet) 15%,var(--bg-surface)),var(--bg-surface) 74%);}
+.pending-screen-edits-dialog .designer-wiki-approval-head h2{display:flex;align-items:center;flex-wrap:wrap;gap:9px;}
+.pending-screen-edits-count{padding:3px 8px;border:1px solid color-mix(in srgb,var(--violet) 35%,transparent);border-radius:999px;background:var(--violet-soft);color:var(--violet);font-size:11px;font-weight:650;white-space:nowrap;}
+.pending-screen-edits-dialog .designer-wiki-approval-head p{margin:7px 0 0;line-height:1.55;}
+.pending-screen-edits-list{display:grid;gap:8px;padding:14px 20px 2px;max-height:32vh;overflow:auto;}
+.pending-screen-edits-list>strong{color:var(--text-secondary);font-size:12px;}
+.pending-screen-edits-row{display:flex;align-items:center;gap:9px;padding:9px 11px;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg-surface-raised);color:var(--text-primary);font-size:12px;line-height:1.4;}
+.pending-screen-edits-row svg{flex:none;color:var(--violet);}
+.pending-screen-edits-dialog footer{padding:14px 20px 18px;}
+.pending-screen-edits-dialog footer>span{line-height:1.5;}
+.pending-screen-edits-error{margin:9px 0 0;color:var(--coral);font-size:12px;line-height:1.45;}
 
 /* Native Huly metadata configuration cards */
 .huly-metadata-loading { padding: 18px; color: #a78bfa; background: #1b1727; border: 1px solid #4c3677; border-radius: 12px; }

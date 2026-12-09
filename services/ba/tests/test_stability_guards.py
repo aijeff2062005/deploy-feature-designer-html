@@ -602,15 +602,28 @@ def test_ensure_structured_choice_card_extracts_and_guards(monkeypatch) -> None:
 
     monkeypatch.setattr(litellm, "acompletion", _fake_ok)
 
-    # 1. Skips LLM call when no question mark, when completed, or when card already exists
+    # 0. Can be explicitly disabled via BA_ENABLE_STRUCTURED_CHOICE_FALLBACK=false
+    monkeypatch.setenv("BA_ENABLE_STRUCTURED_CHOICE_FALLBACK", "false")
+    prose = "1. Goal\nVí dụ: ...\nCâu hỏi 1: Chốt Goal?\n2. Actors\nCâu hỏi 2: Xác nhận Actors?"
+    assert asyncio.run(ensure_structured_choice_card(prose, active_section="feature_definition")) == prose
+    assert calls["count"] == 0
+
+    # Default (unset) keeps structured-choice extraction enabled
+    monkeypatch.delenv("BA_ENABLE_STRUCTURED_CHOICE_FALLBACK", raising=False)
+
+    # 1. Skips LLM call when no question mark or when card already exists
     assert asyncio.run(ensure_structured_choice_card("Đã xong thông tin.", active_section="feature_definition")) == "Đã xong thông tin."
-    assert asyncio.run(ensure_structured_choice_card("Có câu hỏi?", active_section="feature_definition", section_completed=True)) == "Có câu hỏi?"
     with_tag = 'Hỏi gì?\n\n<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","question":"Hỏi gì?","multi":false,"options":[{"label":"A","value":"A"},{"label":"B","value":"B"}]} -->'
     assert asyncio.run(ensure_structured_choice_card(with_tag, active_section="feature_definition")) == with_tag
     assert calls["count"] == 0
 
-    # 2. Extracts multi-question card when discussion missed inline tag
-    prose = "1. Goal\nVí dụ: ...\nCâu hỏi 1: Chốt Goal?\n2. Actors\nCâu hỏi 2: Xác nhận Actors?"
+    # 1b. Business questions on a section marked completed STILL extract choice cards (not dropped)
+    completed_out = asyncio.run(ensure_structured_choice_card(prose, active_section="feature_definition", section_completed=True))
+    assert "<!-- AGENT_CHOICES_JSON:" in completed_out
+    assert calls["count"] == 1
+    calls["count"] = 0
+
+    # 2. Extracts multi-question card when discussion missed inline tag and fallback is enabled
     out = asyncio.run(ensure_structured_choice_card(prose, active_section="feature_definition"))
     assert calls["count"] == 1
     assert "<!-- AGENT_CHOICES_JSON:" in out

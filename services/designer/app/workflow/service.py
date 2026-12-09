@@ -280,6 +280,19 @@ class RunService:
         self.project_wiki_previews[run_id] = snapshot
         return snapshot
 
+    async def reopen_final_review(self, run_id: UUID) -> None:
+        run = await self._require_run(run_id)
+        if run.stage != RunStage.FINISHED or run.status != RunStatus.COMPLETED:
+            raise AppError("REVIEW_REOPEN_UNAVAILABLE", "Design is not approved", "Only an approved design can be reopened.", 409)
+        screens = await self.store.list_screens(run.session_id)
+        expected = run.specification.get("screens", []) if isinstance(run.specification, dict) else []
+        if not expected or any(screen.get("id") not in {str(item.id) for item in screens} for screen in expected):
+            raise AppError("SCREEN_REVIEW_REQUIRED", "Approved screens are unavailable", "Reload the design session.", 409)
+        await self.store.update_run(run_id, stage=RunStage.REVIEW_FINAL, status=RunStatus.WAITING_REVIEW)
+        await self.events.emit(run_id, run.revision, "design.approval.reopened", {
+            "screen_versions": {str(screen.id): screen.version for screen in screens},
+        })
+
     def _spawn(
         self, run_id: UUID, operation: Coroutine[Any, Any, None], name: str
     ) -> None:
@@ -344,6 +357,24 @@ class RunService:
         })
         if run.status != RunStatus.WAITING_REVIEW or run.stage != expected:
             raise AppError("REVIEW_NOT_EXPECTED", "Nothing to review", f"Run is {run.stage}/{run.status}.", 409)
+        if request.checkpoint == "final" and request.decision == "approved":
+            saved_screens = await self.store.list_screens(run.session_id)
+            expected_screens = run.specification.get("screens", []) if isinstance(run.specification, dict) else []
+            current_versions = {str(screen.id): screen.version for screen in saved_screens}
+            if not expected_screens or any(screen.get("id") not in current_versions for screen in expected_screens):
+                raise AppError(
+                    "SCREEN_REVIEW_REQUIRED", "Approved screens are unavailable",
+                    "Reload the design session so the final approval can use its saved screens.", 409,
+                )
+        if request.checkpoint == "final" and request.decision == "approved":
+            pending_edits = await self.store.list_pending_screen_edit_proposals(run.session_id)
+            if pending_edits:
+                raise AppError(
+                    "SCREEN_EDIT_PROPOSALS_PENDING",
+                    "Screen edits are still pending",
+                    "Apply or discard all pending screen edit proposals before approving this design.",
+                    409,
+                )
         preview = self.project_wiki_previews.get(run_id)
         if request.decision == "approved" and request.checkpoint == "final" and preview:
             current_wiki = await self.store.get_project_design_wiki(preview["project_id"])
@@ -351,6 +382,12 @@ class RunService:
             if next_version != preview["version"]:
                 self.project_wiki_previews.pop(run_id, None)
                 raise AppError("PROJECT_WIKI_PREVIEW_STALE", "Project Wiki changed", "Reopen Approve Design to preview the latest version.", 409)
+        if request.checkpoint == "final" and request.decision == "approved":
+            specification = dict(run.specification or {})
+            specification["approved_screen_versions"] = {
+                str(screen.id): screen.version for screen in await self.store.list_screens(run.session_id)
+            }
+            await self.store.update_run(run_id, specification=specification)
         await self.store.add_review(run_id, run.revision, request.checkpoint, request.decision, request.feedback)
         await self.events.emit(run_id, run.revision, "review.recorded", request.model_dump(mode="json"))
         if request.decision == "rejected":
@@ -370,8 +407,11 @@ class RunService:
             await self._trace_decision(run_id, run.revision, "review.next_stage", "checkpoint == final and decision == approved", "complete_run")
             session = await self.store.get_session(run.session_id)
             brief = await self.store.get_design_brief(run.session_id)
-            if (session and session.project_id and brief and brief.selected_style_contract
-                    and not await _project_agent_owns_design_wiki(self.store, session.project_id)):
+            owns_project_wiki = bool(
+                session and session.project_id
+                and await _project_agent_owns_design_wiki(self.store, session.project_id)
+            )
+            if (session and session.project_id and brief and brief.selected_style_contract and not owns_project_wiki):
                 wiki = await self.store.get_project_design_wiki(session.project_id)
                 previous_baseline = (wiki or {}).get("baseline") or {}
                 previous_contract = previous_baseline.get("contract") or {}
@@ -617,6 +657,11 @@ class RunService:
                         logger.exception("Could not publish project Design Wiki artifact for %s", session.project_id)
             await self.store.update_run(run_id, stage=RunStage.FINISHED, status=RunStatus.COMPLETED)
             await self.events.emit(run_id, run.revision, "stage.changed", {"stage": "finished", "status": "completed"})
+            await self.events.emit(run_id, run.revision, "design.approval.completed", {
+                "screen_versions": {str(screen.id): screen.version for screen in await self.store.list_screens(run.session_id)},
+                "wiki_updated": bool(session and session.project_id and brief and brief.selected_style_contract and not owns_project_wiki),
+                "wiki_managed_by_project_agent": owns_project_wiki,
+            })
             asyncio.get_running_loop().create_task(publish_design(self, run_id))
             return
         targets = await self.designer.targets_for(run, request.feedback)

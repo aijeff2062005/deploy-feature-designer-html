@@ -2968,7 +2968,7 @@ function renderWorkspace() {
         <label class="field-label">Sections detected</label>
         <div class="tag-chips-container">
           <span class="tag-chip ${hasMain ? 'chip-emerald' : 'chip-amber'}">${hasMain ? '✓' : '○'} Main Flow</span>
-          ${hasAlt ? '<span class="tag-chip chip-emerald">✓ Alternative Flows</span>' : ''}
+          <span class="tag-chip ${hasAlt ? 'chip-emerald' : 'chip-amber'}">${hasAlt ? '✓' : '○'} Alternative Flows</span>
           <span class="tag-chip ${hasExc ? 'chip-emerald' : 'chip-amber'}">${hasExc ? '✓' : '○'} Exception Flows</span>
           <span class="tag-chip ${hasEnd ? 'chip-emerald' : 'chip-amber'}">${hasEnd ? '✓' : '○'} End States</span>
         </div>

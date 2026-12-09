@@ -38,6 +38,7 @@ from ..designsystem.service import DesignContext, design_context
 from ..models import DEFAULT_DESIGN_SYSTEM, SCREEN_WIDTHS, RunStage, RunStatus, RunView, ScreenWrite, SessionView, StyleCandidate
 from ..render import fragment_of
 from ..render.assets import inline_assets
+from .ba_guard import extract_screen_ba_constraints, format_ba_guard_prompt_snippet
 from .preview_assets import asset_by_id, inline_svg, relevant_assets
 from .patches import apply_reply, extract_html
 from .schemas import DesignDecision, Palette, ScreenSpec, ScreenStateSpec, StylePreviewPlan, UiSpec
@@ -955,56 +956,52 @@ class HtmlDesigner:
                 + selected_context
                 + "\nUser request: " + user_prompt
             )
-        decision = await self._llm_call("structured", trace_name="router.decide_intent",
-            prompt=self.prompts.render(
-                "router",
-                brief=brief.model_dump_json(exclude_defaults=True) or "{}",
-                screens=json.dumps([{"id": s.id, "name": s.name, "platform": s.platform} for s in screens], ensure_ascii=False) or "[]",
-                design_rules=knowledge.ui_ux_design_rules(),
-                history=self._history(runs, first_limit=6000),
-                message=_clip(run_prompt, 20_000),
-            ),
-            schema=DesignDecision,
-            lightweight=True,
-            usage=usage,
-        )
-        await self._usage(run, usage, "router")
-        if screen_edit_match:
-            expected_versions: dict[str, int] = {}
-            for entry in screen_edit_match.group(1).split(","):
-                screen_id, separator, raw_version = entry.partition("@")
-                if not separator or not raw_version.isdigit():
-                    raise AppError("SCREEN_EDIT_TARGET_INVALID", "Invalid screen selection", "Reload Designer and select the screens again.", 422)
-                expected_versions[screen_id] = int(raw_version)
-            current_by_id = {item.id: item for item in screens}
-            missing = [screen_id for screen_id in expected_versions if screen_id not in current_by_id]
-            if missing:
-                raise AppError("SCREEN_EDIT_TARGET_MISSING", "Selected screen is unavailable", "One or more selected screens were removed. Reload Designer and choose again.", 409)
-            outside_scope = [screen_id for screen_id in decision.target_screen_ids if screen_id not in expected_versions]
-            if outside_scope:
-                raise AppError(
-                    "SCREEN_EDIT_SCOPE_MISMATCH", "Request is outside the selected screens",
-                    "The request appears to target a screen outside your selection. Select that screen and submit the request again.",
-                    422,
-                )
-            conflicts = [
-                f"{current_by_id[screen_id].name}: v{expected} → v{current_by_id[screen_id].version}"
-                for screen_id, expected in expected_versions.items()
-                if current_by_id[screen_id].version != expected
-            ]
-            if conflicts:
-                raise AppError(
-                    "SCREEN_VERSION_CONFLICT", "A selected screen has changed",
-                    "Another edit was saved after you opened this screen: " + "; ".join(conflicts) + ". Reload and review the latest version before applying your request.",
-                    409,
-                )
-            decision.brief = brief
-            decision.intent = "edit_screens"
-            decision.target_screen_ids = list(expected_versions)
-            decision.instruction = user_prompt
-            decision.reply = "Mình sẽ áp dụng yêu cầu riêng cho từng màn hình bạn đã chọn."
+        if screen_edit_match and self.service.settings.designer_targeted_edit_skip_router:
+            expected_versions = self._parse_targeted_edit_versions(screen_edit_match.group(1), screens)
+            decision = DesignDecision(
+                brief=brief,
+                intent="edit_screens",
+                target_screen_ids=list(expected_versions),
+                instruction=user_prompt,
+                reply="Mình sẽ áp dụng yêu cầu riêng cho từng màn hình bạn đã chọn.",
+            )
+            await self._trace_decision(run, "router.intent", "targeted screen edit marker present", "bypass_router_llm_for_targeted_edit", {
+                "target_screen_ids": decision.target_screen_ids,
+                "selected_elements_count": len(selected_elements),
+            })
             await self.store.set_run_data(run.id, run.revision, "screen_edit_targets", expected_versions)
             await self.store.set_run_data(run.id, run.revision, "screen_edit_elements", selected_elements)
+        else:
+            decision = await self._llm_call("structured", trace_name="router.decide_intent",
+                prompt=self.prompts.render(
+                    "router",
+                    brief=brief.model_dump_json(exclude_defaults=True) or "{}",
+                    screens=json.dumps([{"id": s.id, "name": s.name, "platform": s.platform} for s in screens], ensure_ascii=False) or "[]",
+                    design_rules=knowledge.ui_ux_design_rules(),
+                    history=self._history(runs, first_limit=6000),
+                    message=_clip(run_prompt, 20_000),
+                ),
+                schema=DesignDecision,
+                lightweight=True,
+                usage=usage,
+            )
+            await self._usage(run, usage, "router")
+            if screen_edit_match:
+                expected_versions = self._parse_targeted_edit_versions(screen_edit_match.group(1), screens)
+                outside_scope = [screen_id for screen_id in decision.target_screen_ids if screen_id not in expected_versions]
+                if outside_scope:
+                    raise AppError(
+                        "SCREEN_EDIT_SCOPE_MISMATCH", "Request is outside the selected screens",
+                        "The request appears to target a screen outside your selection. Select that screen and submit the request again.",
+                        422,
+                    )
+                decision.brief = brief
+                decision.intent = "edit_screens"
+                decision.target_screen_ids = list(expected_versions)
+                decision.instruction = user_prompt
+                decision.reply = "Mình sẽ áp dụng yêu cầu riêng cho từng màn hình bạn đã chọn."
+                await self.store.set_run_data(run.id, run.revision, "screen_edit_targets", expected_versions)
+                await self.store.set_run_data(run.id, run.revision, "screen_edit_elements", selected_elements)
         normalized_prompt = "" if screen_edit_match else _norm(run.prompt)
         if re.search(r"\b(chọn|choose|select)\b", normalized_prompt):
             selected = next((item for item in brief.style_candidates
@@ -2009,32 +2006,40 @@ class HtmlDesigner:
         run = await self._stage(run, RunStage.ASSEMBLY, specification=spec)
         design = await design_context(self.store, session)
         targets = [s for s in (screen_ids or [s.id for s in spec.screens]) if spec.screen(s)]
+        existing = {s.id: s for s in await self.store.list_screens(session.id, with_html=True)}
+        expected_versions = await self.store.get_run_data(run.id, run.revision, "screen_edit_targets") or {}
+        selected_elements = await self.store.get_run_data(run.id, run.revision, "screen_edit_elements") or []
+        is_edit_only_build = bool(
+            instruction
+            and targets
+            and all((sid in existing and bool(existing[sid].html)) for sid in targets)
+        )
         inherited_style_key = str(spec.selected_style_key or contract.get("key") or "")
         target_platforms = {spec.screen(sid).platform for sid in targets if spec.screen(sid)}
-        style_references = {
-            platform: await self._project_wiki_style_reference(
-                session, style_key=inherited_style_key, platform=platform,
-            )
-            for platform in target_platforms
-        }
-        for platform, reference in style_references.items():
-            await self._trace_decision(run, "project_wiki.visual_system", "approved style contract matches current project Wiki",
-                "apply_saved_visual_system" if reference and reference.get("visual_system_source") == "saved"
-                else "apply_approved_source_fallback" if reference else "no_project_wiki_reference", {
-                    "platform": platform,
-                    "wiki_version": reference.get("wiki_version") if reference else None,
-                    "source_feature_title": reference.get("feature_title") if reference else None,
-                    "source_screen_name": reference.get("screen_name") if reference else None,
-                    "visual_system_source": reference.get("visual_system_source") if reference else None,
-                })
+        if is_edit_only_build and self.service.settings.designer_targeted_edit_slim_prompt:
+            style_references = {}
+        else:
+            style_references = {
+                platform: await self._project_wiki_style_reference(
+                    session, style_key=inherited_style_key, platform=platform,
+                )
+                for platform in target_platforms
+            }
+            for platform, reference in style_references.items():
+                await self._trace_decision(run, "project_wiki.visual_system", "approved style contract matches current project Wiki",
+                    "apply_saved_visual_system" if reference and reference.get("visual_system_source") == "saved"
+                    else "apply_approved_source_fallback" if reference else "no_project_wiki_reference", {
+                        "platform": platform,
+                        "wiki_version": reference.get("wiki_version") if reference else None,
+                        "source_feature_title": reference.get("feature_title") if reference else None,
+                        "source_screen_name": reference.get("screen_name") if reference else None,
+                        "visual_system_source": reference.get("visual_system_source") if reference else None,
+                    })
         await self._trace_decision(run, "build.targets", "filter requested ids against current specification", "build_selected_screens", {
             "requested_screen_ids": screen_ids, "selected_targets": targets,
             "all_spec_screens": [screen.id for screen in spec.screens],
             "instruction_present": bool(instruction),
         })
-        existing = {s.id: s for s in await self.store.list_screens(session.id, with_html=True)}
-        expected_versions = await self.store.get_run_data(run.id, run.revision, "screen_edit_targets") or {}
-        selected_elements = await self.store.get_run_data(run.id, run.revision, "screen_edit_elements") or []
         draft_outputs: dict[str, str] = {}
         if expected_versions:
             await self.store.set_run_data(run.id, run.revision, "screen_edit_candidates", {
@@ -2124,8 +2129,33 @@ class HtmlDesigner:
                 lines.append(f"{label}: {contract[key]}")
         return "\n".join(lines)
 
+    def _parse_targeted_edit_versions(self, raw_targets: str, screens: list[Any]) -> dict[str, int]:
+        expected_versions: dict[str, int] = {}
+        for entry in raw_targets.split(","):
+            screen_id, separator, raw_version = entry.partition("@")
+            if not separator or not raw_version.isdigit():
+                raise AppError("SCREEN_EDIT_TARGET_INVALID", "Invalid screen selection", "Reload Designer and select the screens again.", 422)
+            expected_versions[screen_id] = int(raw_version)
+        current_by_id = {item.id: item for item in screens}
+        missing = [screen_id for screen_id in expected_versions if screen_id not in current_by_id]
+        if missing:
+            raise AppError("SCREEN_EDIT_TARGET_MISSING", "Selected screen is unavailable", "One or more selected screens were removed. Reload Designer and choose again.", 409)
+        conflicts = [
+            f"{current_by_id[screen_id].name}: v{expected} → v{current_by_id[screen_id].version}"
+            for screen_id, expected in expected_versions.items()
+            if current_by_id[screen_id].version != expected
+        ]
+        if conflicts:
+            raise AppError(
+                "SCREEN_VERSION_CONFLICT", "A selected screen has changed",
+                "Another edit was saved after you opened this screen: " + "; ".join(conflicts) + ". Reload and review the latest version before applying your request.",
+                409,
+            )
+        return expected_versions
+
     async def _check(self, html: str, screen: ScreenSpec, width: int, design: DesignContext,
-                     project_id: str | None, approved_screen: dict[str, Any] | None = None):
+                     project_id: str | None, approved_screen: dict[str, Any] | None = None,
+                     *, axe: bool = True):
         approved_screen = approved_screen or {}
         default_fields = _default_screen_fields(screen, approved_screen)
         rendered_html = await inline_assets(html, project_id)
@@ -2140,7 +2170,7 @@ class HtmlDesigner:
         try:
             result = await self.service.renderer.render(
                 rendered_html, width=width, theme_css=design.theme_css, fonts=design.fonts,
-                screenshot="jpeg", forbidden_texts=_conditional_copy_forbidden(approved_screen), max_height=2400)
+                screenshot="jpeg", axe=axe, forbidden_texts=_conditional_copy_forbidden(approved_screen), max_height=2400)
         except Exception as error:
             if run is not None:
                 await self._emit(run, "debug.step.failed", {
@@ -2221,21 +2251,41 @@ class HtmlDesigner:
             "Do not introduce an unrelated stock photo or substitute an illustration for the logo."
         )
         reference_instruction = self._style_reference_instruction(style_reference)
+        targeted_edit = bool(current_html and instruction)
+        slim_targeted_edit = targeted_edit and settings.designer_targeted_edit_slim_prompt
         review_reference_instruction = (
             reference_instruction +
             "\nFor this review, the first attached image is the current feature screen and the second is the approved Project Wiki source screen."
-            if style_reference else ""
+            if (style_reference and not slim_targeted_edit) else ""
         )
-        system = self.prompts.render(
-            "builder", width=width,
-            direction=self._direction_text(spec, approved_screen, visual_contract) + reference_instruction,
-            design_system=self._design_text(design, query), skill=knowledge.frontend_design_skill(),
-            design_rules=knowledge.ui_ux_design_rules(), style_asset=style_asset,
-        )
+        if slim_targeted_edit:
+            ba_guard_snippet = format_ba_guard_prompt_snippet(
+                extract_screen_ba_constraints(approved_screen, default_screen, [item.id for item in spec.screens])
+            )
+            system = self.prompts.render(
+                "builder", width=width,
+                direction="Preserve the existing screen's visual design system, layout, and unrelated sections. Apply only minimal exact SEARCH/REPLACE patches without violating BA Package rules.",
+                design_system="",
+                skill="TARGETED HTML EDIT MODE: Output exact, minimal SEARCH/REPLACE blocks only. Preserve required BA Package fields, actions, and valid data-goto targets.",
+                design_rules="",
+                style_asset="",
+            )
+            review_checklist = (
+                "TARGETED EDIT CHECKLIST: Keep existing structure, palette, copy, and unrelated layout unchanged; "
+                "preserve all required BA Package fields/actions and valid data-goto targets."
+            )
+        else:
+            ba_guard_snippet = "{}"
+            system = self.prompts.render(
+                "builder", width=width,
+                direction=self._direction_text(spec, approved_screen, visual_contract) + reference_instruction,
+                design_system=self._design_text(design, query), skill=knowledge.frontend_design_skill(),
+                design_rules=knowledge.ui_ux_design_rules(), style_asset=style_asset,
+            )
+            review_checklist = knowledge.ui_ux_design_rules() + "\n\n" + knowledge.review_checklist()
         usage: dict[str, int] = {}
         model = settings.effective_designer_model
         timeout = settings.designer_page_timeout_seconds
-        targeted_edit = bool(current_html and instruction)
         target_elements = target_elements or []
 
         async def save(html: str, note: str) -> str:
@@ -2256,7 +2306,12 @@ class HtmlDesigner:
                 "Treat the existing HTML as the source of truth. Return exact SEARCH/REPLACE edit blocks only; "
                 "never return a full-screen rewrite. Keep every unrelated element, text, class, style, interaction, "
                 "and layout position unchanged. Do not do general polish or fix unrelated issues. "
-                + ("The selected elements below are the only valid edit anchors. The SEARCH block must include the selected element's visible text and the replacement must preserve it unless the user explicitly asks to remove or rename it. Selected elements: " + json.dumps(target_elements, ensure_ascii=False) + ". " if target_elements else "")
+                + (
+                    "The selected elements below are the only valid edit anchors. The SEARCH block must include the selected element's visible text and the replacement must preserve it unless the user explicitly asks to remove or rename it. "
+                    "Scope all layout and style changes strictly to the selected element(s) so unselected sibling elements keep their original positions. "
+                    "Selected elements: " + json.dumps(target_elements, ensure_ascii=False) + ". "
+                    if target_elements else ""
+                )
                 + f"User request: {instruction}"
             )
         else:
@@ -2292,8 +2347,21 @@ class HtmlDesigner:
             )
             html = await save(extract_html(draft), "draft")
             task = "Review this screen you built and finish it."
-        result, checks, blocking, score = await self._check(
-            html, screen, width, design, session.project_id, approved_screen)
+        edit_axe = settings.designer_targeted_edit_axe if targeted_edit else True
+        skip_pre_render = targeted_edit and settings.designer_targeted_edit_skip_pre_render and not target_elements
+        if skip_pre_render:
+            result = None
+            checks = "- none"
+            blocking = False
+            score = (0, 0)
+            accepted_blockers: tuple[tuple[str, str], ...] = ()
+        else:
+            result, checks, blocking, score = await self._check(
+                html, screen, width, design, session.project_id, approved_screen, axe=edit_axe)
+            accepted_blockers = tuple(sorted(
+                (str(item.get("rule", "")), str(item.get("message", "")))
+                for item in result.blocking
+            ))
 
         def blocking_signature(check_result) -> tuple[tuple[str, str], ...]:
             return tuple(sorted(
@@ -2301,7 +2369,6 @@ class HtmlDesigner:
                 for item in check_result.blocking
             ))
 
-        accepted_blockers = blocking_signature(result)
         accepted_targeted_edit = not targeted_edit
         for round_no in range(max(1, settings.designer_review_rounds)):
             if round_no and not blocking and accepted_targeted_edit:
@@ -2316,14 +2383,14 @@ class HtmlDesigner:
             reply = await self._llm_call("generate", trace_name="screen.review_and_edit",
                 system=system,
                 text=self.prompts.render("review", task=task, width=width, checks=checks,
-                                         checklist=knowledge.ui_ux_design_rules() + "\n\n" + knowledge.review_checklist(),
+                                         checklist=review_checklist,
                                          html=html,
-                                         approved_screen=json.dumps(default_approved_screen, ensure_ascii=False),
-                                         screen_spec=json.dumps(default_screen, ensure_ascii=False),
-                                         visual_contract=json.dumps(visual_contract, ensure_ascii=False) +
-                                         review_reference_instruction),
-                images=([result.image] if result.image else []) +
-                       ([style_reference["image"]] if style_reference else []),
+                                         approved_screen="{}" if slim_targeted_edit else json.dumps(default_approved_screen, ensure_ascii=False),
+                                         screen_spec=ba_guard_snippet if slim_targeted_edit else json.dumps(default_screen, ensure_ascii=False),
+                                         visual_contract="{}" if slim_targeted_edit else (json.dumps(visual_contract, ensure_ascii=False) +
+                                         review_reference_instruction)),
+                images=([result.image] if (result and result.image) else []) +
+                       ([style_reference["image"]] if (style_reference and not slim_targeted_edit) else []),
                 usage=usage, model=model, timeout_seconds=timeout,
             )
             edit = apply_reply(html, reply)
@@ -2387,11 +2454,18 @@ class HtmlDesigner:
                 })
                 # Keep an edit only if it does not make the screen worse (lost texts, new blocking errors).
                 candidate_html = await save(edit.html, f"review candidate {round_no + 1}")
-                candidate = await self._check(candidate_html, screen, width, design, session.project_id, approved_screen)
+                candidate = await self._check(
+                    candidate_html, screen, width, design, session.project_id, approved_screen, axe=edit_axe
+                )
+                if result is None and candidate[2]:
+                    result, checks, blocking, score = await self._check(
+                        html, screen, width, design, session.project_id, approved_screen, axe=edit_axe
+                    )
+                    accepted_blockers = blocking_signature(result)
                 candidate_blockers = blocking_signature(candidate[0])
                 layout_drift = (
                     _targeted_edit_layout_drift(result.layout, candidate[0].layout, target_elements)
-                    if targeted_edit else []
+                    if (targeted_edit and result is not None) else []
                 )
                 no_blocking_progress = (
                     candidate[3] == score and candidate_blockers == accepted_blockers
@@ -2465,6 +2539,26 @@ class HtmlDesigner:
             )
 
         async def audit_scope() -> _ScreenAudit:
+            invalid_targets = _invalid_navigation_targets(html, spec)
+            navigation_issue = (
+                "Prototype navigation contains unknown data-goto targets: "
+                + ", ".join(repr(target) for target in invalid_targets)
+                + ". Replace each with the exact canonical ID of its intended screen from this feature; "
+                "if there is no matching screen, remove data-goto and keep the control non-navigating."
+            ) if invalid_targets else ""
+            if targeted_edit and settings.designer_targeted_edit_skip_scope_audit:
+                if invalid_targets:
+                    await self._trace_decision(
+                        run, "screen.navigation_gate", "all data-goto targets must match a feature screen ID",
+                        "repair_invalid_navigation", {"screen_id": screen.id, "invalid_targets": invalid_targets},
+                    )
+                    return _ScreenAudit(ready=False, issues=[navigation_issue])
+                await self._trace_decision(
+                    run, "screen.navigation_gate", "all data-goto targets must match a feature screen ID",
+                    "pass", {"screen_id": screen.id, "allowed_screen_ids": [item.id for item in spec.screens]},
+                )
+                return _ScreenAudit(ready=True, issues=[])
+
             audit_usage: dict[str, int] = {}
             report = await self._llm_call("structured", trace_name="screen.scope_audit",
                 prompt=self.prompts.render(
@@ -2472,12 +2566,12 @@ class HtmlDesigner:
                     approved_screen=json.dumps(default_approved_screen, ensure_ascii=False),
                     screen_spec=json.dumps(default_screen, ensure_ascii=False),
                     visual_contract=json.dumps(visual_contract, ensure_ascii=False),
-                    visible_text=result.text,
+                    visible_text=(result.text if result else ""),
                     html=_clip(html, 18_000),
                     style_reference_instruction=review_reference_instruction,
                 ),
                 schema=_ScreenAudit,
-                image_bytes=result.image,
+                image_bytes=(result.image if result else None),
                 images=[style_reference["image"]] if style_reference else None,
                 model=model,
                 lightweight=True,
@@ -2485,14 +2579,7 @@ class HtmlDesigner:
                 max_attempts=2,
             )
             await self._usage(run, audit_usage, f"scope-review:{screen.id}")
-            invalid_targets = _invalid_navigation_targets(html, spec)
             if invalid_targets:
-                navigation_issue = (
-                    "Prototype navigation contains unknown data-goto targets: "
-                    + ", ".join(repr(target) for target in invalid_targets)
-                    + ". Replace each with the exact canonical ID of its intended screen from this feature; "
-                    "if there is no matching screen, remove data-goto and keep the control non-navigating."
-                )
                 report.ready = False
                 report.issues = [navigation_issue, *report.issues][:5]
                 await self._trace_decision(
@@ -2551,8 +2638,8 @@ class HtmlDesigner:
                     review_reference_instruction,
                     style_reference_instruction=review_reference_instruction,
                 ),
-                images=([result.image] if result.image else []) +
-                       ([style_reference["image"]] if style_reference else []),
+                images=([result.image] if (result and result.image) else []) +
+                       ([style_reference["image"]] if (style_reference and not slim_targeted_edit) else []),
                 usage=usage,
                 model=model,
                 timeout_seconds=timeout,
@@ -2569,7 +2656,7 @@ class HtmlDesigner:
                 continue
 
             candidate_html = await save(edit.html, f"scope/style candidate {repair_round}/3")
-            candidate = await self._check(candidate_html, screen, width, design, session.project_id, approved_screen)
+            candidate = await self._check(candidate_html, screen, width, design, session.project_id, approved_screen, axe=edit_axe)
             if candidate[3] > score:
                 repair_feedback = (
                     "\nThe previous repair was rejected by the browser quality gate because it worsened the accepted "

@@ -19,6 +19,7 @@ async function failure(response: Response): Promise<Error> {
     const problem = (await response
         .json()
         .catch(() => ({ detail: response.statusText }))) as {
+        code?: string;
         detail?: string | { loc?: (string | number)[]; msg?: string }[] | { code?: string; message?: string };
         title?: string;
     };
@@ -36,7 +37,9 @@ async function failure(response: Response): Promise<Error> {
         : typeof detail === "object" && detail
           ? detail.message || problem.title || "Request failed"
           : detail || problem.title || "Request failed";
-    return new Error(message);
+    const error = new Error(message) as Error & { code?: string };
+    error.code = problem.code ?? (typeof detail === "object" && !Array.isArray(detail) ? detail.code : undefined);
+    return error;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -70,6 +73,10 @@ function fileAsBase64(file: File): Promise<string> {
 const projectQuery = () => (projectId ? `?project_id=${encodeURIComponent(projectId)}` : "");
 
 export const api = {
+    pendingScreenEditProposals: (sessionId: string) =>
+        request<PendingScreenEditProposal[]>(`/sessions/${sessionId}/pending-screen-edit-proposals`, { cache: "no-store" }),
+    screensChangedSinceBuild: (sessionId: string, runId: string) =>
+        request<PendingScreenEditProposal[]>(`/sessions/${sessionId}/runs/${runId}/changed-screens`, { cache: "no-store" }),
     getProjectWiki: (projectId: string) =>
         request<ProjectWikiResponse>(`/project-wiki?project_id=${encodeURIComponent(projectId)}`),
     projectWikiPreview: (runId: string) =>
@@ -135,6 +142,8 @@ export const api = {
             method: "POST",
             body: JSON.stringify({ checkpoint, decision, revision, feedback }),
         }),
+    reopenFinalReview: (runId: string) =>
+        request<{ status: string }>(`/runs/${runId}/reopen-final-review`, { method: "POST" }),
     retry: (runId: string) =>
         request<{ status: string }>(`/runs/${runId}/retry`, { method: "POST" }),
     cancel: (runId: string) =>
@@ -158,6 +167,17 @@ export const api = {
             method: "PUT",
             body: JSON.stringify(body),
         }),
+    screenBaConstraints: (sessionId: string, screenId: string) =>
+        request<BaConstraintsResponse>(`/sessions/${sessionId}/screens/${screenId}/ba-constraints`),
+    validateScreenBa: (sessionId: string, screenId: string, html: string) =>
+        request<BaValidationResult>(`/sessions/${sessionId}/screens/${screenId}/validate-ba`, {
+            method: "POST",
+            body: JSON.stringify({ html }),
+        }),
+    vendorUrl: (name: string) => {
+        const base = API_BASE.startsWith("http") ? API_BASE : `${window.location.origin}${API_BASE}`;
+        return `${base.replace(/\/$/, "")}/render/vendor/${name}`;
+    },
     screenVersions: (sessionId: string, screenId: string) =>
         request<ScreenVersion[]>(`/sessions/${sessionId}/screens/${screenId}/versions`),
     screenDocument: (sessionId: string, screenId: string, version?: number) =>
@@ -172,8 +192,8 @@ export const api = {
         request<{ status: string }>(`/sessions/${sessionId}/screens/${screenId}/proposals/${runId}/discard`, { method: "POST" }),
     screenshotUrl: (sessionId: string, screenId: string, state?: string, width?: number) =>
         `${API_BASE}/sessions/${sessionId}/screens/${screenId}/screenshot?format=png${state ? `&state=${encodeURIComponent(state)}` : ""}${width ? `&width=${width}` : ""}`,
-    /** ``layout`` arranges the .fig: one page with a row per screen, or a page per screen. */
-    exportUrl: (sessionId: string, format: "fig" | "zip", layout: "rows" | "pages" = "rows") =>
+    /** ``layout`` arranges the .fig / .penpot: one page with a row per screen, or a page per screen. */
+    exportUrl: (sessionId: string, format: "fig" | "penpot" | "zip", layout: "rows" | "pages" = "rows") =>
         `${API_BASE}/sessions/${sessionId}/export?format=${format}&layout=${layout}`,
 
     // Design systems
@@ -226,6 +246,41 @@ export const api = {
         request<import("./types").HulyAttachmentPreview>(`/sessions/${sessionId}/huly/preview?run_id=${encodeURIComponent(runId)}`),
     projectPrototype: (pid: string) =>
         request<ProjectPrototype>(`/projects/${encodeURIComponent(pid)}/prototype`),
+};
+
+export type BaConstraintItem = {
+    label: string;
+    rule: string;
+};
+
+export type BaBusinessRule = {
+    id: string;
+    description: string;
+};
+
+export type BaConstraintsResponse = {
+    required_fields: BaConstraintItem[];
+    required_actions: BaConstraintItem[];
+    business_rules: BaBusinessRule[];
+    allowed_screen_ids: string[];
+};
+
+export type BaViolation = {
+    code: string;
+    rule: string;
+    message: string;
+    severity: string;
+};
+
+export type BaValidationResult = {
+    valid: boolean;
+    violations: BaViolation[];
+};
+
+export type PendingScreenEditProposal = {
+    screen_id: string;
+    screen_name: string;
+    run_id: string;
 };
 
 export type PrototypeFeature = {

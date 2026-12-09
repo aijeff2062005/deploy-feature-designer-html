@@ -1,4 +1,4 @@
-"""Export the screens of a session: Figma .fig, PNG per screen/state, offline HTML prototype (zip)."""
+"""Export the screens of a session: Figma .fig, Penpot .penpot, PNG per screen/state, offline HTML prototype (zip)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from ..models import ScreenView
 from ..render.document import RUNTIME_JS, VENDOR_DIR, fragment_of
 from ..render.assets import inline_assets
 from .figma import CapturedScreen, FigLayout, build_fig, capture
+from .penpot import build_penpot
 
 MAX_STATES = 4
 NAV_JS = """document.addEventListener("click", (e) => {
@@ -26,6 +27,7 @@ if (location.hash) document.documentElement.setAttribute("data-active-state", lo
 @dataclass
 class Export:
     fig: bytes = b""
+    penpot: bytes = b""
     zip: bytes = b""
     pngs: dict[str, bytes] = field(default_factory=dict)  # "<screen>[--<state>].png" -> bytes
 
@@ -63,7 +65,7 @@ def _index(title: str, screens: list[ScreenView], states: dict[str, list[str]]) 
 <style>body{{font:14px system-ui;margin:32px;background:#f4f4f5}}ul{{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}}
 li{{background:#fff;border:1px solid #e4e4e7;border-radius:12px;padding:12px}}img{{width:100%;height:180px;object-fit:cover;object-position:top;border-radius:8px;display:block;margin-bottom:8px}}
 a{{color:#18181b;text-decoration:none}}.state{{font-size:12px;color:#6366f1;margin-right:6px}}</style></head>
-<body><h1>{html.escape(title)}</h1><p>design.fig: kéo vào Figma · png/: ảnh từng màn hình và trạng thái</p><ul>{items}</ul></body></html>"""
+<body><h1>{html.escape(title)}</h1><p>design.fig: kéo vào Figma · design.penpot: import vào Penpot · png/: ảnh từng màn hình và trạng thái</p><ul>{items}</ul></body></html>"""
 
 
 async def export_screens(renderer, screens: list[ScreenView], design: DesignContext, title: str,
@@ -89,10 +91,12 @@ async def export_screens(renderer, screens: list[ScreenView], design: DesignCont
                                           theme_css=design.theme_css, fonts=design.fonts, state=state,
                                           group=screen.id))
     out.fig = build_fig(captured, title, layout)
+    out.penpot = build_penpot(captured, title, layout)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("index.html", _index(title, screens, states))
         z.writestr("design.fig", out.fig, zipfile.ZIP_STORED)
+        z.writestr("design.penpot", out.penpot, zipfile.ZIP_STORED)
         for name, data in out.pngs.items():
             z.writestr(f"png/{name}", data, zipfile.ZIP_STORED)
         for name, data in files.items():

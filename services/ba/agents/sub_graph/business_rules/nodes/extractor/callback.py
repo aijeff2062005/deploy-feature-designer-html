@@ -34,8 +34,17 @@ async def br_merge_callback(
 
 async def br_extractor_inject_callback(
     callback_context: CallbackContext, llm_request: LlmRequest
-) -> None:
-    from agents.sub_graph.shared.context_trim import trim_feature_definition
+) -> LlmResponse | None:
+    from agents.sub_graph.shared.context_trim import (
+        empty_extractor_response,
+        extract_latest_user_text,
+        should_skip_extractor_for_question,
+        trim_feature_definition,
+    )
+
+    user_text = extract_latest_user_text(callback_context, llm_request)
+    if should_skip_extractor_for_question(user_text):
+        return empty_extractor_response(BusinessRulesData().model_dump_json())
 
     rules = callback_context.state.get("artifacts", {}).get("business_rules", [])
     fd = trim_feature_definition(

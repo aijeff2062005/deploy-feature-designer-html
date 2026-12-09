@@ -1189,6 +1189,12 @@ async def review_run(request: Request, run_id: UUID, body: ReviewCreate) -> dict
     return {"status": "accepted"}
 
 
+@router.post("/runs/{run_id}/reopen-final-review", status_code=status.HTTP_202_ACCEPTED)
+async def reopen_final_review(request: Request, run_id: UUID) -> dict[str, str]:
+    await request.app.state.runs.reopen_final_review(run_id)
+    return {"status": "reopened"}
+
+
 @router.get("/runs/{run_id}/project-wiki-preview")
 async def project_wiki_preview(request: Request, run_id: UUID) -> dict[str, Any]:
     run = await request.app.state.store.get_run(run_id)

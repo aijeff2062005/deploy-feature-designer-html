@@ -44,7 +44,7 @@
     return {
       id: el.getAttribute("data-d"),
       tag: el.tagName.toLowerCase(),
-      text: (el.innerText || "").trim().slice(0, 200),
+      text: ((el.innerText || "").trim() || el.getAttribute("aria-label") || "").slice(0, 200),
       html: html.length > 600 ? html.slice(0, 600) + "…" : html,
     };
   }
@@ -55,6 +55,8 @@
 
   let selecting = false;
   let hovered = null;
+  const selectionTarget = (el) => el.closest("button, a, [role=button], [role=link], [data-goto]") ||
+    el.closest("svg, [data-d]");
   const outline = (el, on) => {
     if (!el) return;
     el.style.outline = on ? "2px solid #6366f1" : "";
@@ -64,7 +66,7 @@
   document.addEventListener("mouseover", (event) => {
     if (!selecting) return;
     outline(hovered, false);
-    hovered = event.target.closest("[data-d]");
+    hovered = selectionTarget(event.target);
     outline(hovered, true);
   });
   const BACK_RE = /(quay lại|trở lại|back|đăng xuất|logout|hủy yêu cầu)/i;
@@ -92,7 +94,9 @@
       if (selecting) {
         event.preventDefault();
         event.stopPropagation();
-        const el = event.target.closest("[data-d]");
+        const el = selectionTarget(event.target);
+        outline(hovered, false);
+        hovered = null;
         if (el) post({ type: "select", element: describe(el) });
         return;
       }

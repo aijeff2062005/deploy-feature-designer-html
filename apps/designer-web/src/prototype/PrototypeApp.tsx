@@ -29,6 +29,7 @@ const ADJACENT_PAIR_OFFSET_PX = 12;
 const GUTTER_OFFSET_PX = 24;
 const HUB_PORT_MIN_RATIO = 0.16;
 const HUB_PORT_MAX_RATIO = 0.84;
+const MIN_AUTO_FIT_SCALE = 0.78;
 
 type EdgeCoord = {
     id: string;
@@ -58,10 +59,25 @@ export function PrototypeApp() {
     const [activeKey, setActiveKey] = useState<string>("");
     const [history, setHistory] = useState<string[]>([]);
     const [hotspotsOn, setHotspotsOn] = useState(true);
+    const [autoFitScreen, setAutoFitScreen] = useState(true);
     const [activeState, setActiveState] = useState("");
     const [docCache, setDocCache] = useState<Record<string, string>>({});
-    const [iframeDoc, setIframeDoc] = useState<string>("");
+    const [iframeLoadedKey, setIframeLoadedKey] = useState<string>("");
+    const screenDocumentRequests = useRef(new Map<string, Promise<string>>());
     const iframeRef = useRef<HTMLIFrameElement>(null);
+    const viewportRef = useRef<HTMLDivElement>(null);
+    const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+    const [measuredDocument, setMeasuredDocument] = useState<{ screenKey: string; height: number } | null>(null);
+
+    useEffect(() => {
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        const observer = new ResizeObserver(([entry]) => {
+            setViewportSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+        });
+        observer.observe(viewport);
+        return () => observer.disconnect();
+    }, []);
 
     // Flow Map shared + board pan/zoom state
     const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -104,6 +120,41 @@ export function PrototypeApp() {
     }, [data]);
 
     const activeScreen = activeKey ? screenByKey.get(activeKey) : undefined;
+    const activeDocument = activeScreen ? docCache[activeScreen.key] || "" : "";
+
+    const loadScreenDocument = useCallback((screen: PrototypeScreen) => {
+        const existing = screenDocumentRequests.current.get(screen.key);
+        if (existing) return existing;
+        const request = api.screenDocument(screen.session_id, screen.id);
+        screenDocumentRequests.current.set(screen.key, request);
+        void request.then(
+            () => screenDocumentRequests.current.delete(screen.key),
+            () => screenDocumentRequests.current.delete(screen.key),
+        );
+        return request;
+    }, []);
+
+    useEffect(() => {
+        if (!data) return;
+        let cancelled = false;
+        const initialKey = data.start_screen_key || data.screens[0]?.key;
+        const preload = data.screens
+            .filter((screen) => screen.key !== initialKey)
+            .map((screen) => loadScreenDocument(screen).then((html) => ({ key: screen.key, html })).catch(() => null));
+        void Promise.all(preload).then((documents) => {
+            if (cancelled) return;
+            setDocCache((current) => {
+                const next = { ...current };
+                for (const document of documents) {
+                    if (document && !(document.key in next)) next[document.key] = document.html;
+                }
+                return next;
+            });
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [data, loadScreenDocument]);
 
     const navigateTo = useCallback(
         (targetKey: string, pushHistory = true) => {
@@ -139,20 +190,15 @@ export function PrototypeApp() {
     // Load screen HTML document into cache when activeScreen changes.
     useEffect(() => {
         if (!activeScreen) {
-            setIframeDoc("");
             return;
         }
         const cached = docCache[activeScreen.key];
-        if (cached) {
-            setIframeDoc(cached);
-            return;
-        }
+        if (cached) return;
         let alive = true;
-        api.screenDocument(activeScreen.session_id, activeScreen.id)
+        loadScreenDocument(activeScreen)
             .then((html) => {
                 if (!alive) return;
                 setDocCache((prev) => ({ ...prev, [activeScreen.key]: html }));
-                setIframeDoc(html);
             })
             .catch((err) => {
                 if (alive) setError((err as Error).message || "Không tải được HTML màn hình");
@@ -160,7 +206,7 @@ export function PrototypeApp() {
         return () => {
             alive = false;
         };
-    }, [activeScreen, docCache]);
+    }, [activeScreen, docCache, loadScreenDocument]);
 
     const syncIframeFlags = useCallback(() => {
         const win = iframeRef.current?.contentWindow;
@@ -171,7 +217,7 @@ export function PrototypeApp() {
 
     useEffect(() => {
         syncIframeFlags();
-    }, [syncIframeFlags, iframeDoc]);
+    }, [syncIframeFlags, activeDocument]);
 
     // Listen to postMessage events from the sandboxed screen iframe.
     useEffect(() => {
@@ -179,6 +225,11 @@ export function PrototypeApp() {
             if (event.source !== iframeRef.current?.contentWindow) return;
             const msg = event.data;
             if (!msg || msg.source !== "designer-screen" || !data || !activeScreen) return;
+
+            if (msg.type === "layout" && msg.screenKey === activeScreen.key && Number.isFinite(msg.height) && msg.height > 0) {
+                setMeasuredDocument({ screenKey: activeScreen.key, height: Math.ceil(msg.height) });
+                return;
+            }
 
             if (msg.type === "ready") {
                 syncIframeFlags();
@@ -428,6 +479,34 @@ export function PrototypeApp() {
 
     const onBoardPointerUp = () => setPanning(false);
 
+    const screenWidth = activeScreen ? Math.min(activeScreen.width || 390, 1180) : 390;
+    const frameWidth = screenWidth + 24;
+    const baseFrameHeight = viewportSize.height > 0
+        ? Math.min(760, Math.max(320, viewportSize.height - 40))
+        : 760;
+    const documentHeight = measuredDocument && measuredDocument.screenKey === activeScreen?.key
+        ? measuredDocument.height
+        : 0;
+    const measuredFrameHeight = documentHeight > 0 ? documentHeight + 24 : baseFrameHeight;
+    const fitScale = autoFitScreen && viewportSize.height > 0
+        ? Math.min(1, (viewportSize.height - 40) / measuredFrameHeight, (viewportSize.width - 40) / frameWidth)
+        : 1;
+    const shouldAutoFit = autoFitScreen && documentHeight > 0 && fitScale >= MIN_AUTO_FIT_SCALE;
+    const deviceScale = shouldAutoFit ? fitScale : 1;
+    const iframeHeight = shouldAutoFit ? documentHeight : baseFrameHeight;
+    const fitDocument = useMemo(() => {
+        if (!activeDocument || !activeScreen) return "";
+        const screenKey = JSON.stringify(activeScreen.key);
+        const reporter = `<script>(function(){var send=function(){var d=document.documentElement,b=document.body;var h=Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);parent.postMessage({source:"designer-screen",type:"layout",screenKey:${screenKey},height:h},"*")};addEventListener("load",send);new ResizeObserver(send).observe(document.documentElement);if(document.body)new ResizeObserver(send).observe(document.body);setTimeout(send,100);setTimeout(send,500)})()</script>`;
+        const scrollbarStyle = "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
+        const withStyle = activeDocument.includes("</head>")
+            ? activeDocument.replace("</head>", `${scrollbarStyle}</head>`)
+            : `${scrollbarStyle}${activeDocument}`;
+        return withStyle.includes("</body>")
+            ? withStyle.replace("</body>", `${reporter}</body>`)
+            : `${withStyle}${reporter}`;
+    }, [activeDocument, activeScreen]);
+
     return (
         <div className="proto-shell">
             <header className="proto-topbar">
@@ -521,6 +600,15 @@ export function PrototypeApp() {
                                     <div className="proto-player-controls">
                                         <button
                                             type="button"
+                                            className={`proto-btn ${autoFitScreen ? "is-active" : ""}`}
+                                            onClick={() => setAutoFitScreen((value) => !value)}
+                                            aria-pressed={autoFitScreen}
+                                            title="Tự căn các màn hình vừa khung; màn quá dài vẫn cuộn bình thường"
+                                        >
+                                            <Maximize2 size={13} /> Tự căn màn hình
+                                        </button>
+                                        <button
+                                            type="button"
                                             className="proto-btn"
                                             onClick={() => setSidebarOpen((v) => !v)}
                                             title="Ẩn/hiện danh sách màn hình"
@@ -584,22 +672,34 @@ export function PrototypeApp() {
                                     </div>
                                 </div>
 
-                                <div className="proto-device-viewport">
+                                <div className="proto-device-viewport" ref={viewportRef}>
                                     {activeScreen && (
                                         <div
-                                            className={`proto-device-frame ${activeScreen.platform === "desktop" ? "is-desktop" : ""}`}
-                                            style={{ width: Math.min(activeScreen.width || 390, 1180) + 24 }}
+                                            className="proto-device-fit-stage"
+                                            style={{ width: frameWidth * deviceScale, height: iframeHeight * deviceScale + 24 * deviceScale }}
                                         >
-                                            <iframe
-                                                ref={iframeRef}
-                                                className="proto-device-iframe"
-                                                title={activeScreen.name}
-                                                sandbox="allow-scripts"
-                                                srcDoc={activeScreen.platform === "desktop" ? iframeDoc : (() => {
-                                                    const tag = "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
-                                                    return iframeDoc.includes("</head>") ? iframeDoc.replace("</head>", `${tag}</head>`) : tag + iframeDoc;
-                                                })()}
-                                            />
+                                            <div
+                                                className={`proto-device-frame ${activeScreen.platform === "desktop" ? "is-desktop" : ""}`}
+                                                style={{ width: frameWidth, transform: `scale(${deviceScale})` }}
+                                            >
+                                                <iframe
+                                                    key={activeScreen.key}
+                                                    ref={iframeRef}
+                                                    className="proto-device-iframe"
+                                                    title={activeScreen.name}
+                                                    sandbox="allow-scripts"
+                                                    style={{ height: iframeHeight }}
+                                                    onLoad={() => {
+                                                        if (activeDocument) setIframeLoadedKey(activeScreen.key);
+                                                    }}
+                                                    srcDoc={fitDocument}
+                                                />
+                                                {(!activeDocument || iframeLoadedKey !== activeScreen.key) && (
+                                                    <div className="proto-device-loading" role="status">
+                                                        Đang tải màn hình…
+                                                    </div>
+                                                )}
+                                            </div>
                                         </div>
                                     )}
                                 </div>

@@ -45,5 +45,9 @@ Fix every error and missing text first; then improve hierarchy, spacing, alignme
 
 For a task that begins with `TARGETED SCREEN EDIT`, the requested edit scope overrides the general polish instruction above. Preserve the existing screen and change only what the user asked for. Return exact, unique SEARCH/REPLACE blocks only; never return a complete HTML rewrite. Keep all unrelated markup, copy, classes, styling, interactions, and layout unchanged. Do not replace a whole section or container when the requested change fits in a smaller element; use separate small blocks for independent changes.
 
+For existing screen edits, `requested_screen_edits` in the screen spec overrides the original brief for the affected controls. For `hide`, keep the underlying control and its behavior in the HTML and hide the entire control in the requested state.
+
+Follow the structured edit plan in the task as the source of truth for operation type, target, and acceptance criteria. Treat each plan item as a separate change. A `remove` operation means the target element must be absent from the resulting screen HTML; do not move it, hide it, or recreate it elsewhere. A `move` operation is valid only to its stated destination. For `replace`, use the requested replacement content. If the plan is incomplete or conflicts with the user's wording, do not guess: return no edit and state the ambiguity briefly. Before returning, check every plan item's acceptance criteria against the resulting HTML and make no unrelated changes.
+
 Current HTML:
 {{html}}

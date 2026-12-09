@@ -1,3 +1,6 @@
+import json
+
+from app.workflow.designer import _extract_screen_edit_elements
 from app.workflow.patches import apply_reply, extract_html
 
 HTML = '<main class="p-6">\n  <h1 class="text-xl">Đăng nhập</h1>\n  <button class="bg-primary">Gửi</button>\n</main>'
@@ -39,6 +42,42 @@ def test_full_rewrite_reply():
     new = "<main>" + "<p>đoạn văn</p>" * 30 + "</main>"
     edit = apply_reply(HTML, new)
     assert edit.rewrite and edit.html == new
+
+
+def test_canvas_edit_reads_json_selection_and_only_passes_user_instruction():
+    selection = {
+        "screen_id": "account",
+        "screen_name": "Tài khoản",
+        "runtime_id": "e12",
+        "tag": "button",
+        "text": "Đăng xuất",
+        "html": '<button>\n\n<i data-lucide="log-out"></i>Đăng xuất</button>',
+    }
+    prompt = (
+        "[[DESIGNER_TARGET_ELEMENTS]]\n"
+        + json.dumps([selection], ensure_ascii=False)
+        + "\n[[/DESIGNER_TARGET_ELEMENTS]]\nẩn phần này đi"
+    )
+    assert _extract_screen_edit_elements(prompt) == ("ẩn phần này đi", [selection])
+
+
+def test_canvas_edit_recovers_legacy_svg_selection():
+    prompt = (
+        "[Phần tử được chọn để chỉnh sửa]\n"
+        '- <svg> "Đăng xuất" (id=e13, screen=Tài khoản): <svg data-lucide="log-out">\n'
+        '  <path d="m1 2 3 4"></path></svg>\n\n'
+        "ẩn phần này đi"
+    )
+    instruction, selected = _extract_screen_edit_elements(prompt)
+    assert instruction == "ẩn phần này đi"
+    assert selected == [{
+        "screen_id": "",
+        "screen_name": "Tài khoản",
+        "runtime_id": "e13",
+        "tag": "svg",
+        "text": "Đăng xuất",
+        "html": '<svg data-lucide="log-out">\n  <path d="m1 2 3 4"></path></svg>',
+    }]
 
 
 def test_targeted_edit_layout_drift_requires_selected_targets():

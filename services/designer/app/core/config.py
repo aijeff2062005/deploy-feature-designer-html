@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     designer_max_output_tokens: int = Field(32000, validation_alias="DESIGNER_MAX_OUTPUT_TOKENS")
     designer_reasoning_effort: str = Field("low", validation_alias="DESIGNER_REASONING_EFFORT")
     designer_light_reasoning_effort: str = Field("minimal", validation_alias="DESIGNER_LIGHT_REASONING_EFFORT")
+    designer_targeted_edit_skip_router: bool = Field(True, validation_alias="DESIGNER_TARGETED_EDIT_SKIP_ROUTER")
+    designer_targeted_edit_skip_scope_audit: bool = Field(True, validation_alias="DESIGNER_TARGETED_EDIT_SKIP_SCOPE_AUDIT")
+    designer_targeted_edit_skip_pre_render: bool = Field(True, validation_alias="DESIGNER_TARGETED_EDIT_SKIP_PRE_RENDER")
+    designer_targeted_edit_axe: bool = Field(False, validation_alias="DESIGNER_TARGETED_EDIT_AXE")
+    designer_targeted_edit_slim_prompt: bool = Field(True, validation_alias="DESIGNER_TARGETED_EDIT_SLIM_PROMPT")
 
     @model_validator(mode="after")
     def _fallback_to_shared_llm(self) -> "Settings":

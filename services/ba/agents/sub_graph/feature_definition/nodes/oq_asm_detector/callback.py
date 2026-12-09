@@ -12,6 +12,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
 from agents.ba_agent.constants import INTERNAL_START_TOKEN
+from agents.sub_graph.shared.context_trim import should_skip_extractor_for_question
 from agents.sub_graph.feature_definition.schemas import (
     OQASMDetectionData,
     OQFollowThroughData,
@@ -30,6 +31,10 @@ _OQ_ANSWER_RE = re.compile(
 )
 _OQ_SIGNAL_RE = re.compile(
     r"\?|\bOQ-\d+\b|\b(?:giả sử|giả định|chưa rõ|tạm thời|phụ thuộc|cần xác nhận|assumption|tbd|chờ xác nhận|câu hỏi mở|open question)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_OQ_ASM_SIGNAL_RE = re.compile(
+    r"\bOQ-\d+\b|\b(?:giả sử|giả định|chưa rõ|tạm thời|phụ thuộc|cần xác nhận|assumption|tbd|chờ xác nhận|câu hỏi mở|open question)\b",
     re.IGNORECASE,
 )
 _SHORT_CONFIRM_RE = re.compile(
@@ -283,12 +288,16 @@ async def oq_asm_merge_callback(
 
 
 def should_skip_oq_asm_detection(user_message: str, state: dict[str, Any]) -> bool:
-    """Return True for internal start or short confirmation replies with no OQ/ASM signals."""
+    """Return True for internal start, short confirms, or pure questions without OQ/ASM signals."""
     text = (user_message or "").strip()
     if text.startswith(INTERNAL_START_TOKEN):
         return True
     if state.get("active_section") == "open_questions":
         return False
+    if _OQ_ANSWER_RE.search(text) or _EXPLICIT_OQ_ASM_SIGNAL_RE.search(text):
+        return False
+    if should_skip_extractor_for_question(text):
+        return True
     if any(
         str(item.get("status") or "open").lower() != "resolved"
         for item in (state.get("open_questions") or [])

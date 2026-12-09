@@ -1,0 +1,1521 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    AlertTriangle,
+    ArrowDown,
+    ArrowUp,
+    CheckCircle2,
+    ChevronDown,
+    ChevronRight,
+    Copy,
+    Eye,
+    EyeOff,
+    Lock,
+    Plus,
+    Redo2,
+    Save,
+    ShieldCheck,
+    SquareDashedMousePointer,
+    Trash2,
+    Undo2,
+    Upload,
+    X,
+} from "lucide-react";
+import { api, type BaConstraintsResponse, type BaViolation } from "../api";
+import type { Screen } from "../types";
+import { BRIDGE_SCRIPT_JS, BRIDGE_STYLE_CSS } from "./iframeBridge";
+import {
+    VISUAL_BLOCKS,
+    buildBreadcrumb,
+    buildLayerTree,
+    buildLockedMap,
+    cloneSourceState,
+    composePreviewDocument,
+    deleteElement,
+    duplicateElement,
+    getElementDetails,
+    insertBlock,
+    moveElement,
+    moveElementStep,
+    parseSourceHtml,
+    serializeCleanHtml,
+    serializeWithVeIds,
+    setElementAttr,
+    setElementStyle,
+    setElementText,
+    type DropPosition,
+    type ElementSelectionPayload,
+    type LayerNode,
+    type SourceDocumentState,
+} from "./visualDomEngine";
+import "./visual-inspector.css";
+
+interface Props {
+    sessionId: string;
+    screen: Screen;
+    documentHtml?: string;
+    onSaved: (saved: Screen) => void;
+    onClose: () => void;
+}
+
+const MAX_UNDO_HISTORY = 40;
+const MOBILE_BASE_HEIGHT = 844;
+const SHADOW_PRESETS = [
+    { label: "Mặc định", value: "" },
+    { label: "Không bóng", value: "none" },
+    { label: "Nhẹ (SM)", value: "0 1px 2px rgba(0,0,0,0.06)" },
+    { label: "Vừa (MD)", value: "0 4px 12px rgba(0,0,0,0.10)" },
+    { label: "Nổi (LG)", value: "0 12px 28px rgba(0,0,0,0.16)" },
+];
+
+function cssColorToHex(color: string | undefined): string {
+    if (!color) return "#000000";
+    const trimmed = color.trim();
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+    if (/^#[0-9a-f]{3}$/i.test(trimmed)) {
+        const [, r, g, b] = trimmed.split("");
+        return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    const m = trimmed.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (!m) return "#000000";
+    const hex = [m[1], m[2], m[3]]
+        .map((n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0"))
+        .join("");
+    return `#${hex}`;
+}
+
+function CollapsibleCard({
+    title,
+    defaultOpen = true,
+    children,
+}: {
+    title: string;
+    defaultOpen?: boolean;
+    children: React.ReactNode;
+}) {
+    const [open, setOpen] = useState(defaultOpen);
+    return (
+        <section className="vi-card">
+            <button type="button" className="vi-card-head" onClick={() => setOpen((prev) => !prev)}>
+                <span>{title}</span>
+                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+            {open && <div className="vi-card-body">{children}</div>}
+        </section>
+    );
+}
+
+function LayerTreeItem({
+    node,
+    depth,
+    selectedVeId,
+    onSelect,
+    onDropMove,
+}: {
+    node: LayerNode;
+    depth: number;
+    selectedVeId: string;
+    onSelect: (veId: string) => void;
+    onDropMove: (sourceVeId: string, targetVeId: string, pos: DropPosition) => void;
+}) {
+    const [expanded, setExpanded] = useState(depth < 3);
+    const [dropPos, setDropPos] = useState<DropPosition | null>(null);
+    const hasChildren = node.children.length > 0;
+
+    return (
+        <div>
+            <div
+                className={`vi-layer-item ${selectedVeId === node.veId ? "selected" : ""} ${dropPos ? `drop-${dropPos}` : ""}`}
+                style={{ paddingLeft: 6 + depth * 12 }}
+                draggable={!node.isTemplate}
+                onClick={() => onSelect(node.veId)}
+                onDragStart={(e) => {
+                    if (node.isTemplate) {
+                        e.preventDefault();
+                        return;
+                    }
+                    e.stopPropagation();
+                    e.dataTransfer.setData("application/x-vi-layer-move", node.veId);
+                }}
+                onDragOver={(e) => {
+                    if (!e.dataTransfer.types.includes("application/x-vi-layer-move")) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const rel = e.clientY - rect.top;
+                    if (rel < rect.height * 0.25) setDropPos("before");
+                    else if (rel > rect.height * 0.75) setDropPos("after");
+                    else setDropPos("inside");
+                }}
+                onDragLeave={() => setDropPos(null)}
+                onDrop={(e) => {
+                    const sourceId = e.dataTransfer.getData("application/x-vi-layer-move");
+                    const pos = dropPos || "after";
+                    setDropPos(null);
+                    if (!sourceId || sourceId === node.veId) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onDropMove(sourceId, node.veId, pos);
+                }}
+            >
+                <button
+                    type="button"
+                    className="vi-layer-toggle"
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        if (hasChildren) setExpanded((v) => !v);
+                    }}
+                    aria-label={expanded ? "Thu gọn" : "Mở rộng"}
+                >
+                    {hasChildren ? expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} /> : null}
+                </button>
+                <span className="vi-layer-label" title={node.label}>
+                    {node.label}
+                </span>
+                {node.lockedByBa && (
+                    <span title={`BA Guard: ${node.lockedByBa}`} style={{ color: "#16a34a", flexShrink: 0 }}>
+                        <Lock size={11} />
+                    </span>
+                )}
+            </div>
+            {hasChildren &&
+                expanded &&
+                node.children.map((child) => (
+                    <LayerTreeItem
+                        key={child.veId}
+                        node={child}
+                        depth={depth + 1}
+                        selectedVeId={selectedVeId}
+                        onSelect={onSelect}
+                        onDropMove={onDropMove}
+                    />
+                ))}
+        </div>
+    );
+}
+
+export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved, onClose }: Props) {
+    const iframeRef = useRef<HTMLIFrameElement>(null);
+    const baseDocRef = useRef<string>("");
+    const sourceStateRef = useRef<SourceDocumentState | null>(null);
+    const undoStackRef = useRef<SourceDocumentState[]>([]);
+    const redoStackRef = useRef<SourceDocumentState[]>([]);
+    const pendingRestoreRef = useRef<{ veId: string; scrollY: number } | null>(null);
+    const lastScrollYRef = useRef<number>(0);
+
+    const [loading, setLoading] = useState(true);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState("");
+    const [notice, setNotice] = useState("");
+    const [srcDoc, setSrcDoc] = useState("");
+    const [frameHeight, setFrameHeight] = useState(MOBILE_BASE_HEIGHT);
+    const [inspectorTab, setInspectorTab] = useState<"style" | "blocks" | "layers" | "ba">("style");
+    const [showOutlines, setShowOutlines] = useState(true);
+    const [previewMode, setPreviewMode] = useState(false);
+
+    const [canUndo, setCanUndo] = useState(false);
+    const [canRedo, setCanRedo] = useState(false);
+
+    const [constraints, setConstraints] = useState<BaConstraintsResponse | null>(null);
+    const [lockedMap, setLockedMap] = useState<Map<string, string>>(new Map());
+    const [layers, setLayers] = useState<LayerNode[]>([]);
+    const [selected, setSelected] = useState<ElementSelectionPayload | null>(null);
+    const [breadcrumb, setBreadcrumb] = useState<{ veId: string; label: string }[]>([]);
+    const [pendingViolations, setPendingViolations] = useState<{ html: string; violations: BaViolation[] } | null>(null);
+
+    const postToIframe = useCallback((type: string, payload: Record<string, unknown> = {}) => {
+        iframeRef.current?.contentWindow?.postMessage({ source: "vi-parent", type, payload }, "*");
+    }, []);
+
+    const syncDerivedMeta = useCallback(
+        (activeConstraints: BaConstraintsResponse | null, activeSelectedVeId?: string) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            const nextLocked = buildLockedMap(st.fragment, activeConstraints);
+            setLockedMap(nextLocked);
+            setLayers(buildLayerTree(st.fragment, nextLocked));
+            const targetId = activeSelectedVeId ?? "";
+            setBreadcrumb(targetId ? buildBreadcrumb(st.fragment, targetId) : []);
+        },
+        [],
+    );
+
+    const syncUndoRedoFlags = useCallback(() => {
+        setCanUndo(undoStackRef.current.length > 0);
+        setCanRedo(redoStackRef.current.length > 0);
+    }, []);
+
+    const pushUndoSnapshot = useCallback(() => {
+        if (!sourceStateRef.current) return;
+        undoStackRef.current.push(cloneSourceState(sourceStateRef.current));
+        if (undoStackRef.current.length > MAX_UNDO_HISTORY) {
+            undoStackRef.current.shift();
+        }
+        redoStackRef.current = [];
+        syncUndoRedoFlags();
+    }, [syncUndoRedoFlags]);
+
+    const reloadIframeFromSource = useCallback(
+        (restoreVeId = "", restoreScrollY = lastScrollYRef.current) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            pendingRestoreRef.current = { veId: restoreVeId, scrollY: restoreScrollY };
+            setFrameHeight(MOBILE_BASE_HEIGHT);
+            const fragWithIds = serializeWithVeIds(st);
+            setSrcDoc(composePreviewDocument(baseDocRef.current, fragWithIds, BRIDGE_STYLE_CSS, BRIDGE_SCRIPT_JS));
+        },
+        [],
+    );
+
+    useEffect(() => {
+        let active = true;
+        setLoading(true);
+        setError("");
+        setNotice("");
+        setSelected(null);
+        setBreadcrumb([]);
+        setPendingViolations(null);
+        setPreviewMode(false);
+        setShowOutlines(true);
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        syncUndoRedoFlags();
+
+        Promise.all([
+            api.getScreen(sessionId, screen.id, screen.version),
+            documentHtml ? Promise.resolve(documentHtml) : api.screenDocument(sessionId, screen.id, screen.version),
+            api.screenBaConstraints(sessionId, screen.id).catch(() => null),
+        ])
+            .then(([fullScreen, renderedDoc, baData]) => {
+                if (!active) return;
+                baseDocRef.current = renderedDoc;
+                const parsed = parseSourceHtml(fullScreen.html ?? "");
+                sourceStateRef.current = parsed;
+                setConstraints(baData);
+                syncDerivedMeta(baData);
+                pendingRestoreRef.current = null;
+                setFrameHeight(MOBILE_BASE_HEIGHT);
+                setSrcDoc(
+                    composePreviewDocument(
+                        renderedDoc,
+                        serializeWithVeIds(parsed),
+                        BRIDGE_STYLE_CSS,
+                        BRIDGE_SCRIPT_JS,
+                    ),
+                );
+                setLoading(false);
+            })
+            .catch((err) => {
+                if (!active) return;
+                setError(err instanceof Error ? err.message : "Không thể tải Visual Inspector.");
+                setLoading(false);
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [sessionId, screen.id, screen.version, documentHtml, syncDerivedMeta, syncUndoRedoFlags]);
+
+    useEffect(() => {
+        postToIframe("set-outlines", { enabled: showOutlines });
+    }, [showOutlines, postToIframe]);
+
+    useEffect(() => {
+        postToIframe("set-preview", { enabled: previewMode });
+    }, [previewMode, postToIframe]);
+
+    const applyUndo = useCallback(() => {
+        const prev = undoStackRef.current.pop();
+        if (!prev || !sourceStateRef.current) return;
+        redoStackRef.current.push(cloneSourceState(sourceStateRef.current));
+        sourceStateRef.current = prev;
+        syncUndoRedoFlags();
+        const keepId = selected?.veId || "";
+        syncDerivedMeta(constraints, keepId);
+        reloadIframeFromSource(keepId, lastScrollYRef.current);
+    }, [constraints, reloadIframeFromSource, selected?.veId, syncDerivedMeta, syncUndoRedoFlags]);
+
+    const applyRedo = useCallback(() => {
+        const next = redoStackRef.current.pop();
+        if (!next || !sourceStateRef.current) return;
+        undoStackRef.current.push(cloneSourceState(sourceStateRef.current));
+        sourceStateRef.current = next;
+        syncUndoRedoFlags();
+        const keepId = selected?.veId || "";
+        syncDerivedMeta(constraints, keepId);
+        reloadIframeFromSource(keepId, lastScrollYRef.current);
+    }, [constraints, reloadIframeFromSource, selected?.veId, syncDerivedMeta, syncUndoRedoFlags]);
+
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+                return;
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+                e.preventDefault();
+                if (e.shiftKey) applyRedo();
+                else applyUndo();
+            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+                e.preventDefault();
+                applyRedo();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [applyUndo, applyRedo]);
+
+    const handleDeleteSelected = useCallback(
+        (targetVeId: string, scrollY = lastScrollYRef.current) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            const snapshot = cloneSourceState(st);
+            const res = deleteElement(st, targetVeId, lockedMap);
+            if (!res.ok) {
+                setError(res.error || "Không thể xóa thành phần này.");
+                return;
+            }
+            undoStackRef.current.push(snapshot);
+            if (undoStackRef.current.length > MAX_UNDO_HISTORY) undoStackRef.current.shift();
+            redoStackRef.current = [];
+            syncUndoRedoFlags();
+            setError("");
+            setSelected(null);
+            syncDerivedMeta(constraints, "");
+            reloadIframeFromSource("", scrollY);
+        },
+        [constraints, lockedMap, reloadIframeFromSource, syncDerivedMeta, syncUndoRedoFlags],
+    );
+
+    const handleDuplicateSelected = useCallback(
+        (targetVeId: string, scrollY = lastScrollYRef.current) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            pushUndoSnapshot();
+            const res = duplicateElement(st, targetVeId);
+            if (!res.ok) return;
+            setError("");
+            syncDerivedMeta(constraints, res.newVeId || "");
+            reloadIframeFromSource(res.newVeId || "", scrollY);
+        },
+        [constraints, pushUndoSnapshot, reloadIframeFromSource, syncDerivedMeta],
+    );
+
+    const handleMoveStep = useCallback(
+        (targetVeId: string, dir: "up" | "down", scrollY = lastScrollYRef.current) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            const snapshot = cloneSourceState(st);
+            const res = moveElementStep(st, targetVeId, dir);
+            if (!res.ok) return;
+            undoStackRef.current.push(snapshot);
+            if (undoStackRef.current.length > MAX_UNDO_HISTORY) undoStackRef.current.shift();
+            redoStackRef.current = [];
+            syncUndoRedoFlags();
+            setError("");
+            syncDerivedMeta(constraints, targetVeId);
+            reloadIframeFromSource(targetVeId, scrollY);
+        },
+        [constraints, reloadIframeFromSource, syncDerivedMeta, syncUndoRedoFlags],
+    );
+
+    const handleDropMove = useCallback(
+        (sourceVeId: string, targetVeId: string, pos: DropPosition, scrollY = lastScrollYRef.current) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            const snapshot = cloneSourceState(st);
+            const res = moveElement(st, sourceVeId, targetVeId, pos);
+            if (!res.ok) {
+                if (res.error) setError(res.error);
+                return;
+            }
+            undoStackRef.current.push(snapshot);
+            if (undoStackRef.current.length > MAX_UNDO_HISTORY) undoStackRef.current.shift();
+            redoStackRef.current = [];
+            syncUndoRedoFlags();
+            setError("");
+            syncDerivedMeta(constraints, sourceVeId);
+            reloadIframeFromSource(sourceVeId, scrollY);
+        },
+        [constraints, reloadIframeFromSource, syncDerivedMeta, syncUndoRedoFlags],
+    );
+
+    const handleInsertBlock = useCallback(
+        (targetVeId: string | null, pos: DropPosition, blockHtml: string, scrollY = lastScrollYRef.current) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            pushUndoSnapshot();
+            const res = insertBlock(st, targetVeId, pos, blockHtml);
+            if (!res.ok) return;
+            setError("");
+            syncDerivedMeta(constraints, res.newVeId || "");
+            reloadIframeFromSource(res.newVeId || "", scrollY);
+        },
+        [constraints, pushUndoSnapshot, reloadIframeFromSource, syncDerivedMeta],
+    );
+
+    useEffect(() => {
+        const onMessage = (event: MessageEvent) => {
+            if (event.source !== iframeRef.current?.contentWindow) return;
+            const msg = event.data as { source?: string; type?: string; payload?: Record<string, unknown> };
+            if (!msg || msg.source !== "vi-bridge") return;
+            const payload = msg.payload || {};
+
+            if (msg.type === "ready") {
+                const h = Number(payload.height || 0);
+                if (h > 0) setFrameHeight((prev) => Math.max(prev, h, MOBILE_BASE_HEIGHT));
+                postToIframe("set-outlines", { enabled: showOutlines });
+                postToIframe("set-preview", { enabled: previewMode });
+                if (pendingRestoreRef.current) {
+                    const restore = pendingRestoreRef.current;
+                    pendingRestoreRef.current = null;
+                    postToIframe("restore-state", restore);
+                }
+            } else if (msg.type === "select") {
+                const snap = payload as unknown as ElementSelectionPayload;
+                if (typeof snap.scrollY === "number") lastScrollYRef.current = snap.scrollY;
+                setError("");
+                setSelected(snap);
+                if (sourceStateRef.current) {
+                    setBreadcrumb(buildBreadcrumb(sourceStateRef.current.fragment, snap.veId));
+                }
+            } else if (msg.type === "inline-text") {
+                const veId = String(payload.veId || "");
+                const text = String(payload.text || "");
+                const st = sourceStateRef.current;
+                if (!st || !veId) return;
+                pushUndoSnapshot();
+                const res = setElementText(st, veId, text);
+                syncDerivedMeta(constraints, veId);
+                setSelected((prev) => (prev && prev.veId === veId ? { ...prev, directText: text } : prev));
+                if (res.structural) {
+                    reloadIframeFromSource(veId, lastScrollYRef.current);
+                }
+            } else if (msg.type === "quick-action") {
+                const veId = String(payload.veId || "");
+                const action = String(payload.action || "");
+                const scrollY = typeof payload.scrollY === "number" ? payload.scrollY : lastScrollYRef.current;
+                if (!veId) return;
+                if (action === "up" || action === "down") handleMoveStep(veId, action, scrollY);
+                else if (action === "duplicate") handleDuplicateSelected(veId, scrollY);
+                else if (action === "delete") handleDeleteSelected(veId, scrollY);
+            } else if (msg.type === "drop-block") {
+                const blockHtml = String(payload.blockHtml || "");
+                const targetVeId = String(payload.targetVeId || "") || null;
+                const pos = (payload.position as DropPosition) || "inside";
+                const scrollY = typeof payload.scrollY === "number" ? payload.scrollY : lastScrollYRef.current;
+                if (blockHtml) handleInsertBlock(targetVeId, pos, blockHtml, scrollY);
+            } else if (msg.type === "drop-move") {
+                const sourceVeId = String(payload.sourceVeId || "");
+                const targetVeId = String(payload.targetVeId || "");
+                const pos = (payload.position as DropPosition) || "after";
+                const scrollY = typeof payload.scrollY === "number" ? payload.scrollY : lastScrollYRef.current;
+                if (sourceVeId && targetVeId) handleDropMove(sourceVeId, targetVeId, pos, scrollY);
+            }
+        };
+
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+    }, [
+        constraints,
+        handleDeleteSelected,
+        handleDropMove,
+        handleDuplicateSelected,
+        handleInsertBlock,
+        handleMoveStep,
+        postToIframe,
+        previewMode,
+        pushUndoSnapshot,
+        reloadIframeFromSource,
+        showOutlines,
+        syncDerivedMeta,
+    ]);
+
+    const updateStyleProp = (prop: string, value: string) => {
+        const st = sourceStateRef.current;
+        if (!st || !selected) return;
+        pushUndoSnapshot();
+        const res = setElementStyle(st, selected.veId, prop, value);
+        if (!res.ok) return;
+        setError("");
+        setSelected((prev) => {
+            if (!prev) return prev;
+            const nextInline = { ...prev.inlineStyles };
+            if (!value.trim()) delete nextInline[prop];
+            else nextInline[prop] = value.trim();
+            return { ...prev, inlineStyles: nextInline };
+        });
+        if (res.structural) {
+            reloadIframeFromSource(selected.veId, lastScrollYRef.current);
+        } else {
+            postToIframe("patch-style", { veId: selected.veId, prop, value: value.trim() });
+        }
+    };
+
+    const updateTextContent = (nextText: string) => {
+        const st = sourceStateRef.current;
+        if (!st || !selected) return;
+        pushUndoSnapshot();
+        const res = setElementText(st, selected.veId, nextText);
+        if (!res.ok) return;
+        setSelected((prev) => (prev ? { ...prev, directText: nextText } : prev));
+        syncDerivedMeta(constraints, selected.veId);
+        if (res.structural) {
+            reloadIframeFromSource(selected.veId, lastScrollYRef.current);
+        } else {
+            postToIframe("patch-text", { veId: selected.veId, text: nextText });
+        }
+    };
+
+    const updateAttribute = (attr: "id" | "placeholder" | "href" | "src" | "alt", value: string) => {
+        const st = sourceStateRef.current;
+        if (!st || !selected) return;
+        pushUndoSnapshot();
+        const res = setElementAttr(st, selected.veId, attr, value);
+        if (!res.ok) return;
+        setSelected((prev) => {
+            if (!prev) return prev;
+            if (attr === "id") return { ...prev, idAttr: value };
+            return { ...prev, [attr]: value };
+        });
+        syncDerivedMeta(constraints, selected.veId);
+        if (res.structural) {
+            reloadIframeFromSource(selected.veId, lastScrollYRef.current);
+        } else {
+            postToIframe("patch-attr", { veId: selected.veId, attr, value });
+        }
+    };
+
+    const selectedDetails = useMemo(() => {
+        if (!selected || !sourceStateRef.current) return null;
+        return getElementDetails(sourceStateRef.current.fragment, selected.veId, lockedMap);
+    }, [selected, lockedMap]);
+
+    const commitSave = useCallback(
+        async (html: string, note: string) => {
+            setSaving(true);
+            setError("");
+            try {
+                const saved = await api.saveScreen(sessionId, screen.id, {
+                    name: screen.name,
+                    platform: screen.platform,
+                    html,
+                    note,
+                    expected_version: screen.version,
+                });
+                setPendingViolations(null);
+                setNotice(`Đã lưu phiên bản v${saved.version}.`);
+                onSaved(saved);
+            } catch (err) {
+                setError(err instanceof Error ? err.message : "Không thể lưu màn hình.");
+            } finally {
+                setSaving(false);
+            }
+        },
+        [sessionId, screen.id, screen.name, screen.platform, screen.version, onSaved],
+    );
+
+    const handleSaveClick = async () => {
+        const st = sourceStateRef.current;
+        if (!st || saving) return;
+        const html = serializeCleanHtml(st);
+        if (!html) {
+            setError("Nội dung màn hình đang trống.");
+            return;
+        }
+        setSaving(true);
+        setError("");
+        setNotice("");
+        try {
+            const check = await api.validateScreenBa(sessionId, screen.id, html);
+            if (!check.valid && check.violations.length > 0) {
+                setPendingViolations({ html, violations: check.violations });
+                setSaving(false);
+                return;
+            }
+            await commitSave(html, "Chỉnh sửa trực quan (Visual Inspector)");
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Lỗi kiểm tra BA Package Guard.");
+            setSaving(false);
+        }
+    };
+
+    const styleVal = (prop: string, computedKey?: string): string => {
+        if (!selected) return "";
+        if (selected.inlineStyles[prop] !== undefined) return selected.inlineStyles[prop];
+        if (computedKey && selected.computedStyles[computedKey]) return selected.computedStyles[computedKey];
+        return "";
+    };
+
+    const totalRules =
+        (constraints?.required_fields.length ?? 0) +
+        (constraints?.required_actions.length ?? 0) +
+        (constraints?.business_rules.length ?? 0);
+
+    const frameWidth = screen.width || 390;
+
+    return (
+        <section className="vi-editor-shell" aria-label="Trình chỉnh sửa trực quan Visual Inspector">
+            <header className="vi-editor-bar">
+                <div className="vi-editor-bar-group">
+                    <strong>{screen.name}</strong>
+                    <span className="canvas-chip">v{screen.version}</span>
+                    <button
+                        type="button"
+                        className="canvas-tool"
+                        title="Hoàn tác (Ctrl+Z)"
+                        disabled={!canUndo}
+                        onClick={applyUndo}
+                    >
+                        <Undo2 size={14} />
+                    </button>
+                    <button
+                        type="button"
+                        className="canvas-tool"
+                        title="Làm lại (Ctrl+Y)"
+                        disabled={!canRedo}
+                        onClick={applyRedo}
+                    >
+                        <Redo2 size={14} />
+                    </button>
+                    <button
+                        type="button"
+                        className={`canvas-tool ${showOutlines ? "active" : ""}`}
+                        title="Hiện/ẩn viền khung thành phần"
+                        onClick={() => setShowOutlines((v) => !v)}
+                    >
+                        <SquareDashedMousePointer size={14} /> Viền khung
+                    </button>
+                    <button
+                        type="button"
+                        className={`canvas-tool ${previewMode ? "active" : ""}`}
+                        title="Xem thử tương tác thật (tạm ẩn khung chọn)"
+                        onClick={() => setPreviewMode((v) => !v)}
+                    >
+                        <Eye size={14} /> {previewMode ? "Thoát xem thử" : "Xem thử"}
+                    </button>
+                </div>
+
+                <div className="vi-editor-bar-group">
+                    <button
+                        type="button"
+                        className={`vi-guard-pill ${pendingViolations ? "warn" : ""}`}
+                        onClick={() => setInspectorTab("ba")}
+                        title="Xem các ràng buộc BA Package đang bảo vệ màn hình này"
+                    >
+                        {pendingViolations ? <AlertTriangle size={14} /> : <ShieldCheck size={14} />}
+                        {pendingViolations
+                            ? `BA Guard: ${pendingViolations.violations.length} cảnh báo`
+                            : `BA Guard: ${totalRules} quy tắc`}
+                    </button>
+                    <button
+                        type="button"
+                        className="primary-button"
+                        disabled={loading || saving}
+                        onClick={() => void handleSaveClick()}
+                    >
+                        <Save size={14} /> {saving ? "Đang kiểm tra & lưu..." : "Lưu phiên bản"}
+                    </button>
+                    <button type="button" className="canvas-tool" onClick={onClose}>
+                        <X size={14} /> Đóng
+                    </button>
+                </div>
+            </header>
+
+            {error && (
+                <div style={{ padding: "8px 16px", background: "rgba(220,38,38,0.12)", color: "#dc2626", fontSize: 13 }}>
+                    {error}
+                </div>
+            )}
+            {notice && (
+                <div style={{ padding: "8px 16px", background: "rgba(22,163,74,0.12)", color: "#16a34a", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+                    <CheckCircle2 size={15} /> {notice}
+                </div>
+            )}
+
+            <div className="vi-editor-workspace">
+                <div className="vi-canvas-stage">
+                    {loading && (
+                        <div style={{ padding: 24, fontSize: 13, color: "var(--text-muted)" }}>
+                            Đang nạp trình chỉnh sửa trực quan…
+                        </div>
+                    )}
+                    {!loading && srcDoc && (
+                        <div className="vi-canvas-scroll">
+                            <div
+                                className="vi-device-frame"
+                                style={{ width: frameWidth, height: frameHeight }}
+                            >
+                                <iframe
+                                    ref={iframeRef}
+                                    className="vi-device-iframe"
+                                    title={`${screen.name} — Visual Inspector`}
+                                    sandbox="allow-scripts allow-forms allow-popups"
+                                    srcDoc={srcDoc}
+                                />
+                            </div>
+                        </div>
+                    )}
+                    {breadcrumb.length > 0 && (
+                        <nav className="vi-breadcrumb-bar" aria-label="Cấu trúc phần tử đang chọn">
+                            {breadcrumb.map((item, idx) => (
+                                <span key={item.veId} className="vi-breadcrumb-seg">
+                                    {idx > 0 && <ChevronRight size={12} className="vi-breadcrumb-sep" />}
+                                    <button
+                                        type="button"
+                                        className={`vi-breadcrumb-btn ${idx === breadcrumb.length - 1 ? "active" : ""}`}
+                                        onClick={() => postToIframe("select-ve", { veId: item.veId, scrollIntoView: true })}
+                                    >
+                                        {item.label}
+                                    </button>
+                                </span>
+                            ))}
+                        </nav>
+                    )}
+                </div>
+
+                <aside className="vi-inspector" aria-label="Bảng thuộc tính & BA Package">
+                    <div className="vi-inspector-tabs" role="tablist">
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={inspectorTab === "style"}
+                            className={inspectorTab === "style" ? "active" : ""}
+                            onClick={() => setInspectorTab("style")}
+                        >
+                            Giao diện
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={inspectorTab === "blocks"}
+                            className={inspectorTab === "blocks" ? "active" : ""}
+                            onClick={() => setInspectorTab("blocks")}
+                        >
+                            Khối (Blocks)
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={inspectorTab === "layers"}
+                            className={inspectorTab === "layers" ? "active" : ""}
+                            onClick={() => setInspectorTab("layers")}
+                        >
+                            Lớp
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={inspectorTab === "ba"}
+                            className={inspectorTab === "ba" ? "active" : ""}
+                            onClick={() => setInspectorTab("ba")}
+                        >
+                            BA Guard
+                        </button>
+                    </div>
+
+                    {inspectorTab === "style" && (
+                        <div className="vi-inspector-body">
+                            {!selected ? (
+                                <div className="vi-empty-selection">
+                                    Nhấp vào bất kỳ thành phần nào trên màn hình để chỉnh sửa màu sắc, bố cục, chữ, khoảng cách; nhấp đúp để sửa chữ trực tiếp hoặc kéo-thả để đổi vị trí.
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="vi-selection-header">
+                                        <div className="vi-selection-meta">
+                                            <span className="vi-tag-badge">
+                                                &lt;{selected.tag}&gt;
+                                                {selected.idAttr ? `#${selected.idAttr}` : ""}
+                                            </span>
+                                            {selectedDetails?.lockedByBa && (
+                                                <span className="vi-ba-lock-badge" title={`Khóa bởi BA Guard: ${selectedDetails.lockedByBa}`}>
+                                                    <Lock size={11} /> BA: {selectedDetails.lockedByBa}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="vi-quick-actions">
+                                            <button
+                                                type="button"
+                                                className="vi-quick-btn"
+                                                title="Đưa lên trước"
+                                                onClick={() => handleMoveStep(selected.veId, "up")}
+                                            >
+                                                <ArrowUp size={13} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="vi-quick-btn"
+                                                title="Đưa xuống sau"
+                                                onClick={() => handleMoveStep(selected.veId, "down")}
+                                            >
+                                                <ArrowDown size={13} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="vi-quick-btn"
+                                                title="Nhân bản phần tử"
+                                                onClick={() => handleDuplicateSelected(selected.veId)}
+                                            >
+                                                <Copy size={13} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="vi-quick-btn"
+                                                title={selected.inlineStyles.display === "none" ? "Hiện lại" : "Ẩn phần tử"}
+                                                onClick={() =>
+                                                    updateStyleProp(
+                                                        "display",
+                                                        selected.inlineStyles.display === "none" ? "" : "none",
+                                                    )
+                                                }
+                                            >
+                                                {selected.inlineStyles.display === "none" ? <Eye size={13} /> : <EyeOff size={13} />}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="vi-quick-btn danger"
+                                                disabled={Boolean(selectedDetails?.lockedByBa)}
+                                                title={
+                                                    selectedDetails?.lockedByBa
+                                                        ? `BA Guard khóa xóa (${selectedDetails.lockedByBa})`
+                                                        : "Xóa phần tử"
+                                                }
+                                                onClick={() => handleDeleteSelected(selected.veId)}
+                                            >
+                                                <Trash2 size={13} />
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <CollapsibleCard title="Nội dung & Thuộc tính" defaultOpen>
+                                        {selected.hasOnlyText && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Nội dung chữ (hoặc nhấp đúp trên màn hình)</label>
+                                                <textarea
+                                                    className="vi-textarea"
+                                                    value={selected.directText}
+                                                    onChange={(e) => updateTextContent(e.target.value)}
+                                                />
+                                            </div>
+                                        )}
+                                        {(selected.tag === "input" || selected.tag === "textarea") && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Placeholder</label>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    value={selected.placeholder}
+                                                    onChange={(e) => updateAttribute("placeholder", e.target.value)}
+                                                />
+                                            </div>
+                                        )}
+                                        {selected.tag === "a" && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Liên kết (href)</label>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    value={selected.href}
+                                                    onChange={(e) => updateAttribute("href", e.target.value)}
+                                                />
+                                            </div>
+                                        )}
+                                        {selected.tag === "img" && (
+                                            <>
+                                                <div className="vi-field">
+                                                    <label className="vi-label">Nguồn ảnh (src)</label>
+                                                    <input
+                                                        type="text"
+                                                        className="vi-input"
+                                                        value={selected.src}
+                                                        onChange={(e) => updateAttribute("src", e.target.value)}
+                                                    />
+                                                </div>
+                                                <label className="canvas-tool" style={{ justifyContent: "center", cursor: "pointer" }}>
+                                                    <Upload size={13} /> Tải ảnh từ máy
+                                                    <input
+                                                        type="file"
+                                                        accept="image/*"
+                                                        style={{ display: "none" }}
+                                                        onChange={(e) => {
+                                                            const file = e.target.files?.[0];
+                                                            if (!file) return;
+                                                            const reader = new FileReader();
+                                                            reader.onload = () => {
+                                                                if (typeof reader.result === "string") {
+                                                                    updateAttribute("src", reader.result);
+                                                                }
+                                                            };
+                                                            reader.readAsDataURL(file);
+                                                        }}
+                                                    />
+                                                </label>
+                                            </>
+                                        )}
+                                        <div className="vi-field">
+                                            <label className="vi-label">HTML ID</label>
+                                            <input
+                                                type="text"
+                                                className="vi-input"
+                                                placeholder="vd: btn-submit"
+                                                value={selected.idAttr}
+                                                onChange={(e) => updateAttribute("id", e.target.value)}
+                                            />
+                                        </div>
+                                    </CollapsibleCard>
+
+                                    <CollapsibleCard title="Bố cục (Layout)" defaultOpen={false}>
+                                        <div className="vi-field">
+                                            <div className="vi-label-row">
+                                                <span className="vi-label">Kiểu hiển thị (Display)</span>
+                                                <button type="button" className="vi-reset-btn" onClick={() => updateStyleProp("display", "")}>
+                                                    Đặt lại
+                                                </button>
+                                            </div>
+                                            <select
+                                                className="vi-select"
+                                                value={selected.inlineStyles.display || selected.computedStyles.display || ""}
+                                                onChange={(e) => updateStyleProp("display", e.target.value)}
+                                            >
+                                                <option value="">Mặc định</option>
+                                                <option value="block">block</option>
+                                                <option value="flex">flex</option>
+                                                <option value="inline-flex">inline-flex</option>
+                                                <option value="grid">grid</option>
+                                                <option value="inline-block">inline-block</option>
+                                                <option value="none">none (ẩn)</option>
+                                            </select>
+                                        </div>
+
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Hướng Flex</span>
+                                                <div className="vi-seg-group">
+                                                    {[
+                                                        { label: "Ngang", val: "row" },
+                                                        { label: "Dọc", val: "column" },
+                                                    ].map((opt) => (
+                                                        <button
+                                                            key={opt.val}
+                                                            type="button"
+                                                            className={`vi-seg-btn ${styleVal("flex-direction", "flexDirection") === opt.val ? "active" : ""}`}
+                                                            onClick={() => {
+                                                                if (!selected.inlineStyles.display && selected.computedStyles.display !== "flex") {
+                                                                    updateStyleProp("display", "flex");
+                                                                }
+                                                                updateStyleProp("flex-direction", opt.val);
+                                                            }}
+                                                        >
+                                                            {opt.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Khoảng cách (Gap)</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.gap || "8px"}
+                                                    value={selected.inlineStyles.gap || ""}
+                                                    onChange={(e) => updateStyleProp("gap", e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Căn trục chính (Justify)</span>
+                                                <select
+                                                    className="vi-select"
+                                                    value={styleVal("justify-content", "justifyContent")}
+                                                    onChange={(e) => updateStyleProp("justify-content", e.target.value)}
+                                                >
+                                                    <option value="">Mặc định</option>
+                                                    <option value="flex-start">Đầu (flex-start)</option>
+                                                    <option value="center">Giữa (center)</option>
+                                                    <option value="flex-end">Cuối (flex-end)</option>
+                                                    <option value="space-between">Đều hai bên (between)</option>
+                                                    <option value="space-around">Đều xung quanh</option>
+                                                </select>
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Căn trục phụ (Align)</span>
+                                                <select
+                                                    className="vi-select"
+                                                    value={styleVal("align-items", "alignItems")}
+                                                    onChange={(e) => updateStyleProp("align-items", e.target.value)}
+                                                >
+                                                    <option value="">Mặc định</option>
+                                                    <option value="flex-start">Đầu (flex-start)</option>
+                                                    <option value="center">Giữa (center)</option>
+                                                    <option value="flex-end">Cuối (flex-end)</option>
+                                                    <option value="stretch">Kéo đầy (stretch)</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                    </CollapsibleCard>
+
+                                    <CollapsibleCard title="Chữ (Typography)" defaultOpen>
+                                        <div className="vi-field">
+                                            <div className="vi-label-row">
+                                                <span className="vi-label">Màu chữ</span>
+                                                <button type="button" className="vi-reset-btn" onClick={() => updateStyleProp("color", "")}>
+                                                    Đặt lại
+                                                </button>
+                                            </div>
+                                            <div className="vi-color-row">
+                                                <input
+                                                    type="color"
+                                                    className="vi-color-swatch"
+                                                    value={cssColorToHex(styleVal("color", "color"))}
+                                                    onChange={(e) => updateStyleProp("color", e.target.value)}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={cssColorToHex(selected.computedStyles.color)}
+                                                    value={selected.inlineStyles.color || ""}
+                                                    onChange={(e) => updateStyleProp("color", e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Cỡ chữ (px/rem)</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.fontSize || "14px"}
+                                                    value={selected.inlineStyles["font-size"] || ""}
+                                                    onChange={(e) => updateStyleProp("font-size", e.target.value)}
+                                                />
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Độ đậm</span>
+                                                <select
+                                                    className="vi-select"
+                                                    value={styleVal("font-weight", "fontWeight")}
+                                                    onChange={(e) => updateStyleProp("font-weight", e.target.value)}
+                                                >
+                                                    <option value="">Mặc định</option>
+                                                    <option value="400">400 (Thường)</option>
+                                                    <option value="500">500 (Trung bình)</option>
+                                                    <option value="600">600 (SemiBold)</option>
+                                                    <option value="700">700 (Đậm)</option>
+                                                    <option value="800">800 (Rất đậm)</option>
+                                                </select>
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Căn chữ</span>
+                                                <div className="vi-seg-group">
+                                                    {[
+                                                        { label: "Trái", val: "left" },
+                                                        { label: "Giữa", val: "center" },
+                                                        { label: "Phải", val: "right" },
+                                                    ].map((opt) => (
+                                                        <button
+                                                            key={opt.val}
+                                                            type="button"
+                                                            className={`vi-seg-btn ${styleVal("text-align", "textAlign") === opt.val ? "active" : ""}`}
+                                                            onClick={() => updateStyleProp("text-align", opt.val)}
+                                                        >
+                                                            {opt.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Line height</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.lineHeight || "normal"}
+                                                    value={selected.inlineStyles["line-height"] || ""}
+                                                    onChange={(e) => updateStyleProp("line-height", e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+                                    </CollapsibleCard>
+
+                                    <CollapsibleCard title="Nền (Background)" defaultOpen>
+                                        <div className="vi-field">
+                                            <div className="vi-label-row">
+                                                <span className="vi-label">Màu nền</span>
+                                                <button
+                                                    type="button"
+                                                    className="vi-reset-btn"
+                                                    onClick={() => updateStyleProp("background-color", "")}
+                                                >
+                                                    Đặt lại
+                                                </button>
+                                            </div>
+                                            <div className="vi-color-row">
+                                                <input
+                                                    type="color"
+                                                    className="vi-color-swatch"
+                                                    value={cssColorToHex(styleVal("background-color", "backgroundColor"))}
+                                                    onChange={(e) => updateStyleProp("background-color", e.target.value)}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.backgroundColor || "transparent"}
+                                                    value={selected.inlineStyles["background-color"] || ""}
+                                                    onChange={(e) => updateStyleProp("background-color", e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+                                    </CollapsibleCard>
+
+                                    <CollapsibleCard title="Kích thước & Khoảng cách" defaultOpen={false}>
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Rộng (Width)</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.width || "auto"}
+                                                    value={selected.inlineStyles.width || ""}
+                                                    onChange={(e) => updateStyleProp("width", e.target.value)}
+                                                />
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Cao (Height)</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.height || "auto"}
+                                                    value={selected.inlineStyles.height || ""}
+                                                    onChange={(e) => updateStyleProp("height", e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field">
+                                            <span className="vi-label">Padding (Trên / Phải / Dưới / Trái)</span>
+                                            <div className="vi-field-row-4">
+                                                {(
+                                                    [
+                                                        ["padding-top", "paddingTop", "T"],
+                                                        ["padding-right", "paddingRight", "R"],
+                                                        ["padding-bottom", "paddingBottom", "B"],
+                                                        ["padding-left", "paddingLeft", "L"],
+                                                    ] as const
+                                                ).map(([prop, cKey, hint]) => (
+                                                    <input
+                                                        key={prop}
+                                                        type="text"
+                                                        className="vi-input"
+                                                        title={prop}
+                                                        placeholder={selected.computedStyles[cKey] || hint}
+                                                        value={selected.inlineStyles[prop] || ""}
+                                                        onChange={(e) => updateStyleProp(prop, e.target.value)}
+                                                    />
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field">
+                                            <span className="vi-label">Margin (Trên / Phải / Dưới / Trái)</span>
+                                            <div className="vi-field-row-4">
+                                                {(
+                                                    [
+                                                        ["margin-top", "marginTop", "T"],
+                                                        ["margin-right", "marginRight", "R"],
+                                                        ["margin-bottom", "marginBottom", "B"],
+                                                        ["margin-left", "marginLeft", "L"],
+                                                    ] as const
+                                                ).map(([prop, cKey, hint]) => (
+                                                    <input
+                                                        key={prop}
+                                                        type="text"
+                                                        className="vi-input"
+                                                        title={prop}
+                                                        placeholder={selected.computedStyles[cKey] || hint}
+                                                        value={selected.inlineStyles[prop] || ""}
+                                                        onChange={(e) => updateStyleProp(prop, e.target.value)}
+                                                    />
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </CollapsibleCard>
+
+                                    <CollapsibleCard title="Viền & Hiệu ứng" defaultOpen={false}>
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Bo góc (Radius)</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.borderRadius || "12px"}
+                                                    value={selected.inlineStyles["border-radius"] || ""}
+                                                    onChange={(e) => updateStyleProp("border-radius", e.target.value)}
+                                                />
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Độ dày viền</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={selected.computedStyles.borderWidth || "1px"}
+                                                    value={selected.inlineStyles["border-width"] || ""}
+                                                    onChange={(e) => {
+                                                        updateStyleProp("border-width", e.target.value);
+                                                        if (e.target.value.trim() && !selected.inlineStyles["border-style"]) {
+                                                            updateStyleProp("border-style", "solid");
+                                                        }
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field">
+                                            <div className="vi-label-row">
+                                                <span className="vi-label">Màu viền</span>
+                                                <button
+                                                    type="button"
+                                                    className="vi-reset-btn"
+                                                    onClick={() => updateStyleProp("border-color", "")}
+                                                >
+                                                    Đặt lại
+                                                </button>
+                                            </div>
+                                            <div className="vi-color-row">
+                                                <input
+                                                    type="color"
+                                                    className="vi-color-swatch"
+                                                    value={cssColorToHex(styleVal("border-color", "borderColor"))}
+                                                    onChange={(e) => {
+                                                        if (!selected.inlineStyles["border-style"]) {
+                                                            updateStyleProp("border-style", "solid");
+                                                        }
+                                                        updateStyleProp("border-color", e.target.value);
+                                                    }}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder={cssColorToHex(selected.computedStyles.borderColor)}
+                                                    value={selected.inlineStyles["border-color"] || ""}
+                                                    onChange={(e) => updateStyleProp("border-color", e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Độ mờ ({selected.inlineStyles.opacity || selected.computedStyles.opacity || "1"})</span>
+                                                <input
+                                                    type="range"
+                                                    min="0"
+                                                    max="1"
+                                                    step="0.05"
+                                                    value={Number(selected.inlineStyles.opacity ?? selected.computedStyles.opacity ?? 1)}
+                                                    onChange={(e) => updateStyleProp("opacity", e.target.value)}
+                                                />
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Đổ bóng (Shadow)</span>
+                                                <select
+                                                    className="vi-select"
+                                                    value={selected.inlineStyles["box-shadow"] || ""}
+                                                    onChange={(e) => updateStyleProp("box-shadow", e.target.value)}
+                                                >
+                                                    {SHADOW_PRESETS.map((p) => (
+                                                        <option key={p.label} value={p.value}>
+                                                            {p.label}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                        </div>
+                                    </CollapsibleCard>
+                                </>
+                            )}
+                        </div>
+                    )}
+
+                    {inspectorTab === "blocks" && (
+                        <div className="vi-inspector-body">
+                            <p className="vi-blocks-hint">
+                                Kéo khối thả trực tiếp vào màn hình bên trái, hoặc bấm chèn nhanh quanh phần tử đang chọn
+                                {selected ? ` (<${selected.tag}>)` : ""}.
+                            </p>
+                            {(["Cơ bản", "Bố cục"] as const).map((cat) => (
+                                <div key={cat} className="vi-blocks-cat">
+                                    <h4>{cat}</h4>
+                                    <div className="vi-blocks-grid">
+                                        {VISUAL_BLOCKS.filter((b) => b.category === cat).map((blk) => (
+                                            <div
+                                                key={blk.id}
+                                                className="vi-block-card"
+                                                draggable
+                                                onDragStart={(e) => {
+                                                    e.dataTransfer.effectAllowed = "copy";
+                                                    e.dataTransfer.setData("application/x-vi-block", blk.html);
+                                                }}
+                                            >
+                                                <div className="vi-block-title">
+                                                    <Plus size={13} style={{ color: "var(--violet)" }} />
+                                                    <span>{blk.label}</span>
+                                                </div>
+                                                <div className="vi-block-actions">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleInsertBlock(selected?.veId || null, "before", blk.html)}
+                                                    >
+                                                        Trước
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleInsertBlock(selected?.veId || null, "inside", blk.html)}
+                                                    >
+                                                        Trong
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleInsertBlock(selected?.veId || null, "after", blk.html)}
+                                                    >
+                                                        Sau
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {inspectorTab === "layers" && (
+                        <div className="vi-inspector-body">
+                            <p className="vi-blocks-hint">
+                                Nhấp để chọn phần tử hoặc kéo-thả lớp để sắp xếp lại thứ tự DOM.
+                            </p>
+                            {layers.map((node) => (
+                                <LayerTreeItem
+                                    key={node.veId}
+                                    node={node}
+                                    depth={0}
+                                    selectedVeId={selected?.veId || ""}
+                                    onSelect={(veId) => postToIframe("select-ve", { veId, scrollIntoView: true })}
+                                    onDropMove={(sourceId, targetId, pos) => handleDropMove(sourceId, targetId, pos)}
+                                />
+                            ))}
+                        </div>
+                    )}
+
+                    {inspectorTab === "ba" && (
+                        <div className="vi-inspector-body">
+                            <div className="vi-ba-panel">
+                                <div className="vi-ba-card">
+                                    <h4>Cơ chế bảo vệ: Warn &amp; Override</h4>
+                                    <span>
+                                        Hệ thống kiểm tra BA Package trước khi lưu. Các thành phần bắt buộc được khóa xóa nhầm trên canvas; nếu thay đổi làm thiếu yêu cầu BA, bạn sẽ được cảnh báo trước khi bấm <strong>Vẫn lưu</strong>.
+                                    </span>
+                                </div>
+
+                                <div className="vi-ba-card">
+                                    <h4>Trường / Nội dung bắt buộc ({constraints?.required_fields.length ?? 0})</h4>
+                                    {constraints?.required_fields.length ? (
+                                        <ul className="vi-ba-list">
+                                            {constraints.required_fields.map((item, idx) => (
+                                                <li key={`${item.label}-${idx}`}>
+                                                    <strong>{item.label}</strong> <small>({item.rule})</small>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    ) : (
+                                        <span style={{ color: "var(--text-muted)" }}>Chưa có trường bắt buộc riêng cho màn này.</span>
+                                    )}
+                                </div>
+
+                                <div className="vi-ba-card">
+                                    <h4>Hành động / Nút bắt buộc ({constraints?.required_actions.length ?? 0})</h4>
+                                    {constraints?.required_actions.length ? (
+                                        <ul className="vi-ba-list">
+                                            {constraints.required_actions.map((item, idx) => (
+                                                <li key={`${item.label}-${idx}`}>
+                                                    <strong>{item.label}</strong> <small>({item.rule})</small>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    ) : (
+                                        <span style={{ color: "var(--text-muted)" }}>Chưa có nút bắt buộc riêng cho màn này.</span>
+                                    )}
+                                </div>
+
+                                <div className="vi-ba-card">
+                                    <h4>Business Rules ({constraints?.business_rules.length ?? 0})</h4>
+                                    {constraints?.business_rules.length ? (
+                                        <ul className="vi-ba-list">
+                                            {constraints.business_rules.map((rule) => (
+                                                <li key={rule.id}>
+                                                    <strong>{rule.id}:</strong> {rule.description}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    ) : (
+                                        <span style={{ color: "var(--text-muted)" }}>Không có rule bổ sung.</span>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </aside>
+            </div>
+
+            {pendingViolations && (
+                <div className="vi-guard-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ba-guard-modal-title">
+                    <div className="vi-guard-modal">
+                        <div className="vi-guard-modal-head">
+                            <AlertTriangle size={22} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
+                            <div>
+                                <h3 id="ba-guard-modal-title">Cảnh báo vi phạm BA Package</h3>
+                                <p>
+                                    Chỉnh sửa hiện tại chưa đáp ứng {pendingViolations.violations.length} ràng buộc đã chốt từ BA Package. Bạn có muốn quay lại chỉnh sửa hay vẫn lưu phiên bản này?
+                                </p>
+                            </div>
+                        </div>
+                        <ul className="vi-violation-list">
+                            {pendingViolations.violations.map((v, idx) => (
+                                <li key={`${v.code}-${idx}`}>
+                                    <strong>{v.rule}</strong>
+                                    <span>{v.message}</span>
+                                </li>
+                            ))}
+                        </ul>
+                        <div className="vi-guard-modal-actions">
+                            <button
+                                type="button"
+                                className="secondary-button"
+                                disabled={saving}
+                                onClick={() => setPendingViolations(null)}
+                            >
+                                Quay lại sửa
+                            </button>
+                            <button
+                                type="button"
+                                className="primary-button"
+                                disabled={saving}
+                                onClick={() =>
+                                    void commitSave(
+                                        pendingViolations.html,
+                                        "Chỉnh sửa trực quan (xác nhận bỏ qua cảnh báo BA)",
+                                    )
+                                }
+                            >
+                                {saving ? "Đang lưu..." : "Vẫn lưu"}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </section>
+    );
+}

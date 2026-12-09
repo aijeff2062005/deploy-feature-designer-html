@@ -1,12 +1,14 @@
 """MCP client for the private Basic Memory project index."""
 from __future__ import annotations
 
-import anyio
+import asyncio
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import anyio
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -47,7 +49,17 @@ class BasicMemoryClient:
         if not self.endpoint:
             raise RuntimeError("BASIC_MEMORY_MCP_URL is not configured")
         try:
-            return anyio.run(self._call_async, tool, arguments)
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return anyio.run(self._call_async, tool, arguments)
+
+            # BA tools can invoke this synchronous client from an active
+            # asyncio loop. Run the MCP coroutine on a worker thread so
+            # anyio.run gets its own loop instead of failing with
+            # "Already running asyncio in this thread".
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                return executor.submit(anyio.run, self._call_async, tool, arguments).result()
         except BaseExceptionGroup as error:
             # MCP v2 can wrap a tool error raised inside its async context
             # managers in nested ExceptionGroups. Flatten those groups so

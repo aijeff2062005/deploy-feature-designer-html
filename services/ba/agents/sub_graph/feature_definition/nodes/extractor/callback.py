@@ -11,6 +11,11 @@ from google.genai import types
 
 from agents.ba_agent.constants import INTERNAL_START_TOKEN
 from agents.sub_graph.feature_definition.schemas import FeatureDefinitionData
+from agents.sub_graph.shared.context_trim import (
+    empty_extractor_response,
+    extract_latest_user_text,
+    should_skip_extractor_for_question,
+)
 from callbacks.inject_context import insert_context
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from agents.sub_graph.shared.project_context import fd_context_prompt
@@ -81,22 +86,18 @@ async def fd_extractor_inject_callback(
     """
     Inject current Feature Definition current artifact into context.
     """
-    content = getattr(callback_context, "user_content", None)
-    parts = getattr(content, "parts", None) or []
-    user_text = "\n".join(str(getattr(part, "text", "") or "") for part in parts).strip()
+    user_text = extract_latest_user_text(callback_context, llm_request)
     if user_text.lstrip().startswith(INTERNAL_START_TOKEN):
         logger.info(
             "fd_extractor_inject_callback: skipping auto-extraction on internal start so discussion can propose first"
         )
-        return LlmResponse(
-            content=types.Content(
-                role="model",
-                parts=[
-                    types.Part(
-                        text='{"goal":"","actors":null,"scope_in":null,"scope_out":null,"screen_specs":null,"continuity":null}'
-                    )
-                ],
-            )
+        return empty_extractor_response(
+            '{"goal":"","actors":null,"scope_in":null,"scope_out":null,"screen_specs":null,"continuity":null}'
+        )
+    if should_skip_extractor_for_question(user_text):
+        logger.info("fd_extractor_inject_callback: skipping extraction for pure informational question")
+        return empty_extractor_response(
+            '{"goal":"","actors":null,"scope_in":null,"scope_out":null,"screen_specs":null,"continuity":null}'
         )
 
     state = callback_context.state
