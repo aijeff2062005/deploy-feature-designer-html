@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     AlertTriangle,
     ArrowDown,
+    ArrowLeft,
     ArrowUp,
     CheckCircle2,
     ChevronDown,
@@ -9,7 +10,9 @@ import {
     Copy,
     Eye,
     EyeOff,
+    GitCompareArrows,
     Lock,
+    PanelLeft,
     Plus,
     Redo2,
     Save,
@@ -18,7 +21,6 @@ import {
     Trash2,
     Undo2,
     Upload,
-    X,
 } from "lucide-react";
 import { api, type BaConstraintsResponse, type BaViolation } from "../api";
 import type { Screen } from "../types";
@@ -52,13 +54,26 @@ import "./visual-inspector.css";
 interface Props {
     sessionId: string;
     screen: Screen;
+    screens?: Screen[];
     documentHtml?: string;
+    onSelectScreen?: (screenId: string) => void;
     onSaved: (saved: Screen) => void;
     onClose: () => void;
 }
 
 const MAX_UNDO_HISTORY = 40;
 const MOBILE_BASE_HEIGHT = 844;
+const INITIAL_SCREEN_VERSION = 1;
+const MIN_FIT_SCALE_SINGLE = 0.45;
+const MIN_FIT_SCALE_COMPARE = 0.35;
+const COMPARE_COL_GAP = 18;
+const COMPARE_COL_HEADER_HEIGHT = 36;
+const NO_SCROLL_STYLE_TAG =
+    "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
+
+function injectNoScrollStyle(doc: string): string {
+    return doc.includes("</head>") ? doc.replace("</head>", `${NO_SCROLL_STYLE_TAG}</head>`) : NO_SCROLL_STYLE_TAG + doc;
+}
 const SHADOW_PRESETS = [
     { label: "Mặc định", value: "" },
     { label: "Không bóng", value: "none" },
@@ -193,9 +208,20 @@ function LayerTreeItem({
     );
 }
 
-export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved, onClose }: Props) {
+export function VisualInspectorEditor({
+    sessionId,
+    screen,
+    screens,
+    documentHtml,
+    onSelectScreen,
+    onSaved,
+    onClose,
+}: Props) {
     const iframeRef = useRef<HTMLIFrameElement>(null);
+    const v1IframeRef = useRef<HTMLIFrameElement>(null);
+    const stageScrollRef = useRef<HTMLDivElement>(null);
     const baseDocRef = useRef<string>("");
+    const v1LoadedKeyRef = useRef<string>("");
     const sourceStateRef = useRef<SourceDocumentState | null>(null);
     const undoStackRef = useRef<SourceDocumentState[]>([]);
     const redoStackRef = useRef<SourceDocumentState[]>([]);
@@ -208,9 +234,19 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
     const [notice, setNotice] = useState("");
     const [srcDoc, setSrcDoc] = useState("");
     const [frameHeight, setFrameHeight] = useState(MOBILE_BASE_HEIGHT);
-    const [inspectorTab, setInspectorTab] = useState<"style" | "blocks" | "layers" | "ba">("style");
+    const [leftPanelOpen, setLeftPanelOpen] = useState(true);
+    const [leftTab, setLeftTab] = useState<"layers" | "blocks">("layers");
+    const [inspectorTab, setInspectorTab] = useState<"style" | "ba">("style");
     const [showOutlines, setShowOutlines] = useState(true);
     const [previewMode, setPreviewMode] = useState(false);
+    const [zoomMode, setZoomMode] = useState<"fit" | "100" | "85" | "75">("fit");
+    const [fitScale, setFitScale] = useState(1);
+    const [compareV1, setCompareV1] = useState(false);
+    const [v1Doc, setV1Doc] = useState("");
+    const [v1Version, setV1Version] = useState(INITIAL_SCREEN_VERSION);
+    const [v1Height, setV1Height] = useState(MOBILE_BASE_HEIGHT);
+    const [v1Loading, setV1Loading] = useState(false);
+    const [v1Error, setV1Error] = useState("");
 
     const [canUndo, setCanUndo] = useState(false);
     const [canRedo, setCanRedo] = useState(false);
@@ -314,6 +350,75 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
             active = false;
         };
     }, [sessionId, screen.id, screen.version, documentHtml, syncDerivedMeta, syncUndoRedoFlags]);
+
+    useEffect(() => {
+        v1LoadedKeyRef.current = "";
+        setV1Doc("");
+        setV1Height(MOBILE_BASE_HEIGHT);
+        setV1Error("");
+        setV1Version(INITIAL_SCREEN_VERSION);
+    }, [sessionId, screen.id]);
+
+    useEffect(() => {
+        if (!compareV1) return;
+        const cacheKey = `${sessionId}:${screen.id}`;
+        if (v1LoadedKeyRef.current === cacheKey && v1Doc) return;
+
+        let active = true;
+        setV1Loading(true);
+        setV1Error("");
+        setV1Height(MOBILE_BASE_HEIGHT);
+
+        const loadInitialDoc = async () => {
+            try {
+                const doc = await api.screenDocument(sessionId, screen.id, INITIAL_SCREEN_VERSION);
+                return { version: INITIAL_SCREEN_VERSION, doc };
+            } catch {
+                const versions = await api.screenVersions(sessionId, screen.id);
+                if (!versions.length) {
+                    throw new Error("Không tìm thấy lịch sử phiên bản.");
+                }
+                const earliestVersion = versions.reduce(
+                    (min, item) => (item.version < min ? item.version : min),
+                    versions[0].version,
+                );
+                const doc = await api.screenDocument(sessionId, screen.id, earliestVersion);
+                return { version: earliestVersion, doc };
+            }
+        };
+
+        loadInitialDoc()
+            .then(({ version, doc }) => {
+                if (!active) return;
+                v1LoadedKeyRef.current = cacheKey;
+                setV1Version(version);
+                setV1Doc(injectNoScrollStyle(doc));
+                setV1Loading(false);
+            })
+            .catch((err) => {
+                if (!active) return;
+                setV1Error(err instanceof Error ? err.message : "Không thể tải bản gốc v1.");
+                setV1Loading(false);
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [compareV1, sessionId, screen.id, v1Doc]);
+
+    useEffect(() => {
+        const onMessage = (event: MessageEvent) => {
+            if (event.source !== v1IframeRef.current?.contentWindow) return;
+            const data = event.data as { source?: string; type?: string; height?: number };
+            if (data?.source !== "designer-screen") return;
+            if ((data.type === "ready" || data.type === "resize") && data.height) {
+                const h = Number(data.height || 0);
+                if (h > 0) setV1Height((prev) => Math.max(prev, h, MOBILE_BASE_HEIGHT));
+            }
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+    }, []);
 
     useEffect(() => {
         postToIframe("set-outlines", { enabled: showOutlines });
@@ -653,12 +758,68 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
 
     const frameWidth = screen.width || 390;
 
+    useEffect(() => {
+        const el = stageScrollRef.current;
+        if (!el) return;
+        const measure = () => {
+            if (compareV1) {
+                const availH = Math.max(280, el.clientHeight - 20 - COMPARE_COL_HEADER_HEIGHT);
+                const availW = Math.max(240, el.clientWidth - 28 - COMPARE_COL_GAP);
+                const targetH = Math.max(frameHeight, v1Height);
+                const nextScale = Math.max(
+                    MIN_FIT_SCALE_COMPARE,
+                    Math.min(1, availH / targetH, availW / (frameWidth * 2)),
+                );
+                setFitScale(Number(nextScale.toFixed(3)));
+            } else {
+                const availH = Math.max(300, el.clientHeight - 20);
+                const availW = Math.max(240, el.clientWidth - 28);
+                const nextScale = Math.max(
+                    MIN_FIT_SCALE_SINGLE,
+                    Math.min(1, availH / frameHeight, availW / frameWidth),
+                );
+                setFitScale(Number(nextScale.toFixed(3)));
+            }
+        };
+        measure();
+        const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+        ro?.observe(el);
+        window.addEventListener("resize", measure);
+        return () => {
+            ro?.disconnect();
+            window.removeEventListener("resize", measure);
+        };
+    }, [frameHeight, v1Height, frameWidth, leftPanelOpen, loading, compareV1]);
+
+    const effectiveScale = zoomMode === "fit" ? fitScale : Number(zoomMode) / 100;
+
     return (
         <section className="vi-editor-shell" aria-label="Trình chỉnh sửa trực quan Visual Inspector">
             <header className="vi-editor-bar">
                 <div className="vi-editor-bar-group">
-                    <strong>{screen.name}</strong>
+                    <button type="button" className="canvas-tool" onClick={onClose} title="Thoát chế độ chỉnh sửa trực quan">
+                        <ArrowLeft size={14} /> Đóng
+                    </button>
+                    {screens && screens.length > 1 && onSelectScreen ? (
+                        <select
+                            className="vi-screen-select"
+                            aria-label="Chọn màn hình đang sửa"
+                            value={screen.id}
+                            onChange={(e) => onSelectScreen(e.target.value)}
+                        >
+                            {screens.map((s, idx) => (
+                                <option key={s.id} value={s.id}>
+                                    #{idx + 1} {s.name}
+                                </option>
+                            ))}
+                        </select>
+                    ) : (
+                        <strong className="vi-screen-title">{screen.name}</strong>
+                    )}
                     <span className="canvas-chip">v{screen.version}</span>
+                </div>
+
+                <div className="vi-editor-bar-group">
                     <button
                         type="button"
                         className="canvas-tool"
@@ -679,6 +840,14 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
                     </button>
                     <button
                         type="button"
+                        className={`canvas-tool ${leftPanelOpen ? "active" : ""}`}
+                        title="Hiện/ẩn bảng Lớp & Khối bên trái"
+                        onClick={() => setLeftPanelOpen((v) => !v)}
+                    >
+                        <PanelLeft size={14} /> Lớp &amp; Khối
+                    </button>
+                    <button
+                        type="button"
                         className={`canvas-tool ${showOutlines ? "active" : ""}`}
                         title="Hiện/ẩn viền khung thành phần"
                         onClick={() => setShowOutlines((v) => !v)}
@@ -693,6 +862,25 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
                     >
                         <Eye size={14} /> {previewMode ? "Thoát xem thử" : "Xem thử"}
                     </button>
+                    <button
+                        type="button"
+                        className={`canvas-tool ${compareV1 ? "active" : ""}`}
+                        title="So sánh song song với bản gốc đầu tiên (v1)"
+                        onClick={() => setCompareV1((v) => !v)}
+                    >
+                        <GitCompareArrows size={14} /> So sánh v{v1Version}
+                    </button>
+                    <select
+                        className="vi-zoom-select"
+                        aria-label="Tỷ lệ hiển thị màn hình"
+                        value={zoomMode}
+                        onChange={(e) => setZoomMode(e.target.value as "fit" | "100" | "85" | "75")}
+                    >
+                        <option value="fit">Vừa khung ({Math.round(fitScale * 100)}%)</option>
+                        <option value="100">100%</option>
+                        <option value="85">85%</option>
+                        <option value="75">75%</option>
+                    </select>
                 </div>
 
                 <div className="vi-editor-bar-group">
@@ -715,46 +903,202 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
                     >
                         <Save size={14} /> {saving ? "Đang kiểm tra & lưu..." : "Lưu phiên bản"}
                     </button>
-                    <button type="button" className="canvas-tool" onClick={onClose}>
-                        <X size={14} /> Đóng
-                    </button>
                 </div>
             </header>
 
             {error && (
-                <div style={{ padding: "8px 16px", background: "rgba(220,38,38,0.12)", color: "#dc2626", fontSize: 13 }}>
+                <div style={{ padding: "7px 14px", background: "rgba(220,38,38,0.12)", color: "#dc2626", fontSize: 12.5 }}>
                     {error}
                 </div>
             )}
             {notice && (
-                <div style={{ padding: "8px 16px", background: "rgba(22,163,74,0.12)", color: "#16a34a", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
-                    <CheckCircle2 size={15} /> {notice}
+                <div style={{ padding: "7px 14px", background: "rgba(22,163,74,0.12)", color: "#16a34a", fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+                    <CheckCircle2 size={14} /> {notice}
                 </div>
             )}
 
             <div className="vi-editor-workspace">
+                {leftPanelOpen && (
+                    <aside className="vi-left-panel" aria-label="Bảng Lớp và Khối">
+                        <div className="vi-panel-tabs" role="tablist">
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={leftTab === "layers"}
+                                className={leftTab === "layers" ? "active" : ""}
+                                onClick={() => setLeftTab("layers")}
+                            >
+                                Lớp
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={leftTab === "blocks"}
+                                className={leftTab === "blocks" ? "active" : ""}
+                                onClick={() => setLeftTab("blocks")}
+                            >
+                                Khối (Blocks)
+                            </button>
+                        </div>
+
+                        {leftTab === "layers" && (
+                            <div className="vi-inspector-body">
+                                <p className="vi-blocks-hint">
+                                    Nhấp để chọn hoặc kéo-thả lớp để sắp xếp thứ tự DOM.
+                                </p>
+                                {layers.map((node) => (
+                                    <LayerTreeItem
+                                        key={node.veId}
+                                        node={node}
+                                        depth={0}
+                                        selectedVeId={selected?.veId || ""}
+                                        onSelect={(veId) => postToIframe("select-ve", { veId, scrollIntoView: true })}
+                                        onDropMove={(sourceId, targetId, pos) => handleDropMove(sourceId, targetId, pos)}
+                                    />
+                                ))}
+                            </div>
+                        )}
+
+                        {leftTab === "blocks" && (
+                            <div className="vi-inspector-body">
+                                <p className="vi-blocks-hint">
+                                    Kéo khối sang màn hình giữa hoặc bấm chèn quanh phần tử đang chọn
+                                    {selected ? ` (<${selected.tag}>)` : ""}.
+                                </p>
+                                {(["Cơ bản", "Bố cục"] as const).map((cat) => (
+                                    <div key={cat} className="vi-blocks-cat">
+                                        <h4>{cat}</h4>
+                                        <div className="vi-blocks-grid">
+                                            {VISUAL_BLOCKS.filter((b) => b.category === cat).map((blk) => (
+                                                <div
+                                                    key={blk.id}
+                                                    className="vi-block-card"
+                                                    draggable
+                                                    onDragStart={(e) => {
+                                                        e.dataTransfer.effectAllowed = "copy";
+                                                        e.dataTransfer.setData("application/x-vi-block", blk.html);
+                                                    }}
+                                                >
+                                                    <div className="vi-block-title">
+                                                        <Plus size={13} style={{ color: "var(--violet)" }} />
+                                                        <span>{blk.label}</span>
+                                                    </div>
+                                                    <div className="vi-block-actions">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleInsertBlock(selected?.veId || null, "before", blk.html)}
+                                                        >
+                                                            Trước
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleInsertBlock(selected?.veId || null, "inside", blk.html)}
+                                                        >
+                                                            Trong
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleInsertBlock(selected?.veId || null, "after", blk.html)}
+                                                        >
+                                                            Sau
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </aside>
+                )}
+
                 <div className="vi-canvas-stage">
                     {loading && (
                         <div style={{ padding: 24, fontSize: 13, color: "var(--text-muted)" }}>
                             Đang nạp trình chỉnh sửa trực quan…
                         </div>
                     )}
-                    {!loading && srcDoc && (
-                        <div className="vi-canvas-scroll">
-                            <div
-                                className="vi-device-frame"
-                                style={{ width: frameWidth, height: frameHeight }}
-                            >
-                                <iframe
-                                    ref={iframeRef}
-                                    className="vi-device-iframe"
-                                    title={`${screen.name} — Visual Inspector`}
-                                    sandbox="allow-scripts allow-forms allow-popups"
-                                    srcDoc={srcDoc}
-                                />
+                    <div className="vi-canvas-scroll" ref={stageScrollRef}>
+                        {!loading && srcDoc && (
+                            <div className={`vi-compare-row ${compareV1 ? "comparing" : ""}`}>
+                                {compareV1 && (
+                                    <div key="v1-ref" className="vi-compare-col">
+                                        <div className="vi-compare-col-head">
+                                            <strong>Bản gốc · v{v1Version}</strong>
+                                            <span className="vi-compare-badge">Chỉ xem</span>
+                                        </div>
+                                        <div
+                                            className="vi-device-scale-box"
+                                            style={{
+                                                width: Math.round(frameWidth * effectiveScale),
+                                                height: Math.round(v1Height * effectiveScale),
+                                            }}
+                                        >
+                                            <div
+                                                className="vi-device-frame vi-device-frame-ref"
+                                                style={{
+                                                    width: frameWidth,
+                                                    height: v1Height,
+                                                    transform: `scale(${effectiveScale})`,
+                                                    transformOrigin: "top left",
+                                                }}
+                                            >
+                                                {v1Loading ? (
+                                                    <div className="vi-compare-placeholder">Đang tải bản gốc v{v1Version}…</div>
+                                                ) : v1Error ? (
+                                                    <div className="vi-compare-placeholder error">{v1Error}</div>
+                                                ) : v1Doc ? (
+                                                    <iframe
+                                                        ref={v1IframeRef}
+                                                        className="vi-device-iframe"
+                                                        title={`${screen.name} — Bản gốc v${v1Version}`}
+                                                        sandbox="allow-scripts allow-forms"
+                                                        srcDoc={v1Doc}
+                                                    />
+                                                ) : null}
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                                <div key="live-editor" className="vi-compare-col">
+                                    {compareV1 && (
+                                        <div className="vi-compare-col-head live">
+                                            <strong>Đang chỉnh sửa · v{screen.version}</strong>
+                                            <span className={`vi-compare-badge ${canUndo ? "dirty" : "live"}`}>
+                                                {canUndo ? "Có thay đổi chưa lưu" : "Trực tiếp"}
+                                            </span>
+                                        </div>
+                                    )}
+                                    <div
+                                        className="vi-device-scale-box"
+                                        style={{
+                                            width: Math.round(frameWidth * effectiveScale),
+                                            height: Math.round(frameHeight * effectiveScale),
+                                        }}
+                                    >
+                                        <div
+                                            className="vi-device-frame vi-device-frame-live"
+                                            style={{
+                                                width: frameWidth,
+                                                height: frameHeight,
+                                                transform: `scale(${effectiveScale})`,
+                                                transformOrigin: "top left",
+                                            }}
+                                        >
+                                            <iframe
+                                                ref={iframeRef}
+                                                className="vi-device-iframe"
+                                                title={`${screen.name} — Visual Inspector`}
+                                                sandbox="allow-scripts allow-forms allow-popups"
+                                                srcDoc={srcDoc}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
-                        </div>
-                    )}
+                        )}
+                    </div>
                     {breadcrumb.length > 0 && (
                         <nav className="vi-breadcrumb-bar" aria-label="Cấu trúc phần tử đang chọn">
                             {breadcrumb.map((item, idx) => (
@@ -783,24 +1127,6 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
                             onClick={() => setInspectorTab("style")}
                         >
                             Giao diện
-                        </button>
-                        <button
-                            type="button"
-                            role="tab"
-                            aria-selected={inspectorTab === "blocks"}
-                            className={inspectorTab === "blocks" ? "active" : ""}
-                            onClick={() => setInspectorTab("blocks")}
-                        >
-                            Khối (Blocks)
-                        </button>
-                        <button
-                            type="button"
-                            role="tab"
-                            aria-selected={inspectorTab === "layers"}
-                            className={inspectorTab === "layers" ? "active" : ""}
-                            onClick={() => setInspectorTab("layers")}
-                        >
-                            Lớp
                         </button>
                         <button
                             type="button"
@@ -1340,76 +1666,6 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
                         </div>
                     )}
 
-                    {inspectorTab === "blocks" && (
-                        <div className="vi-inspector-body">
-                            <p className="vi-blocks-hint">
-                                Kéo khối thả trực tiếp vào màn hình bên trái, hoặc bấm chèn nhanh quanh phần tử đang chọn
-                                {selected ? ` (<${selected.tag}>)` : ""}.
-                            </p>
-                            {(["Cơ bản", "Bố cục"] as const).map((cat) => (
-                                <div key={cat} className="vi-blocks-cat">
-                                    <h4>{cat}</h4>
-                                    <div className="vi-blocks-grid">
-                                        {VISUAL_BLOCKS.filter((b) => b.category === cat).map((blk) => (
-                                            <div
-                                                key={blk.id}
-                                                className="vi-block-card"
-                                                draggable
-                                                onDragStart={(e) => {
-                                                    e.dataTransfer.effectAllowed = "copy";
-                                                    e.dataTransfer.setData("application/x-vi-block", blk.html);
-                                                }}
-                                            >
-                                                <div className="vi-block-title">
-                                                    <Plus size={13} style={{ color: "var(--violet)" }} />
-                                                    <span>{blk.label}</span>
-                                                </div>
-                                                <div className="vi-block-actions">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleInsertBlock(selected?.veId || null, "before", blk.html)}
-                                                    >
-                                                        Trước
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleInsertBlock(selected?.veId || null, "inside", blk.html)}
-                                                    >
-                                                        Trong
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleInsertBlock(selected?.veId || null, "after", blk.html)}
-                                                    >
-                                                        Sau
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-
-                    {inspectorTab === "layers" && (
-                        <div className="vi-inspector-body">
-                            <p className="vi-blocks-hint">
-                                Nhấp để chọn phần tử hoặc kéo-thả lớp để sắp xếp lại thứ tự DOM.
-                            </p>
-                            {layers.map((node) => (
-                                <LayerTreeItem
-                                    key={node.veId}
-                                    node={node}
-                                    depth={0}
-                                    selectedVeId={selected?.veId || ""}
-                                    onSelect={(veId) => postToIframe("select-ve", { veId, scrollIntoView: true })}
-                                    onDropMove={(sourceId, targetId, pos) => handleDropMove(sourceId, targetId, pos)}
-                                />
-                            ))}
-                        </div>
-                    )}
-
                     {inspectorTab === "ba" && (
                         <div className="vi-inspector-body">
                             <div className="vi-ba-panel">
@@ -1467,6 +1723,7 @@ export function VisualInspectorEditor({ sessionId, screen, documentHtml, onSaved
                             </div>
                         </div>
                     )}
+
                 </aside>
             </div>
 

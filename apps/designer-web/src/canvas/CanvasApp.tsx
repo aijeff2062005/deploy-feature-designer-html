@@ -1489,7 +1489,13 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                         <VisualInspectorEditor
                             sessionId={sessionId}
                             screen={screen}
+                            screens={screens}
                             documentHtml={doc}
+                            onSelectScreen={(id) => {
+                                setCurrent(id);
+                                setCodeScreenId(id);
+                                setVersion(undefined);
+                            }}
                             onSaved={async () => {
                                 setVersion(undefined);
                                 await loadScreens();
