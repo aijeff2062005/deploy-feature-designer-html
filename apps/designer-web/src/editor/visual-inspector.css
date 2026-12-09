@@ -590,15 +590,17 @@
 
 .vi-blocks-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: 1fr;
+  gap: 7px;
 }
 
 .vi-block-card {
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px;
+  gap: 7px;
+  padding: 8px 10px;
   border-radius: 9px;
   border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.24));
   background: var(--bg-surface-raised);
@@ -619,12 +621,15 @@
 }
 
 .vi-block-actions {
-  display: flex;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .vi-block-actions button {
-  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-align: center;
   border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.25));
   border-radius: 5px;
   background: var(--bg-surface);
@@ -632,7 +637,7 @@
   font: inherit;
   font-size: 10.5px;
   font-weight: 600;
-  padding: 3px 4px;
+  padding: 4px 6px;
   cursor: pointer;
 }
 

@@ -235,7 +235,7 @@ export function VisualInspectorEditor({
     const [srcDoc, setSrcDoc] = useState("");
     const [frameHeight, setFrameHeight] = useState(MOBILE_BASE_HEIGHT);
     const [leftPanelOpen, setLeftPanelOpen] = useState(true);
-    const [leftTab, setLeftTab] = useState<"layers" | "blocks">("layers");
+    const [leftTab, setLeftTab] = useState<"blocks" | "layers">("blocks");
     const [inspectorTab, setInspectorTab] = useState<"style" | "ba">("style");
     const [showOutlines, setShowOutlines] = useState(true);
     const [previewMode, setPreviewMode] = useState(false);
@@ -841,10 +841,10 @@ export function VisualInspectorEditor({
                     <button
                         type="button"
                         className={`canvas-tool ${leftPanelOpen ? "active" : ""}`}
-                        title="Hiện/ẩn bảng Lớp & Khối bên trái"
+                        title="Hiện/ẩn bảng Khối & Lớp bên trái"
                         onClick={() => setLeftPanelOpen((v) => !v)}
                     >
-                        <PanelLeft size={14} /> Lớp &amp; Khối
+                        <PanelLeft size={14} /> Khối &amp; Lớp
                     </button>
                     <button
                         type="button"
@@ -919,17 +919,8 @@ export function VisualInspectorEditor({
 
             <div className="vi-editor-workspace">
                 {leftPanelOpen && (
-                    <aside className="vi-left-panel" aria-label="Bảng Lớp và Khối">
+                    <aside className="vi-left-panel" aria-label="Bảng Khối và Lớp">
                         <div className="vi-panel-tabs" role="tablist">
-                            <button
-                                type="button"
-                                role="tab"
-                                aria-selected={leftTab === "layers"}
-                                className={leftTab === "layers" ? "active" : ""}
-                                onClick={() => setLeftTab("layers")}
-                            >
-                                Lớp
-                            </button>
                             <button
                                 type="button"
                                 role="tab"
@@ -938,6 +929,15 @@ export function VisualInspectorEditor({
                                 onClick={() => setLeftTab("blocks")}
                             >
                                 Khối (Blocks)
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={leftTab === "layers"}
+                                className={leftTab === "layers" ? "active" : ""}
+                                onClick={() => setLeftTab("layers")}
+                            >
+                                Lớp
                             </button>
                         </div>
 
