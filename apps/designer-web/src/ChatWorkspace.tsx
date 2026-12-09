@@ -1657,71 +1657,79 @@ export function ChatWorkspace({
                                 </div>
 
                                 <div className="chat-review-actions">
-                                    {reviewRun.stage === "review_final" && onOpenCanvas && (
+                                    {reviewRun.stage === "review_final" && (onOpenCanvas || sessionId) && (
+                                        <div className="chat-review-utility-actions">
+                                            {onOpenCanvas && (
+                                                <button
+                                                    className="chat-review-btn secondary"
+                                                    onClick={() => onOpenCanvas()}
+                                                    disabled={submittingReview}
+                                                    type="button"
+                                                >
+                                                    <ExternalLink size={15} />
+                                                    Mở trang thiết kế
+                                                </button>
+                                            )}
+                                            {sessionId && (
+                                                <a className="chat-review-btn secondary" href={api.exportUrl(sessionId, "fig")}>
+                                                    <Download size={15} />
+                                                    Tải file .fig
+                                                </a>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    <div className="chat-review-decision-actions">
                                         <button
-                                            className="chat-review-btn"
-                                            onClick={() => onOpenCanvas()}
+                                            className="chat-review-btn request-change"
+                                            onClick={async () => {
+                                                if (submittingReview || !onReview)
+                                                    return;
+                                                setSubmittingReview(true);
+                                                try {
+                                                    await onReview(
+                                                        "changes_requested",
+                                                        reviewFeedback,
+                                                    );
+                                                    setReviewFeedback("");
+                                                } finally {
+                                                    setSubmittingReview(false);
+                                                }
+                                            }}
                                             disabled={submittingReview}
                                             type="button"
                                         >
-                                            <ExternalLink size={15} />
-                                            Mở trang thiết kế
+                                            <X size={15} /> Request Changes
                                         </button>
-                                    )}
-                                    {reviewRun.stage === "review_final" && sessionId && (
-                                        <a className="chat-review-btn" href={api.exportUrl(sessionId, "fig")}>
-                                            <Download size={15} /> .fig
-                                        </a>
-                                    )}
-                                    <button
-                                        className="chat-review-btn request-change"
-                                        onClick={async () => {
-                                            if (submittingReview || !onReview)
-                                                return;
-                                            setSubmittingReview(true);
-                                            try {
-                                                await onReview(
-                                                    "changes_requested",
-                                                    reviewFeedback,
-                                                );
-                                                setReviewFeedback("");
-                                            } finally {
-                                                setSubmittingReview(false);
-                                            }
-                                        }}
-                                        disabled={submittingReview}
-                                        type="button"
-                                    >
-                                        <X size={15} /> Request Changes
-                                    </button>
 
-                                    <button
-                                        className="chat-review-btn approve"
-                                        onClick={() => { void approveCurrentReview(); }}
-                                        disabled={
-                                            finalBlocked || submittingReview || loadingWikiPreview || checkingPendingEdits
-                                        }
-                                        aria-busy={loadingWikiPreview || checkingPendingEdits}
-                                        title={
-                                            finalBlocked
-                                                ? "Resolve blocking layout findings first"
-                                                : undefined
-                                        }
-                                        type="button"
-                                    >
-                                        {loadingWikiPreview || checkingPendingEdits
-                                            ? <LoaderCircle className="designer-wiki-approval-spinner" size={15} />
-                                            : <Check size={15} />}
-                                        <span aria-live="polite">{checkingPendingEdits
-                                            ? "Đang kiểm tra chỉnh sửa…"
-                                            : loadingWikiPreview
-                                            ? "Loading preview..."
-                                            : submittingReview
-                                              ? "Processing..."
-                                              : reviewRun.stage === "review_final"
-                                                ? "Approve Design"
-                                                : "Approve Structure"}</span>
-                                    </button>
+                                        <button
+                                            className="chat-review-btn approve"
+                                            onClick={() => { void approveCurrentReview(); }}
+                                            disabled={
+                                                finalBlocked || submittingReview || loadingWikiPreview || checkingPendingEdits
+                                            }
+                                            aria-busy={loadingWikiPreview || checkingPendingEdits}
+                                            title={
+                                                finalBlocked
+                                                    ? "Resolve blocking layout findings first"
+                                                    : undefined
+                                            }
+                                            type="button"
+                                        >
+                                            {loadingWikiPreview || checkingPendingEdits
+                                                ? <LoaderCircle className="designer-wiki-approval-spinner" size={15} />
+                                                : <Check size={15} />}
+                                            <span aria-live="polite">{checkingPendingEdits
+                                                ? "Đang kiểm tra chỉnh sửa…"
+                                                : loadingWikiPreview
+                                                ? "Loading preview..."
+                                                : submittingReview
+                                                  ? "Processing..."
+                                                  : reviewRun.stage === "review_final"
+                                                    ? "Approve Design"
+                                                    : "Approve Structure"}</span>
+                                        </button>
+                                    </div>
                                 </div>
                                 {pendingEditsCheckError && <p className="pending-screen-edits-error" role="alert">{pendingEditsCheckError}</p>}
                                 {wikiApprovalOpen && reviewRun.stage === "review_final" && (
@@ -2366,7 +2374,7 @@ export function ChatWorkspace({
                                                         <div className="huly-flow-step" key={screen.id}>
                                                             <button type="button" className="huly-flow-screen" onClick={() => { setHulyPreviewIndex(index); setHulyPreviewZoom(1); setHulyPngMode("screen"); }}>
                                                                 <span className="huly-flow-screen-title"><b>{index + 1}</b><strong>{screen.name}</strong></span>
-                                                                <span className="huly-flow-screen-image"><img src={api.screenshotUrl(sessionId!, screen.id, undefined, 480)} alt={`Tổng quan: ${screen.name}`} loading={index < 2 ? "eager" : "lazy"} /></span>
+                                                                <span className="huly-flow-screen-image"><img src={api.screenshotUrl(sessionId!, screen.id, undefined, screen.width || undefined)} alt={`Tổng quan: ${screen.name}`} loading={index < 2 ? "eager" : "lazy"} /></span>
                                                             </button>
                                                             {index < hulyArtifacts.screens.length - 1 && <span className="huly-flow-connector" aria-hidden="true">→</span>}
                                                         </div>
@@ -2392,7 +2400,7 @@ export function ChatWorkspace({
                                         <div className="huly-png-thumbnails">
                                             {hulyArtifacts.screens.map((screen, index) => (
                                                 <button type="button" key={screen.id} className={index === hulyPreviewIndex ? "active" : ""} onClick={() => { setHulyPreviewIndex(index); setHulyPreviewZoom(1); }}>
-                                                    <img src={api.screenshotUrl(sessionId!, screen.id, undefined, 320)} alt="" loading="lazy" />
+                                                    <img src={api.screenshotUrl(sessionId!, screen.id, undefined, screen.width || undefined)} alt="" loading="lazy" />
                                                     <span>{screen.name}</span>
                                                 </button>
                                             ))}

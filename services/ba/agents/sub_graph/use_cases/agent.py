@@ -13,6 +13,11 @@ from google.adk.models.llm_response import LlmResponse
 from google.adk.workflow import Workflow
 
 from agents.sub_graph.shared.constants import PENDING_SEMANTIC
+from agents.sub_graph.shared.context_trim import (
+    empty_extractor_response,
+    extract_latest_user_text,
+    should_skip_extractor_for_question,
+)
 from agents.sub_graph.shared.discussion_tools import discussion_tools
 from agents.sub_graph.shared.choices_prompt import (
     USER_CHOICES_INSTRUCTION,
@@ -60,7 +65,10 @@ async def uc_merge(
 
 async def uc_extractor_inject(
     callback_context: CallbackContext, llm_request: LlmRequest
-) -> None:
+) -> LlmResponse | None:
+    user_text = extract_latest_user_text(callback_context, llm_request)
+    if should_skip_extractor_for_question(user_text):
+        return empty_extractor_response(UseCasesData().model_dump_json())
     cases = callback_context.state.get("artifacts", {}).get("use_cases", [])
     wf = callback_context.state.get("artifacts", {}).get("workflow", {})
     fd = callback_context.state.get("artifacts", {}).get("feature_definition", {})

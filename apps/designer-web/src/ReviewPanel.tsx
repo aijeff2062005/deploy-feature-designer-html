@@ -243,9 +243,9 @@ export function ReviewPanel({ run, sessionId, artifacts, screensVersion, onRevie
                                 <button
                                     className="primary-button"
                                     type="button"
-                                    onClick={() => onOpenCanvas()}
+                                    onClick={() => onOpenCanvas(screens[0]?.id)}
                                 >
-                                    <ExternalLink size={15} /> Mở trang thiết kế
+                                    <ExternalLink size={15} /> Chỉnh sửa trực quan &amp; Thiết kế
                                 </button>
                                 <a className="secondary-button" href={api.exportUrl(sessionId, "fig")}>
                                     <Download size={15} /> .fig

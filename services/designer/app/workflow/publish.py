@@ -97,6 +97,9 @@ async def publish_design(service: "RunService", run_id: UUID) -> None:
             _publish_spec(session, run, _spec_state(run))
         state = _design_state(run)
         if state:
+            candidates = await service.store.get_run_data(run.id, run.revision, "screen_edit_candidates")
+            if isinstance(candidates, dict) and candidates.get("status") in {"building", "pending"}:
+                return
             await _publish_bundle(service, session, run, state)
     except Exception:  # noqa: BLE001
         logger.exception("Publishing design for run %s failed", run_id)

@@ -19,6 +19,7 @@ import {
     Monitor,
     Moon,
     MousePointerClick,
+    Paintbrush,
     Plus,
     RotateCcw,
     Rows3,
@@ -31,6 +32,7 @@ import {
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { VisualInspectorEditor } from "../editor/VisualInspectorEditor";
 import { useTheme } from "../theme";
 import type { Run, Screen, ScreenVersion } from "../types";
 
@@ -208,7 +210,7 @@ function Frame({
     );
 }
 
-/** Export popover: the .fig layout choice applies to the .fig and to the design.fig inside the zip. */
+/** Export popover: the layout choice applies to .fig and the zip bundle. */
 function ExportMenu({ screen, state }: { screen?: Screen; state: string }) {
     const sessionId = useSessionId();
     const [open, setOpen] = useState(false);
@@ -919,6 +921,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const [selecting, setSelecting] = useState(false);
     const [testPanelOpen, setTestPanelOpen] = useState(false);
     const [codeOpen, setCodeOpen] = useState(false);
+    const [visualEditorOpen, setVisualEditorOpen] = useState(() => params.get("edit") === "1");
     const [code, setCode] = useState("");
     const [codeScreenId, setCodeScreenId] = useState("");
     const [versions, setVersions] = useState<ScreenVersion[]>([]);
@@ -937,6 +940,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const [compareLeftVersion, setCompareLeftVersion] = useState<number>();
     const [compareRightVersion, setCompareRightVersion] = useState<number>();
     const [editDecisions, setEditDecisions] = useState<EditProposalDecision[]>([]);
+    const [discardedRunIds, setDiscardedRunIds] = useState<string[]>([]);
     const editDecision = editDecisions[0] ?? null;
     const resolvedEditRuns = useRef(new Set<string>());
     const frameRef = useRef<HTMLIFrameElement>(null);
@@ -1046,35 +1050,62 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     }, [editDecision, sessionId]);
 
     useEffect(() => {
-        const ready = editRuns.find(
+        const pendingChecks = editRuns.filter(
             (run) => !resolvedEditRuns.current.has(run.id) && run.status !== "running" && run.status !== "queued",
         );
-        if (!ready) return;
-        resolvedEditRuns.current.add(ready.id);
-        if (ready.status === "failed" || ready.status === "blocked") return;
-        const targets = ready.prompt.match(SCREEN_EDIT_MARKER)?.[1].split(",") ?? [];
+        if (!pendingChecks.length) return;
+        for (const ready of pendingChecks) {
+            resolvedEditRuns.current.add(ready.id);
+        }
+        const toInspect = pendingChecks.filter((run) => run.status !== "failed" && run.status !== "blocked");
+        if (!toInspect.length) return;
         void (async () => {
-            try {
-                const artifacts = await api.getArtifacts(ready.id);
-                const proposals = artifacts.screen_edit_candidates;
-                if (!proposals || !["pending", "partially_resolved"].includes(proposals.status)) return;
-                const next: EditProposalDecision[] = targets.flatMap((target) => {
-                    const [screenId, rawVersion] = target.split("@");
-                    const beforeVersion = proposals.base_versions?.[screenId] ?? Number(rawVersion);
-                    const html = proposals.html_by_screen?.[screenId];
-                    if (!html || !Number.isFinite(beforeVersion) || proposals.screen_statuses?.[screenId]) return [];
-                    return [{ screenId, beforeVersion, afterVersion: beforeVersion + 1, runId: ready.id, html }];
-                });
-                if (next.length) {
-                    setEditDecisions((items) => [
-                        ...items,
-                        ...next.filter((item) => !items.some((queued) => queued.runId === item.runId && queued.screenId === item.screenId)),
-                    ]);
-                }
-                await loadScreens();
-            } catch {
-                resolvedEditRuns.current.delete(ready.id);
+            const nextDecisions: EditProposalDecision[] = [];
+            const nextDiscarded: string[] = [];
+            let reloadNeeded = false;
+            await Promise.all(
+                toInspect.map(async (ready) => {
+                    const targets = ready.prompt.match(SCREEN_EDIT_MARKER)?.[1].split(",") ?? [];
+                    try {
+                        const artifacts = await api.getArtifacts(ready.id);
+                        const proposals = artifacts.screen_edit_candidates;
+                        if (!proposals) return;
+                        reloadNeeded = true;
+                        if (proposals.status === "discarded") {
+                            nextDiscarded.push(ready.id);
+                            return;
+                        }
+                        if (!["pending", "partially_resolved"].includes(proposals.status)) return;
+                        for (const target of targets) {
+                            const [screenId, rawVersion] = target.split("@");
+                            const beforeVersion = proposals.base_versions?.[screenId] ?? Number(rawVersion);
+                            const html = proposals.html_by_screen?.[screenId];
+                            if (!html || !Number.isFinite(beforeVersion) || proposals.screen_statuses?.[screenId]) continue;
+                            nextDecisions.push({
+                                screenId,
+                                beforeVersion,
+                                afterVersion: beforeVersion + 1,
+                                runId: ready.id,
+                                html,
+                            });
+                        }
+                    } catch {
+                        resolvedEditRuns.current.delete(ready.id);
+                    }
+                }),
+            );
+            if (nextDiscarded.length) {
+                setDiscardedRunIds((items) => [...new Set([...items, ...nextDiscarded])]);
             }
+            if (nextDecisions.length) {
+                setEditDecisions((items) => [
+                    ...items,
+                    ...nextDecisions.filter(
+                        (item) => !items.some((queued) => queued.runId === item.runId && queued.screenId === item.screenId),
+                    ),
+                ]);
+            }
+            if (reloadNeeded) await loadScreens();
         })();
     }, [editRuns, loadScreens, sessionId]);
 
@@ -1098,6 +1129,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
         if (!editDecision) return;
         try {
             await api.discardScreenEditProposal(sessionId, editDecision.screenId, editDecision.runId);
+            setDiscardedRunIds((items) => (items.includes(editDecision.runId) ? items : [...items, editDecision.runId]));
             setEditDecisions((items) => items.slice(1));
             if (editDecisions.length <= 1) setCompareOpen(false);
             setVersion(undefined);
@@ -1271,7 +1303,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                     <button className={viewMode === "single" ? "active" : ""} type="button" role="tab" aria-selected={viewMode === "single"}
                         onClick={() => { setViewMode("single"); setCodeOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Thiết kế màn hình</button>
                     <button className={viewMode === "multi" ? "active" : ""} type="button" role="tab" aria-selected={viewMode === "multi"}
-                        onClick={() => { setViewMode("multi"); setCodeOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Prototype</button>
+                        onClick={() => { setViewMode("multi"); setCodeOpen(false); setVisualEditorOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Prototype</button>
                 </div>
                 {viewMode === "multi" && <nav className="canvas-flow-nav" aria-label="Điều hướng flow">
                     <button className="canvas-flow-nav-overview active" type="button" aria-current="page">
@@ -1356,6 +1388,28 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                         }} aria-expanded={editPanelOpen}>
                             Chỉnh sửa bằng chat
                         </button>
+                        {viewMode === "single" && screen && (
+                            <button
+                                className={`canvas-tool ${visualEditorOpen ? "active" : ""}`}
+                                type="button"
+                                onClick={() => {
+                                    setVisualEditorOpen((open) => {
+                                        const next = !open;
+                                        if (next) {
+                                            setCompareOpen(false);
+                                            setCodeOpen(false);
+                                            setSelecting(false);
+                                            setTestPanelOpen(false);
+                                            setEditPanelOpen(false);
+                                        }
+                                        return next;
+                                    });
+                                }}
+                                title="Mở trình chỉnh sửa trực quan (Live Visual Inspector + BA Guard)"
+                            >
+                                <Paintbrush size={14} /> Chỉnh sửa trực quan
+                            </button>
+                        )}
                         <span className="canvas-sync-status"><Check size={13} /> {syncLabel}</span>
                         {viewMode === "single" && <>
                             {states.length > 0 && (
@@ -1431,7 +1485,19 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                     </div>
                 </header>
                 <div className={`canvas-body ${codeOpen && viewMode === "single" ? "with-code" : ""}`}>
-                    {codeOpen && viewMode === "single" ? (
+                    {visualEditorOpen && viewMode === "single" && screen ? (
+                        <VisualInspectorEditor
+                            sessionId={sessionId}
+                            screen={screen}
+                            documentHtml={doc}
+                            onSaved={async () => {
+                                setVersion(undefined);
+                                await loadScreens();
+                                setToast("Đã lưu phiên bản mới");
+                            }}
+                            onClose={() => setVisualEditorOpen(false)}
+                        />
+                    ) : codeOpen && viewMode === "single" ? (
                         <section className="canvas-code" aria-label="HTML của màn hình">
                             <header>
                                 <span>
@@ -1510,6 +1576,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                         const pending = run.status === "running" || run.status === "queued";
                         const failed = run.status === "failed" || run.status === "blocked";
                         const proposalPending = editDecisions.some((item) => item.runId === run.id);
+                        const discarded = discardedRunIds.includes(run.id);
                         const shortTime = new Date(run.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
                         return (
                             <div className="canvas-chat-turn" key={run.id}>
@@ -1527,14 +1594,14 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                                 </div>
                                 <div className="canvas-chat-bubble canvas-chat-bubble-ai">
                                     <div className="canvas-chat-ai-head">
-                                        <span className={`canvas-edit-run-status ${failed ? "failed" : pending || proposalPending ? "pending" : "done"}`}>
-                                            {pending ? "● Đang xử lý…" : failed ? "● Không áp dụng được" : proposalPending ? "● Đề xuất chờ duyệt" : "● Đã áp dụng"}
+                                        <span className={`canvas-edit-run-status ${failed ? "failed" : discarded ? "discarded" : pending || proposalPending ? "pending" : "done"}`}>
+                                            {pending ? "● Đang xử lý…" : failed ? "● Không áp dụng được" : proposalPending ? "● Đề xuất chờ duyệt" : discarded ? "● Đã bỏ đề xuất" : "● Đã áp dụng"}
                                         </span>
                                         <time>{shortTime}</time>
                                     </div>
                                     {run.assistant_message && <small>{run.assistant_message}</small>}
                                     {failed && run.error?.detail && <small className="canvas-edit-run-error">{run.error.detail}</small>}
-                                    {!pending && !failed && !proposalPending && versions.length >= 2 && (
+                                    {!pending && !failed && !proposalPending && !discarded && versions.length >= 2 && (
                                         <button
                                             type="button"
                                             className="canvas-chat-compare-btn"

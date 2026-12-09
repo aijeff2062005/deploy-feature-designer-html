@@ -167,6 +167,7 @@ body { margin: 0; background: var(--bg-app); color: var(--text-primary); font-fa
 .canvas-edit-run-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 700; }
 .canvas-edit-run-status.done { color: #059669; }
 .canvas-edit-run-status.pending { color: #b45309; }
+.canvas-edit-run-status.discarded { color: var(--text-muted); }
 .canvas-edit-run-status.failed, .canvas-edit-run-error { color: #b91c1c; }
 .canvas-chat-compare-btn { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; margin-top: 2px;
   padding: 5px 10px; border: 1px solid color-mix(in srgb, var(--violet) 40%, transparent); border-radius: 8px;

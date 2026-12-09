@@ -14,6 +14,9 @@ from google.genai import types
 
 from agents.sub_graph.shared.constants import PENDING_SEMANTIC
 from agents.sub_graph.shared.context_trim import (
+    empty_extractor_response,
+    extract_latest_user_text,
+    should_skip_extractor_for_question,
     trim_business_rules,
     trim_feature_definition,
     trim_open_items,
@@ -349,17 +352,10 @@ async def wf_merge_callback(
 async def wf_extractor_inject(
     callback_context: CallbackContext, llm_request: LlmRequest
 ) -> LlmResponse | None:
+    user_text = extract_latest_user_text(callback_context, llm_request)
+    if should_skip_extractor_for_question(user_text):
+        return empty_extractor_response(WorkflowData().model_dump_json())
     # Fast-path direct ingest when user pastes a complete structured Markdown workflow table.
-    user_text = ""
-    for content in reversed(llm_request.contents or []):
-        if getattr(content, "role", None) == "user":
-            user_text = "\n".join(
-                str(getattr(part, "text", "") or "")
-                for part in (getattr(content, "parts", None) or [])
-                if getattr(part, "text", None)
-            ).strip()
-            if user_text:
-                break
     if user_text and re.search(r"(?im)^\|\s*Step\s*\|\s*Actor\s*\|", user_text):
         from managers.control.bpmn import parse_workflow_steps
 

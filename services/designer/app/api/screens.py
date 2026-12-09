@@ -7,12 +7,17 @@ no cookies.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 from typing import Literal
 from uuid import UUID
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Query, Request, Response, status
+from platform_core.artifacts import get as get_platform_artifact
+from platform_core.storage import get_storage
+from pydantic import BaseModel
 
 from ..core.errors import AppError, not_found
 from ..designsystem.service import design_context
@@ -20,6 +25,7 @@ from ..models import ScreenVersionView, ScreenView, ScreenWrite
 from ..render import build_document
 from ..render.assets import inline_assets
 from ..render.document import VENDOR_DIR
+from ..workflow.ba_guard import extract_screen_ba_constraints, validate_html_against_ba
 from .access import current_username
 
 router = APIRouter(prefix="/api/v1")
@@ -149,6 +155,10 @@ async def apply_screen_edit_proposal(request: Request, session_id: UUID, screen_
     data["html_by_screen"] = html_by_screen
     data["status"] = "partially_resolved" if remaining else "applied"
     await request.app.state.store.set_run_data(run.id, run.revision, "screen_edit_candidates", data)
+    if data["status"] == "applied":
+        from ..workflow.publish import publish_design
+
+        asyncio.create_task(publish_design(request.app.state.runs, run.id))
     return result
 
 
@@ -183,6 +193,85 @@ async def delete_screen(request: Request, session_id: UUID, screen_id: str) -> R
     if not await request.app.state.store.delete_screen(session_id, _screen_id(screen_id)):
         raise not_found("Screen")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class ValidateBaRequest(BaseModel):
+    html: str
+
+
+def _load_ba_package_sync(session: object) -> dict[str, object] | None:
+    artifact_id = getattr(session, "source_artifact_id", None)
+    if not artifact_id:
+        return None
+    try:
+        artifact = get_platform_artifact(artifact_id)
+        if not artifact or artifact.get("kind") != "ba_package" or not artifact.get("storage_key"):
+            return None
+        raw = get_storage().get(artifact["storage_key"])
+        data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 — optional external artifact lookup
+        return None
+
+
+async def _load_screen_ba_constraints(request: Request, session_id: UUID, screen_id: str) -> dict[str, object]:
+    store = request.app.state.store
+    session = await store.get_session(session_id)
+    if session is None:
+        raise not_found("Session")
+    screen = await store.get_screen(session_id, screen_id)
+    if screen is None:
+        raise not_found("Screen")
+    screens = await store.list_screens(session_id)
+    allowed_ids = [s.id for s in screens]
+    runs = await store.list_runs(session_id)
+    spec: dict[str, object] = {}
+    for run in runs:
+        if isinstance(run.specification, dict) and run.specification:
+            spec = run.specification
+            break
+    spec_screens = spec.get("screens") if isinstance(spec.get("screens"), list) else []
+    screen_spec = next(
+        (item for item in spec_screens if isinstance(item, dict) and str(item.get("id")) == screen_id),
+        {},
+    )
+    if spec_screens:
+        spec_ids = [str(item.get("id")) for item in spec_screens if isinstance(item, dict) and item.get("id")]
+        if spec_ids:
+            allowed_ids = list(dict.fromkeys([*allowed_ids, *spec_ids]))
+    approved_defaults = spec.get("approved_default_screens")
+    approved_screen = (
+        approved_defaults.get(screen_id, {})
+        if isinstance(approved_defaults, dict)
+        else {}
+    )
+    ba_package = await asyncio.to_thread(_load_ba_package_sync, session)
+    return extract_screen_ba_constraints(
+        approved_screen if isinstance(approved_screen, dict) else {},
+        screen_spec if isinstance(screen_spec, dict) else {},
+        allowed_ids,
+        ba_package=ba_package,
+    )
+
+
+@router.get("/sessions/{session_id}/screens/{screen_id}/ba-constraints")
+async def get_screen_ba_constraints(request: Request, session_id: UUID, screen_id: str) -> dict[str, object]:
+    """Return extracted BA Package constraints and valid navigation targets for this screen."""
+    return await _load_screen_ba_constraints(request, session_id, _screen_id(screen_id))
+
+
+@router.post("/sessions/{session_id}/screens/{screen_id}/validate-ba")
+async def validate_screen_ba(
+    request: Request,
+    session_id: UUID,
+    screen_id: str,
+    body: ValidateBaRequest,
+) -> dict[str, object]:
+    """Check edited HTML against the session's locked BA Package constraints (Warn & Override)."""
+    normalized_id = _screen_id(screen_id)
+    screen = await _screen(request, session_id, normalized_id)
+    constraints = await _load_screen_ba_constraints(request, session_id, normalized_id)
+    return validate_html_against_ba(body.html, constraints, baseline_html=screen.html)
 
 
 @router.get("/sessions/{session_id}/screens/{screen_id}/versions", response_model=list[ScreenVersionView])
@@ -255,12 +344,12 @@ async def screen_screenshot(
 async def export_session(
     request: Request,
     session_id: UUID,
-    format: Literal["fig", "zip"] = "zip",
+    format: Literal["fig", "penpot", "zip"] = "zip",
     layout: Literal["rows", "pages"] = "rows",
 ) -> Response:
-    """All screens of the session: ``fig`` (open in Figma) or ``zip`` (HTML prototype + PNG + design.fig).
+    """All screens of the session: ``fig`` (Figma), ``penpot`` (Penpot v3), or ``zip`` (HTML + PNG + .fig + .penpot).
 
-    ``layout`` arranges the .fig: ``rows`` = one page, a row per screen; ``pages`` = a page per screen.
+    ``layout`` arranges the .fig / .penpot: ``rows`` = one page, a row per screen; ``pages`` = a page per screen.
     """
     from ..export.bundle import export_screens
 
@@ -273,7 +362,12 @@ async def export_session(
         raise AppError("NO_SCREENS", "Nothing to export", "The session has no screens yet.", 409)
     ds = await design_context(store, session)
     out = await export_screens(request.app.state.renderer, screens, ds, session.title, session.project_id, layout)
-    data, media = (out.fig, "application/octet-stream") if format == "fig" else (out.zip, "application/zip")
+    if format == "fig":
+        data, media = out.fig, "application/octet-stream"
+    elif format == "penpot":
+        data, media = out.penpot, "application/zip"
+    else:
+        data, media = out.zip, "application/zip"
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", session.title).strip("-") or "design"
     return Response(data, media_type=media, headers={
         "Content-Disposition": f'attachment; filename="{name}.{format}"', "Cache-Control": "no-store",
