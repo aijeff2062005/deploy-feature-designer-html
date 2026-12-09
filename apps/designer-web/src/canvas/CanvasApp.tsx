@@ -19,6 +19,7 @@ import {
     Monitor,
     Moon,
     MousePointerClick,
+    Paintbrush,
     Plus,
     RotateCcw,
     Rows3,
@@ -31,6 +32,7 @@ import {
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { VisualInspectorEditor } from "../editor/VisualInspectorEditor";
 import { useTheme } from "../theme";
 import type { Run, Screen, ScreenVersion } from "../types";
 
@@ -46,9 +48,7 @@ const PLATFORMS: Record<string, { label: string; icon: typeof Monitor }> = {
 };
 const POLL_MS = 3000;
 const SCREEN_EDIT_MARKER = /^\[\[DESIGNER_SCREEN_EDIT:([^\]]+)\]\]\s*/;
-const ELEMENT_CONTEXT_HEADER = "[[DESIGNER_TARGET_ELEMENTS]]";
-const ELEMENT_CONTEXT_END = "[[/DESIGNER_TARGET_ELEMENTS]]";
-const LEGACY_ELEMENT_CONTEXT_HEADER = "[Phần tử được chọn để chỉnh sửa]";
+const ELEMENT_CONTEXT_HEADER = "[Phần tử được chọn để chỉnh sửa]";
 const DIFF_SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "HEAD", "META", "LINK", "TITLE", "NOSCRIPT"]);
 const DIFF_ATOMIC_TAGS = new Set([
     "BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6",
@@ -210,7 +210,7 @@ function Frame({
     );
 }
 
-/** Export popover: the .fig layout choice applies to the .fig and to the design.fig inside the zip. */
+/** Export popover: the layout choice applies to .fig and the zip bundle. */
 function ExportMenu({ screen, state }: { screen?: Screen; state: string }) {
     const sessionId = useSessionId();
     const [open, setOpen] = useState(false);
@@ -517,27 +517,31 @@ type SelectedElementChip = {
 
 function parseEditPrompt(rawPrompt: string): { text: string; elements: string[] } {
     const body = rawPrompt.replace(SCREEN_EDIT_MARKER, "").trim();
-    if (body.startsWith(ELEMENT_CONTEXT_HEADER + "\n")) {
-        const end = body.indexOf("\n" + ELEMENT_CONTEXT_END);
-        if (end !== -1) {
-            const text = body.slice(end + ELEMENT_CONTEXT_END.length + 1).trim();
-            try {
-                const selected = JSON.parse(body.slice(ELEMENT_CONTEXT_HEADER.length, end)) as
-                    { text: string; tag: string }[];
-                return { text, elements: selected.map((el) => el.text || el.tag) };
-            } catch {
-                return { text, elements: [] };
-            }
-        }
-    }
-    if (!body.startsWith(LEGACY_ELEMENT_CONTEXT_HEADER + "\n")) {
+    if (!body.startsWith(ELEMENT_CONTEXT_HEADER)) {
         return { text: body, elements: [] };
     }
-    const separator = body.indexOf("\n\n", LEGACY_ELEMENT_CONTEXT_HEADER.length);
-    if (separator === -1) return { text: body, elements: [] };
-    const context = body.slice(LEGACY_ELEMENT_CONTEXT_HEADER.length, separator);
-    const elements = Array.from(context.matchAll(/^- <([^>]+)> "(.*?)" \(id=/gm), ([, tag, label]) => label.trim() || tag);
-    return { text: body.slice(separator + 2).trim(), elements };
+    const lines = body.split("\n");
+    const elements: string[] = [];
+    const textLines: string[] = [];
+    let inElements = true;
+    for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (inElements && line.startsWith("- ")) {
+            const match = line.match(/^- <([^>]+)>\s+"([^"]*)"/);
+            if (match) {
+                const label = match[2].trim() || match[1];
+                elements.push(label);
+            } else {
+                elements.push(line.slice(2, 50));
+            }
+        } else if (inElements && !line.trim()) {
+            inElements = false;
+        } else {
+            inElements = false;
+            textLines.push(line);
+        }
+    }
+    return { text: textLines.join("\n").trim() || body, elements };
 }
 
 function ownText(el: Element): string {
@@ -580,7 +584,7 @@ function matchScore(oldEl: Element, newEl: Element, oldIdx: number, newIdx: numb
     return score;
 }
 
-function diffNodes(oldEl: Element, newEl: Element, marked: Set<Element>, removedPaths: number[][], path: number[] = []): void {
+function diffNodes(oldEl: Element, newEl: Element, marked: Set<Element>): void {
     if (subtreeSignature(oldEl) === subtreeSignature(newEl)) return;
     const oldKids = visibleChildren(oldEl);
     const newKids = visibleChildren(newEl);
@@ -614,17 +618,6 @@ function diffNodes(oldEl: Element, newEl: Element, marked: Set<Element>, removed
         let bestScore = -Infinity;
         oldKids.forEach((ok, oi) => {
             if (usedOld.has(oi) || ok.tagName !== nk.tagName) return;
-            const sameId = ok.id && nk.id && ok.id === nk.id;
-            const oldRole = ok.getAttribute("data-design-role");
-            const newRole = nk.getAttribute("data-design-role");
-            const sameRole = oldRole && newRole && oldRole === newRole;
-            const oldText = ownText(ok);
-            const newText = ownText(nk);
-            const sameText = oldText && newText && oldText === newText;
-            const sharedClass = Array.from(ok.classList).some((className) => nk.classList.contains(className));
-            const bothContainers = visibleChildren(ok).length > 0 && visibleChildren(nk).length > 0
-                && !DIFF_ATOMIC_TAGS.has(ok.tagName);
-            if (!sameId && !sameRole && !sameText && !sharedClass && !bothContainers) return;
             const s = matchScore(ok, nk, oi, ni);
             if (s > bestScore) {
                 bestScore = s;
@@ -634,7 +627,7 @@ function diffNodes(oldEl: Element, newEl: Element, marked: Set<Element>, removed
         if (bestOi !== -1) {
             usedOld.add(bestOi);
             matchedNew.set(ni, bestOi);
-            diffNodes(oldKids[bestOi], nk, marked, removedPaths, [...path, bestOi]);
+            diffNodes(oldKids[bestOi], nk, marked);
         } else {
             nk.setAttribute("data-diff-status", "added");
             nk.setAttribute("data-diff-label", "Mới");
@@ -643,27 +636,35 @@ function diffNodes(oldEl: Element, newEl: Element, marked: Set<Element>, removed
         }
     });
 
-    oldKids.forEach((oldKid, oldIndex) => {
-        if (usedOld.has(oldIndex)) return;
-        // Record the old DOM path; the red frame is drawn over the updated page
-        // at runtime so a removed node never takes up space in its layout.
-        removedPaths.push([...path, oldIndex]);
-    });
+    if (selfChanged && newEl.tagName !== "BODY") {
+        let hasMarkedDescendant = false;
+        for (const m of marked) {
+            if (newEl.contains(m)) {
+                hasMarkedDescendant = true;
+                break;
+            }
+        }
+        if (!hasMarkedDescendant) {
+            newEl.setAttribute("data-diff-status", "modified");
+            newEl.setAttribute("data-diff-label", "Đã sửa");
+            if (!newEl.getAttribute("title")) newEl.setAttribute("title", "Đã sửa");
+            marked.add(newEl);
+        }
+    }
 }
 
-function annotateDiffHtml(oldHtml: string, newHtml: string): { html: string; count: number; removedPaths: number[][] } {
-    if (!oldHtml || !newHtml) return { html: newHtml, count: 0, removedPaths: [] };
+function annotateDiffHtml(oldHtml: string, newHtml: string): { html: string; count: number } {
+    if (!oldHtml || !newHtml) return { html: newHtml, count: 0 };
     const parser = new DOMParser();
     const oldDoc = parser.parseFromString(oldHtml, "text/html");
     const newDoc = parser.parseFromString(newHtml, "text/html");
     const marked = new Set<Element>();
-    const removedPaths: number[][] = [];
 
     if (oldDoc.body && newDoc.body) {
-        diffNodes(oldDoc.body, newDoc.body, marked, removedPaths);
+        diffNodes(oldDoc.body, newDoc.body, marked);
     }
 
-    if (marked.size > 0 || removedPaths.length > 0) {
+    if (marked.size > 0) {
         const style = newDoc.createElement("style");
         style.id = DIFF_STYLE_ID;
         style.textContent = [
@@ -674,45 +675,15 @@ function annotateDiffHtml(oldHtml: string, newHtml: string): { html: string; cou
         newDoc.documentElement.setAttribute("data-show-diff", "1");
     }
 
-    return { html: `<!DOCTYPE html>\n${newDoc.documentElement.outerHTML}`, count: marked.size + removedPaths.length, removedPaths };
-}
-
-function instrumentRemovedElementMeasurement(html: string, paths: number[][], token: string): string {
-    if (!html || !paths.length) return html;
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, "text/html");
-    const script = doc.createElement("script");
-    script.textContent = `(() => {
-        const paths = ${JSON.stringify(paths)};
-        const ignored = new Set(${JSON.stringify(Array.from(DIFF_SKIP_TAGS))});
-        const token = ${JSON.stringify(token)};
-        const measure = async () => {
-            await document.fonts.ready;
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-                const boxes = paths.map((path) => {
-                    let node = document.body;
-                    for (const index of path) {
-                        node = Array.from(node.children).filter((child) => !ignored.has(child.tagName))[index];
-                        if (!node) break;
-                    }
-                    if (!node) return null;
-                    const rect = node.getBoundingClientRect();
-                    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-                }).filter(Boolean);
-                parent.postMessage({ type: "designer:removed-boxes", token, boxes }, "*");
-            }));
-        };
-        if (document.readyState === "complete") void measure();
-        else window.addEventListener("load", () => void measure(), { once: true });
-    })();`;
-    (doc.body || doc.documentElement).appendChild(script);
-    return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
+    return { html: `<!DOCTYPE html>\n${newDoc.documentElement.outerHTML}`, count: marked.size };
 }
 
 interface EditProposalDecision {
     screenId: string;
     beforeVersion: number;
+    afterVersion: number;
     runId: string;
+    html: string;
 }
 
 function CompareView({
@@ -723,20 +694,22 @@ function CompareView({
     onChangeLeft,
     onChangeRight,
     onClose,
+    editDecision,
+    proposedHtml,
     proposalRunId,
-    decidingProposal,
     onApplyEdit,
     onDiscardEdit,
 }: {
     screen: Screen;
     versions: ScreenVersion[];
     leftVersion: number;
-    rightVersion?: number;
+    rightVersion: number;
     onChangeLeft: (v: number) => void;
     onChangeRight: (v: number) => void;
     onClose: () => void;
+    editDecision?: boolean;
+    proposedHtml?: string;
     proposalRunId?: string;
-    decidingProposal?: boolean;
     onApplyEdit?: () => void;
     onDiscardEdit?: () => void;
 }) {
@@ -745,58 +718,43 @@ function CompareView({
     const screenW = screen.width ?? (screen.platform === "mobile" ? 390 : 1440);
     const [leftDoc, setLeftDoc] = useState("");
     const [rightDoc, setRightDoc] = useState("");
-    const [documentError, setDocumentError] = useState("");
-    const [documentAttempt, setDocumentAttempt] = useState(0);
     const [leftH, setLeftH] = useState(defaultH);
     const [rightH, setRightH] = useState(defaultH);
     const [showDiff, setShowDiff] = useState(true);
     const [syncScroll, setSyncScroll] = useState(true);
     const [scale, setScale] = useState(0.75);
-    const [removedBoxes, setRemovedBoxes] = useState<{ left: number; top: number; width: number; height: number }[]>([]);
 
     const stageRef = useRef<HTMLDivElement>(null);
     const leftFrameRef = useRef<HTMLIFrameElement>(null);
     const rightFrameRef = useRef<HTMLIFrameElement>(null);
-    const measurementFrameRef = useRef<HTMLIFrameElement>(null);
     const leftScrollRef = useRef<HTMLDivElement>(null);
     const rightScrollRef = useRef<HTMLDivElement>(null);
     const syncingScroll = useRef(false);
-    const diffResult = useMemo(
-        () => (leftDoc && rightDoc ? annotateDiffHtml(leftDoc, rightDoc) : { html: rightDoc, count: 0, removedPaths: [] }),
-        [leftDoc, rightDoc],
-    );
-    const measureToken = useMemo(() => `${Date.now()}-${Math.random().toString(36).slice(2)}`, [leftDoc, rightDoc]);
-    const measurementDoc = useMemo(
-        () => instrumentRemovedElementMeasurement(leftDoc, diffResult.removedPaths, measureToken),
-        [leftDoc, diffResult.removedPaths, measureToken],
-    );
 
     useEffect(() => {
         let active = true;
         setLeftDoc("");
         setRightDoc("");
-        setDocumentError("");
         setLeftH(defaultH);
         setRightH(defaultH);
-        setRemovedBoxes([]);
         Promise.all([
             api.screenDocument(sessionId, screen.id, leftVersion),
             proposalRunId
                 ? api.screenEditProposalDocument(sessionId, screen.id, proposalRunId)
-                : api.screenDocument(sessionId, screen.id, rightVersion),
+                : proposedHtml != null
+                  ? Promise.resolve(proposedHtml)
+                  : api.screenDocument(sessionId, screen.id, rightVersion),
         ])
             .then(([l, r]) => {
                 if (!active) return;
                 setLeftDoc(l);
                 setRightDoc(r);
             })
-            .catch((error: Error) => {
-                if (active) setDocumentError(error.message || "Không tải được bản so sánh.");
-            });
+            .catch(() => undefined);
         return () => {
             active = false;
         };
-    }, [sessionId, screen.id, leftVersion, rightVersion, defaultH, proposalRunId, documentAttempt]);
+    }, [sessionId, screen.id, leftVersion, rightVersion, defaultH, proposedHtml, proposalRunId]);
 
     useEffect(() => {
         const el = stageRef.current;
@@ -814,11 +772,7 @@ function CompareView({
 
     useEffect(() => {
         const onMsg = (e: MessageEvent) => {
-            const d = e.data as { type?: string; height?: number; token?: string; boxes?: { left: number; top: number; width: number; height: number }[] };
-            if (e.source === measurementFrameRef.current?.contentWindow && d?.type === "designer:removed-boxes" && d.token === measureToken) {
-                setRemovedBoxes(d.boxes ?? []);
-                return;
-            }
+            const d = e.data as { type?: string; height?: number };
             if ((d?.type === "ready" || d?.type === "resize") && d.height) {
                 if (e.source === leftFrameRef.current?.contentWindow) setLeftH(d.height);
                 else if (e.source === rightFrameRef.current?.contentWindow) setRightH(d.height);
@@ -826,11 +780,16 @@ function CompareView({
         };
         window.addEventListener("message", onMsg);
         return () => window.removeEventListener("message", onMsg);
-    }, [measureToken]);
+    }, []);
 
     useEffect(() => {
         rightFrameRef.current?.contentWindow?.postMessage({ type: "designer:diff", show: showDiff }, "*");
     }, [showDiff]);
+
+    const diffResult = useMemo(
+        () => (leftDoc && rightDoc ? annotateDiffHtml(leftDoc, rightDoc) : { html: rightDoc, count: 0 }),
+        [leftDoc, rightDoc],
+    );
 
     const handleScroll = (source: "left" | "right") => {
         if (!syncScroll || syncingScroll.current) return;
@@ -855,11 +814,11 @@ function CompareView({
     return (
         <section className="canvas-compare-wrap" aria-label="So sánh phiên bản màn hình">
             <div className="canvas-compare-bar">
-                {!proposalRunId && rightVersion != null && <div className="canvas-compare-versions">
+                <div className="canvas-compare-versions">
                     <CanvasPicker icon={History} title="Phiên bản trước (trái)" value={leftVersion} options={versionOptions} onChange={(v) => onChangeLeft(Number(v))} />
                     <ArrowRight size={14} />
                     <CanvasPicker icon={History} title="Phiên bản sau (phải)" value={rightVersion} options={versionOptions} onChange={(v) => onChangeRight(Number(v))} />
-                </div>}
+                </div>
                 <div className="canvas-compare-controls">
                     <button
                         type="button"
@@ -873,12 +832,12 @@ function CompareView({
                         <input type="checkbox" checked={syncScroll} onChange={(e) => setSyncScroll(e.target.checked)} />
                         Đồng bộ cuộn
                     </label>
-                    {proposalRunId && (
+                    {editDecision && (
                         <>
-                            <button type="button" className="canvas-edit-decision-discard" disabled={decidingProposal} onClick={onDiscardEdit}>
+                            <button type="button" className="canvas-edit-decision-discard" onClick={onDiscardEdit}>
                                 Bỏ đề xuất
                             </button>
-                            <button type="button" className="canvas-edit-decision-apply" disabled={decidingProposal || !rightDoc} onClick={onApplyEdit}>
+                            <button type="button" className="canvas-edit-decision-apply" onClick={onApplyEdit}>
                                 <Check size={14} /> Áp dụng
                             </button>
                         </>
@@ -889,15 +848,7 @@ function CompareView({
                 </div>
             </div>
             <div className="canvas-compare-stage" ref={stageRef}>
-                {documentError ? (
-                    <div className="canvas-compare-loading">
-                        <div role="alert">{documentError}</div>
-                        <button className="canvas-tool" type="button" onClick={() => {
-                            setDocumentError("");
-                            setDocumentAttempt((attempt) => attempt + 1);
-                        }}>Thử tải lại</button>
-                    </div>
-                ) : <div className="canvas-compare-grid">
+                <div className="canvas-compare-grid">
                     <div className="canvas-compare-col">
                         <div className="canvas-compare-col-head">
                             <strong>Trước · v{leftVersion}</strong>
@@ -915,7 +866,7 @@ function CompareView({
                                         ref={leftFrameRef}
                                         title={`${screen.name} v${leftVersion}`}
                                         sandbox="allow-scripts allow-forms"
-                                        srcDoc={noScrollDoc(measurementDoc)}
+                                        srcDoc={noScrollDoc(leftDoc)}
                                         style={{ width: screenW, height: leftContentH, transform: `scale(${scale})` }}
                                     />
                                 </div>
@@ -926,9 +877,9 @@ function CompareView({
                     </div>
                     <div className="canvas-compare-col canvas-compare-col-after">
                         <div className="canvas-compare-col-head">
-                            <strong>{proposalRunId ? "Sau · Bản đề xuất" : `Sau · v${rightVersion}`}</strong>
+                            <strong>Sau · v{rightVersion}</strong>
                             <span className={diffResult.count > 0 ? "canvas-compare-badge-diff" : "canvas-compare-badge-neutral"}>
-                                {rightDoc && (diffResult.count > 0 ? `${diffResult.count} vùng thay đổi` : "Không có khác biệt")}
+                                {diffResult.count > 0 ? `${diffResult.count} vùng thay đổi` : "Không có khác biệt"}
                             </span>
                         </div>
                         <div
@@ -941,35 +892,19 @@ function CompareView({
                                 <div className="canvas-compare-viewport-inner" style={{ width: screenW * scale, height: rightContentH * scale }}>
                                     <iframe
                                         ref={rightFrameRef}
-                                        title={proposalRunId ? `${screen.name} · Bản đề xuất` : `${screen.name} v${rightVersion}`}
+                                        title={`${screen.name} v${rightVersion}`}
                                         sandbox="allow-scripts allow-forms"
                                         srcDoc={noScrollDoc(diffResult.html)}
                                         onLoad={() => rightFrameRef.current?.contentWindow?.postMessage({ type: "designer:diff", show: showDiff }, "*")}
                                         style={{ width: screenW, height: rightContentH, transform: `scale(${scale})` }}
                                     />
-                                    {showDiff && removedBoxes.length > 0 && <div aria-hidden="true" style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: "none", overflow: "hidden" }}>
-                                        {removedBoxes.map((box, index) => <div key={index} title="Vị trí phần tử đã xóa hoặc ẩn" style={{
-                                            position: "absolute", left: box.left * scale, top: box.top * scale,
-                                            width: box.width * scale, height: box.height * scale, boxSizing: "border-box",
-                                            border: "2px dashed #ef4444", borderRadius: 4, background: "rgba(239,68,68,.08)",
-                                        }} />)}
-                                    </div>}
                                 </div>
                             ) : (
-                                <div className="canvas-compare-loading">{proposalRunId ? "Đang tải bản đề xuất…" : `Đang tải v${rightVersion}…`}</div>
+                                <div className="canvas-compare-loading">Đang tải v{rightVersion}…</div>
                             )}
                         </div>
                     </div>
-                </div>}
-                {measurementDoc && diffResult.removedPaths.length > 0 && <iframe
-                    ref={measurementFrameRef}
-                    title=""
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    sandbox="allow-scripts"
-                    srcDoc={noScrollDoc(measurementDoc)}
-                    style={{ position: "fixed", left: -40000, top: 0, width: screenW, height: leftContentH, border: 0, visibility: "hidden", pointerEvents: "none" }}
-                />}
+                </div>
             </div>
         </section>
     );
@@ -986,6 +921,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const [selecting, setSelecting] = useState(false);
     const [testPanelOpen, setTestPanelOpen] = useState(false);
     const [codeOpen, setCodeOpen] = useState(false);
+    const [visualEditorOpen, setVisualEditorOpen] = useState(() => params.get("edit") === "1");
     const [code, setCode] = useState("");
     const [codeScreenId, setCodeScreenId] = useState("");
     const [versions, setVersions] = useState<ScreenVersion[]>([]);
@@ -1004,11 +940,9 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const [compareLeftVersion, setCompareLeftVersion] = useState<number>();
     const [compareRightVersion, setCompareRightVersion] = useState<number>();
     const [editDecisions, setEditDecisions] = useState<EditProposalDecision[]>([]);
-    const [discardedEditRuns, setDiscardedEditRuns] = useState<Set<string>>(() => new Set());
-    const [activeEditDecision, setActiveEditDecision] = useState<EditProposalDecision | null>(null);
-    const [decidingProposal, setDecidingProposal] = useState(false);
+    const [discardedRunIds, setDiscardedRunIds] = useState<string[]>([]);
+    const editDecision = editDecisions[0] ?? null;
     const resolvedEditRuns = useRef(new Set<string>());
-    const submittedEditRun = useRef<string | undefined>(undefined);
     const frameRef = useRef<HTMLIFrameElement>(null);
     const editInputRef = useRef<HTMLTextAreaElement>(null);
     const chatThreadEndRef = useRef<HTMLDivElement>(null);
@@ -1028,9 +962,6 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const screen = screens.find((s) => s.id === current) ?? screens[0];
     const codeScreen = screens.find((s) => s.id === codeScreenId) ?? screen;
     const width = screen?.width ?? 1440;
-    const editDecision = activeEditDecision?.screenId === screen?.id ? activeEditDecision : null;
-    const comparisonVisible = compareOpen || !!editDecision;
-    const comparisonLeftVersion = editDecision?.beforeVersion ?? compareLeftVersion;
 
     const loadScreens = useCallback(async () => {
         const items = await api.listScreens(sessionId);
@@ -1064,7 +995,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const loadEditRuns = useCallback(async () => {
         const items = await api.listRuns(sessionId);
         setEditRuns(items.filter((run) => SCREEN_EDIT_MARKER.test(run.prompt)));
-    }, [sessionId]);
+    }, []);
 
     useEffect(() => {
         void loadEditRuns().catch(() => undefined);
@@ -1096,77 +1027,116 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     }, [sessionId, screen?.id, screen?.version, codeScreen?.id, codeScreen?.version, version, codeOpen]);
 
     useEffect(() => {
+        if (editDecision?.screenId === screen?.id) return;
         setState("");
         setVersion(undefined);
         setTestPanelOpen(false);
         setCompareOpen(false);
         setCompareLeftVersion(undefined);
         setCompareRightVersion(undefined);
-        setActiveEditDecision((proposal) => proposal?.screenId === screen?.id ? proposal : null);
-    }, [screen?.id]);
+    }, [screen?.id, editDecision?.screenId]);
 
     useEffect(() => {
-        const ready = editRuns.find(
+        if (!editDecision) return;
+        setCurrent(editDecision.screenId);
+        setCodeScreenId(editDecision.screenId);
+        setSelectedIds([editDecision.screenId]);
+        setVersion(undefined);
+        setCompareLeftVersion(editDecision.beforeVersion);
+        setCompareRightVersion(editDecision.afterVersion);
+        setCompareOpen(true);
+        setViewMode("single");
+        void api.screenVersions(sessionId, editDecision.screenId).then(setVersions).catch(() => undefined);
+    }, [editDecision, sessionId]);
+
+    useEffect(() => {
+        const pendingChecks = editRuns.filter(
             (run) => !resolvedEditRuns.current.has(run.id) && run.status !== "running" && run.status !== "queued",
         );
-        if (!ready) return;
-        resolvedEditRuns.current.add(ready.id);
-        if (ready.status === "failed" || ready.status === "blocked") return;
-        const targets = ready.prompt.match(SCREEN_EDIT_MARKER)?.[1].split(",") ?? [];
+        if (!pendingChecks.length) return;
+        for (const ready of pendingChecks) {
+            resolvedEditRuns.current.add(ready.id);
+        }
+        const toInspect = pendingChecks.filter((run) => run.status !== "failed" && run.status !== "blocked");
+        if (!toInspect.length) return;
         void (async () => {
-            try {
-                const artifacts = await api.getArtifacts(ready.id);
-                const proposals = artifacts.screen_edit_candidates;
-                if (proposals?.status === "discarded") {
-                    setDiscardedEditRuns((items) => new Set(items).add(ready.id));
-                }
-                if (!proposals || !["pending", "partially_resolved"].includes(proposals.status)) return;
-                const next: EditProposalDecision[] = targets.flatMap((target) => {
-                    const [screenId, rawVersion] = target.split("@");
-                    const beforeVersion = proposals.base_versions?.[screenId] ?? Number(rawVersion);
-                    const html = proposals.html_by_screen?.[screenId];
-                    if (!html || !Number.isFinite(beforeVersion) || proposals.screen_statuses?.[screenId]) return [];
-                    return [{ screenId, beforeVersion, runId: ready.id }];
-                });
-                if (next.length) {
-                    setEditDecisions((items) => [
-                        ...items,
-                        ...next.filter((item) => !items.some((queued) => queued.runId === item.runId && queued.screenId === item.screenId)),
-                    ]);
-                }
-                await loadScreens();
-            } catch {
-                resolvedEditRuns.current.delete(ready.id);
+            const nextDecisions: EditProposalDecision[] = [];
+            const nextDiscarded: string[] = [];
+            let reloadNeeded = false;
+            await Promise.all(
+                toInspect.map(async (ready) => {
+                    const targets = ready.prompt.match(SCREEN_EDIT_MARKER)?.[1].split(",") ?? [];
+                    try {
+                        const artifacts = await api.getArtifacts(ready.id);
+                        const proposals = artifacts.screen_edit_candidates;
+                        if (!proposals) return;
+                        reloadNeeded = true;
+                        if (proposals.status === "discarded") {
+                            nextDiscarded.push(ready.id);
+                            return;
+                        }
+                        if (!["pending", "partially_resolved"].includes(proposals.status)) return;
+                        for (const target of targets) {
+                            const [screenId, rawVersion] = target.split("@");
+                            const beforeVersion = proposals.base_versions?.[screenId] ?? Number(rawVersion);
+                            const html = proposals.html_by_screen?.[screenId];
+                            if (!html || !Number.isFinite(beforeVersion) || proposals.screen_statuses?.[screenId]) continue;
+                            nextDecisions.push({
+                                screenId,
+                                beforeVersion,
+                                afterVersion: beforeVersion + 1,
+                                runId: ready.id,
+                                html,
+                            });
+                        }
+                    } catch {
+                        resolvedEditRuns.current.delete(ready.id);
+                    }
+                }),
+            );
+            if (nextDiscarded.length) {
+                setDiscardedRunIds((items) => [...new Set([...items, ...nextDiscarded])]);
             }
+            if (nextDecisions.length) {
+                setEditDecisions((items) => [
+                    ...items,
+                    ...nextDecisions.filter(
+                        (item) => !items.some((queued) => queued.runId === item.runId && queued.screenId === item.screenId),
+                    ),
+                ]);
+            }
+            if (reloadNeeded) await loadScreens();
         })();
     }, [editRuns, loadScreens, sessionId]);
 
-    const resolveEditProposal = async (apply: boolean) => {
-        if (!editDecision || decidingProposal) return;
-        const { screenId, runId } = editDecision;
-        const matches = (proposal: EditProposalDecision | null) =>
-            proposal?.runId === runId && proposal.screenId === screenId;
-        setDecidingProposal(true);
-        setEditError("");
+    const applyEditProposal = async () => {
+        if (!editDecision) return;
         try {
-            if (apply) {
-                await api.applyScreenEditProposal(sessionId, screenId, runId);
-            } else {
-                await api.discardScreenEditProposal(sessionId, screenId, runId);
-                if (!editDecisions.some((item) => item.runId === runId && item.screenId !== screenId)) {
-                    setDiscardedEditRuns((items) => new Set(items).add(runId));
-                }
-            }
-            setEditDecisions((items) => items.filter((proposal) => !matches(proposal)));
-            setActiveEditDecision((proposal) => matches(proposal) ? null : proposal);
-            setToast(apply ? "Đã áp dụng phiên bản mới" : "Đã bỏ đề xuất");
-            void loadScreens().catch(() => undefined);
+            await api.applyScreenEditProposal(sessionId, editDecision.screenId, editDecision.runId);
+            setEditDecisions((items) => items.slice(1));
+            if (editDecisions.length <= 1) setCompareOpen(false);
+            setVersion(undefined);
+            await loadScreens();
+            const updatedVersions = await api.screenVersions(sessionId, editDecision.screenId);
+            setVersions(updatedVersions);
+            setToast("Đã áp dụng phiên bản mới");
         } catch (error) {
-            const message = (error as Error).message;
-            setEditError(message);
-            setToast(message);
-        } finally {
-            setDecidingProposal(false);
+            setEditError((error as Error).message);
+        }
+    };
+
+    const discardEditProposal = async () => {
+        if (!editDecision) return;
+        try {
+            await api.discardScreenEditProposal(sessionId, editDecision.screenId, editDecision.runId);
+            setDiscardedRunIds((items) => (items.includes(editDecision.runId) ? items : [...items, editDecision.runId]));
+            setEditDecisions((items) => items.slice(1));
+            if (editDecisions.length <= 1) setCompareOpen(false);
+            setVersion(undefined);
+            await loadScreens();
+            setToast("Đã bỏ đề xuất; giữ nguyên phiên bản hiện tại");
+        } catch (error) {
+            setEditError((error as Error).message);
         }
     };
 
@@ -1231,37 +1201,6 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
         chatThreadEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }, [orderedChatRuns.length]);
 
-    const openEditProposal = useCallback((proposal: EditProposalDecision) => {
-        setCurrent(proposal.screenId);
-        setCodeScreenId(proposal.screenId);
-        setActiveEditDecision(proposal);
-        setVersion(undefined);
-        setViewMode("single");
-        setCodeOpen(false);
-        setSelecting(false);
-        setTestPanelOpen(false);
-        setCompareOpen(false);
-        setEditError("");
-    }, []);
-
-    useEffect(() => {
-        const proposal = editDecisions.find((item) =>
-            item.runId === submittedEditRun.current && item.screenId === screen?.id,
-        );
-        if (!proposal) return;
-        submittedEditRun.current = undefined;
-        if (!comparisonVisible && viewMode === "single" && !codeOpen) openEditProposal(proposal);
-    }, [editDecisions, screen?.id, comparisonVisible, viewMode, codeOpen, openEditProposal]);
-
-    const latestScreenProposal = editRuns
-        .map((run) => editDecisions.find((item) => item.runId === run.id && item.screenId === screen?.id))
-        .find(Boolean);
-
-    const closeComparison = () => {
-        setCompareOpen(false);
-        setActiveEditDecision(null);
-    };
-
     const openCompare = useCallback((leftVer?: number, rightVer?: number) => {
         if (versions.length < 2) return;
         const right = rightVer ?? versions[0]?.version;
@@ -1271,7 +1210,6 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
         setCodeOpen(false);
         setSelecting(false);
         setTestPanelOpen(false);
-        setActiveEditDecision(null);
         setCompareLeftVersion(left);
         setCompareRightVersion(right);
         setCompareOpen(true);
@@ -1280,16 +1218,12 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const submitScreenEdit = async () => {
         if (!editPrompt.trim() || !selectedScreens.length || editBusy) return;
         const targetText = selectedScreens.map((item) => `${item.id}@${item.version}`).join(",");
-        const elements = selectedElements.filter((el) => selectedIds.includes(el.screenId)).map((el) => ({
-            screen_id: el.screenId,
-            screen_name: el.screenName,
-            runtime_id: el.id,
-            tag: el.tag,
-            text: el.text.replace(/\s+/g, " ").trim(),
-            html: el.html,
-        }));
-        const body = elements.length
-            ? `${ELEMENT_CONTEXT_HEADER}\n${JSON.stringify(elements)}\n${ELEMENT_CONTEXT_END}\n${editPrompt.trim()}`
+        const elementLines = selectedElements.map((el) => {
+            const label = el.text.replace(/\s+/g, " ").trim().slice(0, 80);
+            return `- <${el.tag}> "${label}" (id=${el.id}, screen=${el.screenName}): ${el.html}`;
+        });
+        const body = elementLines.length
+            ? `${ELEMENT_CONTEXT_HEADER}\n${elementLines.join("\n")}\n\n${editPrompt.trim()}`
             : editPrompt.trim();
         const prompt = `[[DESIGNER_SCREEN_EDIT:${targetText}]]\n${body}`;
         setEditBusy(true);
@@ -1302,7 +1236,6 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                 platform_hint: selectedScreens[0].platform,
                 library_ids: [],
             });
-            submittedEditRun.current = run.id;
             setEditRuns((items) => [run, ...items.filter((item) => item.id !== run.id)]);
             setEditPrompt("");
             setSelectedElements([]);
@@ -1370,7 +1303,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                     <button className={viewMode === "single" ? "active" : ""} type="button" role="tab" aria-selected={viewMode === "single"}
                         onClick={() => { setViewMode("single"); setCodeOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Thiết kế màn hình</button>
                     <button className={viewMode === "multi" ? "active" : ""} type="button" role="tab" aria-selected={viewMode === "multi"}
-                        onClick={() => { setViewMode("multi"); setCodeOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Prototype</button>
+                        onClick={() => { setViewMode("multi"); setCodeOpen(false); setVisualEditorOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Prototype</button>
                 </div>
                 {viewMode === "multi" && <nav className="canvas-flow-nav" aria-label="Điều hướng flow">
                     <button className="canvas-flow-nav-overview active" type="button" aria-current="page">
@@ -1415,7 +1348,6 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                                         if (selectedIds.includes(s.id)) {
                                             const remaining = selectedIds.filter((id) => id !== s.id);
                                             setSelectedIds(remaining);
-                                            setSelectedElements((items) => items.filter((item) => item.screenId !== s.id));
                                             if (current === s.id && remaining.length) setCurrent(remaining[0]);
                                             if (codeScreenId === s.id && remaining.length) setCodeScreenId(remaining[0]);
                                         } else {
@@ -1456,6 +1388,28 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                         }} aria-expanded={editPanelOpen}>
                             Chỉnh sửa bằng chat
                         </button>
+                        {viewMode === "single" && screen && (
+                            <button
+                                className={`canvas-tool ${visualEditorOpen ? "active" : ""}`}
+                                type="button"
+                                onClick={() => {
+                                    setVisualEditorOpen((open) => {
+                                        const next = !open;
+                                        if (next) {
+                                            setCompareOpen(false);
+                                            setCodeOpen(false);
+                                            setSelecting(false);
+                                            setTestPanelOpen(false);
+                                            setEditPanelOpen(false);
+                                        }
+                                        return next;
+                                    });
+                                }}
+                                title="Mở trình chỉnh sửa trực quan (Live Visual Inspector + BA Guard)"
+                            >
+                                <Paintbrush size={14} /> Chỉnh sửa trực quan
+                            </button>
+                        )}
                         <span className="canvas-sync-status"><Check size={13} /> {syncLabel}</span>
                         {viewMode === "single" && <>
                             {states.length > 0 && (
@@ -1495,18 +1449,14 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                                 ]}
                                 onChange={(v) => setVersion(v ? Number(v) : undefined)}
                             />
-                            {(latestScreenProposal || versions.length >= 2) && (
+                            {versions.length >= 2 && (
                                 <button
-                                    className={`canvas-tool ${comparisonVisible ? "active" : ""}`}
-                                    onClick={() => {
-                                        if (comparisonVisible) closeComparison();
-                                        else if (latestScreenProposal) openEditProposal(latestScreenProposal);
-                                        else openCompare();
-                                    }}
+                                    className={`canvas-tool ${compareOpen ? "active" : ""}`}
+                                    onClick={() => (compareOpen ? setCompareOpen(false) : openCompare())}
                                     type="button"
-                                    title="So sánh song song và khoanh đỏ chỗ sửa"
+                                    title="So sánh v1 và v2 song song và khoanh đỏ chỗ sửa"
                                 >
-                                    <GitCompareArrows size={15} /> {latestScreenProposal ? "Xem đề xuất" : "So sánh"}
+                                    <GitCompareArrows size={15} /> So sánh
                                 </button>
                             )}
                             <span className="canvas-divider" aria-hidden />
@@ -1514,14 +1464,14 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                                 className={`canvas-tool ${selecting ? "active" : ""}`}
                                 onClick={() => setSelecting(!selecting)}
                                 type="button"
-                                disabled={comparisonVisible || codeOpen}
+                                disabled={compareOpen || codeOpen}
                                 title="Chọn một phần tử để góp ý ở khung chat"
                             >
                                 <MousePointerClick size={15} /> Chọn phần tử
                             </button>
                             <button
                                 className={`canvas-tool ${codeOpen ? "active" : ""}`}
-                                onClick={() => { closeComparison(); setCodeOpen(!codeOpen); }}
+                                onClick={() => { setCompareOpen(false); setCodeOpen(!codeOpen); }}
                                 type="button"
                                 title="Sửa HTML của màn hình"
                             >
@@ -1535,7 +1485,19 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                     </div>
                 </header>
                 <div className={`canvas-body ${codeOpen && viewMode === "single" ? "with-code" : ""}`}>
-                    {codeOpen && viewMode === "single" ? (
+                    {visualEditorOpen && viewMode === "single" && screen ? (
+                        <VisualInspectorEditor
+                            sessionId={sessionId}
+                            screen={screen}
+                            documentHtml={doc}
+                            onSaved={async () => {
+                                setVersion(undefined);
+                                await loadScreens();
+                                setToast("Đã lưu phiên bản mới");
+                            }}
+                            onClose={() => setVisualEditorOpen(false)}
+                        />
+                    ) : codeOpen && viewMode === "single" ? (
                         <section className="canvas-code" aria-label="HTML của màn hình">
                             <header>
                                 <span>
@@ -1557,20 +1519,20 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                         </section>
                     ) : viewMode === "multi"
                         ? <MultiView screens={screens} selectedId={screen?.id ?? ""} onSelect={(id) => { setCurrent(id); setCodeScreenId(id); setState(""); setVersion(undefined); setViewMode("single"); }} />
-                        : screen && comparisonLeftVersion != null && (editDecision || (compareOpen && versions.length >= 2 && compareRightVersion != null))
+                        : compareOpen && screen && (editDecision?.screenId === screen.id ? versions.length >= 1 : versions.length >= 2) && compareLeftVersion != null && compareRightVersion != null
                             ? <CompareView
-                                key={editDecision?.runId ?? screen.id}
                                 screen={screen}
                                 versions={versions}
-                                leftVersion={comparisonLeftVersion}
-                                rightVersion={editDecision ? undefined : compareRightVersion}
+                                leftVersion={compareLeftVersion}
+                                rightVersion={compareRightVersion}
                                 onChangeLeft={setCompareLeftVersion}
                                 onChangeRight={setCompareRightVersion}
-                                onClose={closeComparison}
-                                proposalRunId={editDecision?.runId}
-                                decidingProposal={decidingProposal}
-                                onApplyEdit={() => void resolveEditProposal(true)}
-                                onDiscardEdit={() => void resolveEditProposal(false)}
+                                onClose={() => setCompareOpen(false)}
+                                editDecision={!!editDecision && editDecision.screenId === screen.id && compareLeftVersion === editDecision.beforeVersion && compareRightVersion === editDecision.afterVersion}
+                                proposedHtml={editDecision?.screenId === screen.id && compareLeftVersion === editDecision.beforeVersion && compareRightVersion === editDecision.afterVersion ? editDecision.html : undefined}
+                                proposalRunId={editDecision?.screenId === screen.id && compareLeftVersion === editDecision.beforeVersion && compareRightVersion === editDecision.afterVersion ? editDecision.runId : undefined}
+                                onApplyEdit={() => void applyEditProposal()}
+                                onDiscardEdit={() => void discardEditProposal()}
                               />
                         : selectedScreens.length > 1
                             ? <MultiView screens={selectedScreens} selectedId={screen?.id ?? ""} layout="selected" onSelect={(id) => { setCurrent(id); setCodeScreenId(id); setState(""); setVersion(undefined); }} />
@@ -1613,9 +1575,8 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                         const parsed = parseEditPrompt(run.prompt);
                         const pending = run.status === "running" || run.status === "queued";
                         const failed = run.status === "failed" || run.status === "blocked";
-                        const runProposals = editDecisions.filter((item) => item.runId === run.id);
-                        const proposalPending = runProposals.length > 0;
-                        const discarded = discardedEditRuns.has(run.id);
+                        const proposalPending = editDecisions.some((item) => item.runId === run.id);
+                        const discarded = discardedRunIds.includes(run.id);
                         const shortTime = new Date(run.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
                         return (
                             <div className="canvas-chat-turn" key={run.id}>
@@ -1633,26 +1594,13 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                                 </div>
                                 <div className="canvas-chat-bubble canvas-chat-bubble-ai">
                                     <div className="canvas-chat-ai-head">
-                                        <span className={`canvas-edit-run-status ${failed ? "failed" : pending || proposalPending ? "pending" : "done"}`}>
+                                        <span className={`canvas-edit-run-status ${failed ? "failed" : discarded ? "discarded" : pending || proposalPending ? "pending" : "done"}`}>
                                             {pending ? "● Đang xử lý…" : failed ? "● Không áp dụng được" : proposalPending ? "● Đề xuất chờ duyệt" : discarded ? "● Đã bỏ đề xuất" : "● Đã áp dụng"}
                                         </span>
                                         <time>{shortTime}</time>
                                     </div>
                                     {run.assistant_message && <small>{run.assistant_message}</small>}
                                     {failed && run.error?.detail && <small className="canvas-edit-run-error">{run.error.detail}</small>}
-                                    {runProposals.map((proposal) => (
-                                        <button
-                                            key={proposal.screenId}
-                                            type="button"
-                                            className="canvas-chat-compare-btn"
-                                            onClick={() => openEditProposal(proposal)}
-                                        >
-                                            <GitCompareArrows size={13} />
-                                            {runProposals.length > 1
-                                                ? `Xem đề xuất · ${screens.find((item) => item.id === proposal.screenId)?.name ?? proposal.screenId}`
-                                                : "Xem đề xuất"}
-                                        </button>
-                                    ))}
                                     {!pending && !failed && !proposalPending && !discarded && versions.length >= 2 && (
                                         <button
                                             type="button"
@@ -1727,7 +1675,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                             type="button"
                             className={`canvas-chat-pick-btn ${selecting ? "active" : ""}`}
                             onClick={() => setSelecting(!selecting)}
-                            disabled={viewMode !== "single" || codeOpen || comparisonVisible}
+                            disabled={viewMode !== "single" || codeOpen || compareOpen}
                         >
                             <MousePointerClick size={13} /> {selecting ? "Đang chọn phần tử…" : "Chọn phần tử"}
                         </button>

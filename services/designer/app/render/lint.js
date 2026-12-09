@@ -463,12 +463,50 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
       }
       for (const fields of groups) {
         if (fields.length < 2) continue;
-        const boxes = fields.map((el) => fieldBox(el).getBoundingClientRect());
-        const left = Math.min(...boxes.map((r) => r.left));
-        const right = Math.max(...boxes.map((r) => r.right));
-        fields.forEach((field, i) => {
-          if (Math.abs(boxes[i].left - left) > 8 || Math.abs(boxes[i].right - right) > 8) misaligned.push(field);
-        });
+        const items = fields.map((el) => ({ el, box: fieldBox(el).getBoundingClientRect() }));
+        // Group fields that share a vertical band into one visual row (e.g. OTP boxes,
+        // 2-column date inputs, or an input paired with an inline action button).
+        const rows = [];
+        for (const item of items) {
+          const match = rows.find((row) =>
+            row.some((peer) => Math.min(peer.box.bottom, item.box.bottom) - Math.max(peer.box.top, item.box.top) > 0),
+          );
+          if (match) match.push(item);
+          else rows.push([item]);
+        }
+        const checkedRows = [];
+        for (const row of rows) {
+          // Single-character OTP / PIN boxes are intentionally compact/centered.
+          if (row.every((item) => item.el.matches("input") && item.el.maxLength === 1)) continue;
+          let rowLeft = Math.min(...row.map((item) => item.box.left));
+          let rowRight = Math.max(...row.map((item) => item.box.right));
+          const rowTop = Math.min(...row.map((item) => item.box.top));
+          const rowBottom = Math.max(...row.map((item) => item.box.bottom));
+          // Expand row bounds to include inline sibling buttons (e.g. "Gửi mã OTP") in the same flex/grid row.
+          const rowParent = row.length === 1 ? row[0].el.parentElement : null;
+          if (rowParent) {
+            const pStyle = getComputedStyle(rowParent);
+            if (pStyle.display.includes("flex") || pStyle.display.includes("grid")) {
+              for (const sibling of rowParent.querySelectorAll("button,[role=button]")) {
+                if (!visible(sibling)) continue;
+                const sb = sibling.getBoundingClientRect();
+                if (Math.min(sb.bottom, rowBottom) - Math.max(sb.top, rowTop) > 0) {
+                  rowLeft = Math.min(rowLeft, sb.left);
+                  rowRight = Math.max(rowRight, sb.right);
+                }
+              }
+            }
+          }
+          checkedRows.push({ row, left: rowLeft, right: rowRight });
+        }
+        if (checkedRows.length < 2) continue;
+        const left = Math.min(...checkedRows.map((r) => r.left));
+        const right = Math.max(...checkedRows.map((r) => r.right));
+        for (const entry of checkedRows) {
+          if (Math.abs(entry.left - left) > 8 || Math.abs(entry.right - right) > 8) {
+            misaligned.push(...entry.row.map((item) => item.el));
+          }
+        }
       }
       add("error", "form-field-alignment",
         "Visible field shells for related form fields do not share consistent left and right edges (8px tolerance).", misaligned);

@@ -12,6 +12,9 @@ from typing import Any
 from factory_wiki.store import WikiStore, get_wiki_store
 from managers.control.session import resolve_project_id
 
+_WIKI_CTX_CACHE_MAX_ENTRIES = 64
+_TURN_WIKI_CTX_CACHE: dict[tuple[Any, ...], str] = {}
+
 
 def _feature_keywords(state: dict[str, Any]) -> list[str]:
     artifacts = state.get("artifacts") or {}
@@ -98,6 +101,23 @@ def format_approved_wiki_context(
     include_content: bool = False,
 ) -> str:
     """Approved project/company Wiki context, optionally including source bodies."""
+    cache_key: tuple[Any, ...] | None = None
+    if store is None:
+        turn = state.get("current_turn")
+        session_id = str(state.get("session_id") or "")
+        if session_id and turn is not None:
+            cache_key = (
+                session_id,
+                turn,
+                resolve_project_id(state),
+                tuple(_feature_keywords(state)),
+                limit,
+                include_content,
+            )
+            cached = _TURN_WIKI_CTX_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
     own_store = store is None
     wiki = store or get_wiki_store()
     try:
@@ -118,7 +138,12 @@ def format_approved_wiki_context(
     if not hits:
         if own_store:
             wiki.close()
-        return header + "(no approved wiki pages for this project + company corpus)\n"
+        result = header + "(no approved wiki pages for this project + company corpus)\n"
+        if cache_key is not None:
+            if len(_TURN_WIKI_CTX_CACHE) >= _WIKI_CTX_CACHE_MAX_ENTRIES:
+                _TURN_WIKI_CTX_CACHE.clear()
+            _TURN_WIKI_CTX_CACHE[cache_key] = result
+        return result
     compact = []
     remaining_chars = 18_000
     for hit in hits:
@@ -143,4 +168,9 @@ def format_approved_wiki_context(
         compact.append(item)
     if own_store:
         wiki.close()
-    return header + json.dumps(compact, ensure_ascii=False, indent=2) + "\n"
+    result = header + json.dumps(compact, ensure_ascii=False, indent=2) + "\n"
+    if cache_key is not None:
+        if len(_TURN_WIKI_CTX_CACHE) >= _WIKI_CTX_CACHE_MAX_ENTRIES:
+            _TURN_WIKI_CTX_CACHE.clear()
+        _TURN_WIKI_CTX_CACHE[cache_key] = result
+    return result

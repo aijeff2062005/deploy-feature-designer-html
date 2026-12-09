@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import Literal
 
@@ -52,7 +53,7 @@ _ARTIFACT_ACTION_RE = re.compile(
     re.I,
 )
 _FORBIDDEN_CHOICE_TOPIC_RE = re.compile(
-    r"(\boq(?:-\d+)?\b|open questions?|câu hỏi tồn đọng|câu hỏi mở|\bvalidate\b|export|xuất tài liệu|preview bpmn|sơ đồ bpmn|chuyển(?:\s+(?:sang|qua|về))?\s+(?:section|sec[-\s]?\d+|user\s*stor(?:y|ies)|workflow|business\s*rules?|feature\s*definition)|sang\s+(?:sec[-\s]?\d+|user\s*stor(?:y|ies))|chuyển(?:\s+(?:sang|qua))?\s+(?:phần|bước|mục)\s+(?:tiếp\s+theo|kế\s+tiếp))",
+    r"(\boq(?:-\d+)?\b|open questions?|câu hỏi tồn đọng|câu hỏi mở|\bvalidate\b|export|xuất tài liệu|preview bpmn|sơ đồ bpmn|(?:chuyển|tiếp\s+tục)(?:\s+(?:sang|qua|về))?\s+(?:section|sec[-\s]?\d+|user\s*stor(?:y|ies)|workflow|business\s*rules?|feature\s*definition)|sang\s+(?:sec[-\s]?\d+|user\s*stor(?:y|ies))|(?:chuyển|tiếp\s+tục)(?:\s+(?:sang|qua))?\s+(?:phần|bước|mục)\s+(?:tiếp\s+theo|kế\s+tiếp)|sinh\s+danh\s+sách\s+user\s*stor(?:y|ies))",
     re.I,
 )
 _LEADING_CONFIRM_RE = re.compile(
@@ -65,6 +66,10 @@ _OPEN_EDIT_INVITATION_RE = re.compile(
 )
 _SAVE_APPLY_ACTION_RE = re.compile(
     r"\b(?:lưu|áp dụng|cập nhật|đồng bộ|ghi nhận)\b",
+    re.I,
+)
+_PROPOSAL_CONFIRM_RE = re.compile(
+    r"(?:bạn thấy|bản đề xuất|đề xuất trên|nội dung trên|phương án trên).{0,60}(?:đã ổn|ổn chưa|phù hợp chưa|hợp lý chưa|đồng ý chưa)",
     re.I,
 )
 _TRAILING_CONFIRM_RE = re.compile(r"(?:\s+(?:không|chưa|nhé|nha|chứ|ạ))*\s*\?+\s*$", re.I)
@@ -119,8 +124,6 @@ def _is_forbidden_choice_block(
         if kind and kind not in ALLOWED_CHOICE_KINDS:
             return True
         if section and active_section and section != active_section.strip().lower():
-            return True
-        if section_completed and kind != "confirm_update":
             return True
         q_text = str(q.get("question") or "")
         if _FORBIDDEN_CHOICE_TOPIC_RE.search(q_text):
@@ -196,28 +199,37 @@ def ensure_confirmation_choice_card(
     question = _extract_last_question_sentence(raw)
     if not question:
         return raw
-    if not (_CONFIRM_FRAMING_RE.search(question) and _ARTIFACT_ACTION_RE.search(question)):
-        return raw
     if _FORBIDDEN_CHOICE_TOPIC_RE.search(question):
         return raw
     if _OPEN_EDIT_INVITATION_RE.search(question) and not _SAVE_APPLY_ACTION_RE.search(question):
         return raw
 
-    action = _LEADING_CONFIRM_RE.sub("", question).strip()
-    action = _TRAILING_CONFIRM_RE.sub("", action).strip(" .,:;")
-    if len(action) < 6 or _CONFIRM_FRAMING_RE.match(action):
-        return raw
+    if _CONFIRM_FRAMING_RE.search(question) and _ARTIFACT_ACTION_RE.search(question):
+        action = _LEADING_CONFIRM_RE.sub("", question).strip()
+        action = _TRAILING_CONFIRM_RE.sub("", action).strip(" .,:;")
+        if len(action) < 6 or _CONFIRM_FRAMING_RE.match(action):
+            return raw
 
-    label_action = action[0].upper() + action[1:] if len(action) > 1 else action.upper()
-    value_action = action if action.split()[0].isupper() else (action[0].lower() + action[1:])
-    cross_target = _infer_cross_section_target(question, active_section)
-    agree_option: dict[str, object] = {
-        "label": f"Đồng ý: {label_action}",
-        "value": f"Đồng ý, hãy {value_action}.",
-        "recommended": True,
-    }
-    if cross_target:
-        agree_option["target_section"] = cross_target
+        label_action = action[0].upper() + action[1:] if len(action) > 1 else action.upper()
+        value_action = action if action.split()[0].isupper() else (action[0].lower() + action[1:])
+        cross_target = _infer_cross_section_target(question, active_section)
+        agree_option: dict[str, object] = {
+            "label": f"Đồng ý: {label_action}",
+            "value": f"Đồng ý, hãy {value_action}.",
+            "recommended": True,
+        }
+        if cross_target:
+            agree_option["target_section"] = cross_target
+    else:
+        tail_lines = [line.strip() for line in raw.splitlines() if line.strip()][-3:]
+        tail_text = " ".join(tail_lines)
+        if not (_PROPOSAL_CONFIRM_RE.search(question) and _SAVE_APPLY_ACTION_RE.search(tail_text)):
+            return raw
+        agree_option = {
+            "label": "Đồng ý: Lưu bản đề xuất này và tiếp tục",
+            "value": "Đồng ý với bản đề xuất trên, hãy lưu vào artifact và tiếp tục.",
+            "recommended": True,
+        }
 
     payload_obj: dict[str, object] = {
         "kind": "confirm_update",
@@ -349,6 +361,15 @@ def _parse_structured_choices_content(content: str) -> StructuredChoicesOutput:
     return StructuredChoicesOutput.model_validate_json(raw)
 
 
+_STRUCTURED_CHOICE_FALLBACK_ENV = "BA_ENABLE_STRUCTURED_CHOICE_FALLBACK"
+
+
+def _is_structured_choice_fallback_enabled() -> bool:
+    """Return True unless explicit LLM fallback for choice-card extraction is disabled."""
+    raw = os.environ.get(_STRUCTURED_CHOICE_FALLBACK_ENV, "true").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 async def ensure_structured_choice_card(
     text: str,
     *,
@@ -362,9 +383,9 @@ async def ensure_structured_choice_card(
         section_completed=section_completed,
     )
     if (
-        not raw.strip()
+        not _is_structured_choice_fallback_enabled()
+        or not raw.strip()
         or _EXISTING_CHOICE_TAG_RE.search(raw)
-        or section_completed
         or "?" not in raw
     ):
         return raw

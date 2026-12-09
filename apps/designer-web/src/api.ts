@@ -167,6 +167,17 @@ export const api = {
             method: "PUT",
             body: JSON.stringify(body),
         }),
+    screenBaConstraints: (sessionId: string, screenId: string) =>
+        request<BaConstraintsResponse>(`/sessions/${sessionId}/screens/${screenId}/ba-constraints`),
+    validateScreenBa: (sessionId: string, screenId: string, html: string) =>
+        request<BaValidationResult>(`/sessions/${sessionId}/screens/${screenId}/validate-ba`, {
+            method: "POST",
+            body: JSON.stringify({ html }),
+        }),
+    vendorUrl: (name: string) => {
+        const base = API_BASE.startsWith("http") ? API_BASE : `${window.location.origin}${API_BASE}`;
+        return `${base.replace(/\/$/, "")}/render/vendor/${name}`;
+    },
     screenVersions: (sessionId: string, screenId: string) =>
         request<ScreenVersion[]>(`/sessions/${sessionId}/screens/${screenId}/versions`),
     screenDocument: (sessionId: string, screenId: string, version?: number) =>
@@ -181,8 +192,8 @@ export const api = {
         request<{ status: string }>(`/sessions/${sessionId}/screens/${screenId}/proposals/${runId}/discard`, { method: "POST" }),
     screenshotUrl: (sessionId: string, screenId: string, state?: string, width?: number) =>
         `${API_BASE}/sessions/${sessionId}/screens/${screenId}/screenshot?format=png${state ? `&state=${encodeURIComponent(state)}` : ""}${width ? `&width=${width}` : ""}`,
-    /** ``layout`` arranges the .fig: one page with a row per screen, or a page per screen. */
-    exportUrl: (sessionId: string, format: "fig" | "zip", layout: "rows" | "pages" = "rows") =>
+    /** ``layout`` arranges the .fig / .penpot: one page with a row per screen, or a page per screen. */
+    exportUrl: (sessionId: string, format: "fig" | "penpot" | "zip", layout: "rows" | "pages" = "rows") =>
         `${API_BASE}/sessions/${sessionId}/export?format=${format}&layout=${layout}`,
 
     // Design systems
@@ -235,6 +246,35 @@ export const api = {
         request<import("./types").HulyAttachmentPreview>(`/sessions/${sessionId}/huly/preview?run_id=${encodeURIComponent(runId)}`),
     projectPrototype: (pid: string) =>
         request<ProjectPrototype>(`/projects/${encodeURIComponent(pid)}/prototype`),
+};
+
+export type BaConstraintItem = {
+    label: string;
+    rule: string;
+};
+
+export type BaBusinessRule = {
+    id: string;
+    description: string;
+};
+
+export type BaConstraintsResponse = {
+    required_fields: BaConstraintItem[];
+    required_actions: BaConstraintItem[];
+    business_rules: BaBusinessRule[];
+    allowed_screen_ids: string[];
+};
+
+export type BaViolation = {
+    code: string;
+    rule: string;
+    message: string;
+    severity: string;
+};
+
+export type BaValidationResult = {
+    valid: boolean;
+    violations: BaViolation[];
 };
 
 export type PendingScreenEditProposal = {
