@@ -36,6 +36,7 @@ import { api, type BaConstraintsResponse, type BaViolation } from "../api";
 import type { Screen } from "../types";
 import { BRIDGE_SCRIPT_JS, BRIDGE_STYLE_CSS } from "./iframeBridge";
 import {
+    LUCIDE_ICON_CATALOG,
     VISUAL_BLOCKS,
     buildBreadcrumb,
     buildLayerTree,
@@ -44,6 +45,7 @@ import {
     composePreviewDocument,
     deleteElement,
     duplicateElement,
+    extractThemeTokens,
     getElementCleanHtml,
     getElementDetails,
     getParentVeId,
@@ -58,9 +60,11 @@ import {
     setElementText,
     type DropPosition,
     type ElementSelectionPayload,
+    type ExtractedThemeTokens,
     type LayerKind,
     type LayerNode,
     type SourceDocumentState,
+    type ThemeToken,
 } from "./visualDomEngine";
 import "./visual-inspector.css";
 
@@ -146,6 +150,50 @@ function cssColorToHex(color: string | undefined): string {
         .map((n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0"))
         .join("");
     return `#${hex}`;
+}
+
+function resolveCssColor(raw: string | undefined, tokens: ThemeToken[]): string {
+    if (!raw) return "#000000";
+    const varMatch = raw.trim().match(/^var\(\s*(--color-[a-z0-9-]+)\s*\)$/i);
+    if (varMatch) {
+        const matched = tokens.find((t) => t.cssVar.toLowerCase() === varMatch[1].toLowerCase());
+        if (matched) return cssColorToHex(matched.value);
+    }
+    return cssColorToHex(raw);
+}
+
+function TokenColorSwatches({
+    tokens,
+    currentValue,
+    onPick,
+}: {
+    tokens: ThemeToken[];
+    currentValue: string;
+    onPick: (cssVarValue: string) => void;
+}) {
+    if (!tokens.length) return null;
+    const normalized = currentValue.trim().toLowerCase();
+    return (
+        <div className="vi-token-swatches" role="list" aria-label="Bảng màu Design System">
+            {tokens.map((token) => {
+                const varExpr = `var(${token.cssVar})`;
+                const isActive =
+                    normalized === varExpr.toLowerCase() || normalized === token.value.trim().toLowerCase();
+                return (
+                    <button
+                        key={token.cssVar}
+                        type="button"
+                        role="listitem"
+                        className={`vi-token-swatch ${isActive ? "active" : ""}`}
+                        style={{ backgroundColor: token.value }}
+                        title={`${token.name} (${token.cssVar}: ${token.value})`}
+                        aria-label={`Dùng token màu ${token.name}`}
+                        onClick={() => onPick(varExpr)}
+                    />
+                );
+            })}
+        </div>
+    );
 }
 
 function CollapsibleCard({
@@ -319,6 +367,9 @@ export function VisualInspectorEditor({
     const [customZoomPct, setCustomZoomPct] = useState<number | null>(null);
     const [fitScale, setFitScale] = useState(1);
     const [layerSearch, setLayerSearch] = useState("");
+    const [blockSearch, setBlockSearch] = useState("");
+    const [iconSearch, setIconSearch] = useState("");
+    const [themeTokens, setThemeTokens] = useState<ExtractedThemeTokens>({ colors: [], radii: [] });
     const [compareV1, setCompareV1] = useState(false);
     const [v1Doc, setV1Doc] = useState("");
     const [v1Version, setV1Version] = useState(INITIAL_SCREEN_VERSION);
@@ -402,6 +453,7 @@ export function VisualInspectorEditor({
             .then(([fullScreen, renderedDoc, baData]) => {
                 if (!active) return;
                 baseDocRef.current = renderedDoc;
+                setThemeTokens(extractThemeTokens(renderedDoc));
                 const parsed = parseSourceHtml(fullScreen.html ?? "");
                 sourceStateRef.current = parsed;
                 setConstraints(baData);
@@ -895,7 +947,10 @@ export function VisualInspectorEditor({
         }
     };
 
-    const updateAttribute = (attr: "id" | "placeholder" | "href" | "src" | "alt", value: string) => {
+    const updateAttribute = (
+        attr: "id" | "placeholder" | "href" | "src" | "alt" | "data-lucide",
+        value: string,
+    ) => {
         const st = sourceStateRef.current;
         if (!st || !selected) return;
         pushUndoSnapshot();
@@ -904,6 +959,7 @@ export function VisualInspectorEditor({
         setSelected((prev) => {
             if (!prev) return prev;
             if (attr === "id") return { ...prev, idAttr: value };
+            if (attr === "data-lucide") return { ...prev, lucideIcon: value };
             return { ...prev, [attr]: value };
         });
         syncDerivedMeta(constraints, selected.veId);
@@ -976,6 +1032,22 @@ export function VisualInspectorEditor({
     };
 
     const filteredLayers = useMemo(() => filterLayerTree(layers, layerSearch), [layers, layerSearch]);
+
+    const filteredBlocks = useMemo(() => {
+        const q = blockSearch.trim().toLowerCase();
+        if (!q) return VISUAL_BLOCKS;
+        return VISUAL_BLOCKS.filter(
+            (b) => b.label.toLowerCase().includes(q) || b.category.toLowerCase().includes(q),
+        );
+    }, [blockSearch]);
+
+    const filteredIcons = useMemo(() => {
+        const q = iconSearch.trim().toLowerCase();
+        if (!q) return LUCIDE_ICON_CATALOG;
+        return LUCIDE_ICON_CATALOG.filter(
+            (item) => item.name.toLowerCase().includes(q) || item.label.toLowerCase().includes(q),
+        );
+    }, [iconSearch]);
 
     const totalRules =
         (constraints?.required_fields.length ?? 0) +
@@ -1190,53 +1262,84 @@ export function VisualInspectorEditor({
 
                         {leftTab === "blocks" && (
                             <div className="vi-inspector-body">
+                                <div className="vi-layer-search-wrap">
+                                    <Search size={12} className="vi-layer-search-icon" />
+                                    <input
+                                        type="text"
+                                        className="vi-layer-search-input"
+                                        placeholder="Tìm khối (Input, Badge, Header…)"
+                                        aria-label="Tìm khối"
+                                        value={blockSearch}
+                                        onChange={(e) => setBlockSearch(e.target.value)}
+                                    />
+                                    {blockSearch && (
+                                        <button
+                                            type="button"
+                                            className="vi-layer-search-clear"
+                                            aria-label="Xóa tìm kiếm khối"
+                                            onClick={() => setBlockSearch("")}
+                                        >
+                                            <X size={11} />
+                                        </button>
+                                    )}
+                                </div>
                                 <p className="vi-blocks-hint">
                                     Kéo khối sang màn hình giữa hoặc bấm chèn quanh phần tử đang chọn
                                     {selected ? ` (<${selected.tag}>)` : ""}.
                                 </p>
-                                {(["Cơ bản", "Bố cục"] as const).map((cat) => (
-                                    <div key={cat} className="vi-blocks-cat">
-                                        <h4>{cat}</h4>
-                                        <div className="vi-blocks-grid">
-                                            {VISUAL_BLOCKS.filter((b) => b.category === cat).map((blk) => (
-                                                <div
-                                                    key={blk.id}
-                                                    className="vi-block-card"
-                                                    draggable
-                                                    onDragStart={(e) => {
-                                                        e.dataTransfer.effectAllowed = "copy";
-                                                        e.dataTransfer.setData("application/x-vi-block", blk.html);
-                                                    }}
-                                                >
-                                                    <div className="vi-block-title">
-                                                        <Plus size={13} style={{ color: "var(--violet)" }} />
-                                                        <span>{blk.label}</span>
-                                                    </div>
-                                                    <div className="vi-block-actions">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleInsertBlock(selected?.veId || null, "before", blk.html)}
-                                                        >
-                                                            Trước
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleInsertBlock(selected?.veId || null, "inside", blk.html)}
-                                                        >
-                                                            Trong
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleInsertBlock(selected?.veId || null, "after", blk.html)}
-                                                        >
-                                                            Sau
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
+                                {filteredBlocks.length === 0 ? (
+                                    <div className="vi-empty-selection" style={{ padding: "12px 10px" }}>
+                                        Không tìm thấy khối phù hợp.
                                     </div>
-                                ))}
+                                ) : (
+                                    (["Cơ bản", "Biểu mẫu & UI", "Bố cục"] as const).map((cat) => {
+                                        const items = filteredBlocks.filter((b) => b.category === cat);
+                                        if (!items.length) return null;
+                                        return (
+                                            <div key={cat} className="vi-blocks-cat">
+                                                <h4>{cat}</h4>
+                                                <div className="vi-blocks-grid">
+                                                    {items.map((blk) => (
+                                                        <div
+                                                            key={blk.id}
+                                                            className="vi-block-card"
+                                                            draggable
+                                                            onDragStart={(e) => {
+                                                                e.dataTransfer.effectAllowed = "copy";
+                                                                e.dataTransfer.setData("application/x-vi-block", blk.html);
+                                                            }}
+                                                        >
+                                                            <div className="vi-block-title">
+                                                                <Plus size={13} style={{ color: "var(--violet)" }} />
+                                                                <span>{blk.label}</span>
+                                                            </div>
+                                                            <div className="vi-block-actions">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleInsertBlock(selected?.veId || null, "before", blk.html)}
+                                                                >
+                                                                    Trước
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleInsertBlock(selected?.veId || null, "inside", blk.html)}
+                                                                >
+                                                                    Trong
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleInsertBlock(selected?.veId || null, "after", blk.html)}
+                                                                >
+                                                                    Sau
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        );
+                                    })
+                                )}
                             </div>
                         )}
                     </aside>
@@ -1605,6 +1708,42 @@ export function VisualInspectorEditor({
                                                 </label>
                                             </>
                                         )}
+                                        {(selected.lucideIcon || selected.tag === "i") && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Biểu tượng Lucide (data-lucide)</label>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder="vd: sparkles, home, bell"
+                                                    value={selected.lucideIcon}
+                                                    onChange={(e) => updateAttribute("data-lucide", e.target.value)}
+                                                />
+                                                <div className="vi-layer-search-wrap" style={{ marginTop: 4, marginBottom: 4 }}>
+                                                    <Search size={12} className="vi-layer-search-icon" />
+                                                    <input
+                                                        type="text"
+                                                        className="vi-layer-search-input"
+                                                        placeholder="Tìm icon nhanh…"
+                                                        aria-label="Tìm icon Lucide"
+                                                        value={iconSearch}
+                                                        onChange={(e) => setIconSearch(e.target.value)}
+                                                    />
+                                                </div>
+                                                <div className="vi-icon-picker-grid">
+                                                    {filteredIcons.map((item) => (
+                                                        <button
+                                                            key={item.name}
+                                                            type="button"
+                                                            className={`vi-icon-chip ${selected.lucideIcon === item.name ? "active" : ""}`}
+                                                            title={`${item.label} (${item.name})`}
+                                                            onClick={() => updateAttribute("data-lucide", item.name)}
+                                                        >
+                                                            {item.name}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                         <div className="vi-field">
                                             <label className="vi-label">HTML ID</label>
                                             <input
@@ -1776,7 +1915,7 @@ export function VisualInspectorEditor({
                                                 <input
                                                     type="color"
                                                     className="vi-color-swatch"
-                                                    value={cssColorToHex(styleVal("color", "color"))}
+                                                    value={resolveCssColor(styleVal("color", "color"), themeTokens.colors)}
                                                     onChange={(e) => updateStyleProp("color", e.target.value)}
                                                 />
                                                 <input
@@ -1787,6 +1926,11 @@ export function VisualInspectorEditor({
                                                     onChange={(e) => updateStyleProp("color", e.target.value)}
                                                 />
                                             </div>
+                                            <TokenColorSwatches
+                                                tokens={themeTokens.colors}
+                                                currentValue={selected.inlineStyles.color || ""}
+                                                onPick={(val) => updateStyleProp("color", val)}
+                                            />
                                         </div>
 
                                         <div className="vi-field-row">
@@ -1866,7 +2010,7 @@ export function VisualInspectorEditor({
                                                 <input
                                                     type="color"
                                                     className="vi-color-swatch"
-                                                    value={cssColorToHex(styleVal("background-color", "backgroundColor"))}
+                                                    value={resolveCssColor(styleVal("background-color", "backgroundColor"), themeTokens.colors)}
                                                     onChange={(e) => updateStyleProp("background-color", e.target.value)}
                                                 />
                                                 <input
@@ -1877,6 +2021,11 @@ export function VisualInspectorEditor({
                                                     onChange={(e) => updateStyleProp("background-color", e.target.value)}
                                                 />
                                             </div>
+                                            <TokenColorSwatches
+                                                tokens={themeTokens.colors}
+                                                currentValue={selected.inlineStyles["background-color"] || ""}
+                                                onPick={(val) => updateStyleProp("background-color", val)}
+                                            />
                                         </div>
                                     </CollapsibleCard>
 
@@ -2014,6 +2163,34 @@ export function VisualInspectorEditor({
                                             </div>
                                         </div>
 
+                                        {(themeTokens.radii.length > 0 || true) && (
+                                            <div className="vi-token-chips">
+                                                {themeTokens.radii.map((tok) => {
+                                                    const val = `var(${tok.cssVar})`;
+                                                    const active = selected.inlineStyles["border-radius"] === val;
+                                                    return (
+                                                        <button
+                                                            key={tok.cssVar}
+                                                            type="button"
+                                                            className={`vi-token-chip ${active ? "active" : ""}`}
+                                                            title={`${tok.cssVar}: ${tok.value}`}
+                                                            onClick={() => updateStyleProp("border-radius", val)}
+                                                        >
+                                                            {tok.name}
+                                                        </button>
+                                                    );
+                                                })}
+                                                <button
+                                                    type="button"
+                                                    className={`vi-token-chip ${selected.inlineStyles["border-radius"] === "9999px" ? "active" : ""}`}
+                                                    title="Bo tròn viên thuốc (9999px)"
+                                                    onClick={() => updateStyleProp("border-radius", "9999px")}
+                                                >
+                                                    pill
+                                                </button>
+                                            </div>
+                                        )}
+
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Màu viền</span>
@@ -2029,7 +2206,7 @@ export function VisualInspectorEditor({
                                                 <input
                                                     type="color"
                                                     className="vi-color-swatch"
-                                                    value={cssColorToHex(styleVal("border-color", "borderColor"))}
+                                                    value={resolveCssColor(styleVal("border-color", "borderColor"), themeTokens.colors)}
                                                     onChange={(e) => {
                                                         if (!selected.inlineStyles["border-style"]) {
                                                             updateStyleProp("border-style", "solid");
@@ -2045,6 +2222,16 @@ export function VisualInspectorEditor({
                                                     onChange={(e) => updateStyleProp("border-color", e.target.value)}
                                                 />
                                             </div>
+                                            <TokenColorSwatches
+                                                tokens={themeTokens.colors}
+                                                currentValue={selected.inlineStyles["border-color"] || ""}
+                                                onPick={(val) => {
+                                                    if (!selected.inlineStyles["border-style"]) {
+                                                        updateStyleProp("border-style", "solid");
+                                                    }
+                                                    updateStyleProp("border-color", val);
+                                                }}
+                                            />
                                         </div>
 
                                         <div className="vi-field-row">

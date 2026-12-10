@@ -278,6 +278,7 @@ export const BRIDGE_SCRIPT_JS = `
       href: el.getAttribute("href") || "",
       src: el.getAttribute("src") || "",
       alt: el.getAttribute("alt") || "",
+      lucideIcon: el.getAttribute("data-lucide") || "",
       hidden: el.hasAttribute("hidden") || el.style.display === "none",
       inlineStyles: inlineStyles,
       computedStyles: computedStyles,

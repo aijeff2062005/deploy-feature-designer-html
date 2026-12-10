@@ -25,16 +25,108 @@ export interface ElementSelectionPayload {
     href: string;
     src: string;
     alt: string;
+    lucideIcon: string;
     hidden: boolean;
     inlineStyles: Record<string, string>;
     computedStyles: Record<string, string>;
     scrollY: number;
 }
 
+export interface ThemeToken {
+    name: string;
+    cssVar: string;
+    value: string;
+}
+
+export interface ExtractedThemeTokens {
+    colors: ThemeToken[];
+    radii: ThemeToken[];
+}
+
+export const LUCIDE_ICON_CATALOG: { name: string; label: string }[] = [
+    { name: "sparkles", label: "Lấp lánh / AI" },
+    { name: "home", label: "Trang chủ" },
+    { name: "search", label: "Tìm kiếm" },
+    { name: "user", label: "Người dùng" },
+    { name: "users", label: "Nhóm" },
+    { name: "bell", label: "Thông báo" },
+    { name: "settings", label: "Cài đặt" },
+    { name: "plus", label: "Thêm" },
+    { name: "check", label: "Xác nhận" },
+    { name: "check-circle-2", label: "Hoàn thành" },
+    { name: "x", label: "Đóng" },
+    { name: "arrow-left", label: "Quay lại" },
+    { name: "arrow-right", label: "Tiếp tục" },
+    { name: "chevron-right", label: "Mũi tên phải" },
+    { name: "chevron-down", label: "Mở xuống" },
+    { name: "calendar", label: "Lịch" },
+    { name: "clock", label: "Thời gian" },
+    { name: "map-pin", label: "Vị trí" },
+    { name: "phone", label: "Điện thoại" },
+    { name: "mail", label: "Email" },
+    { name: "message-square", label: "Tin nhắn" },
+    { name: "heart", label: "Yêu thích" },
+    { name: "star", label: "Đánh giá" },
+    { name: "bookmark", label: "Lưu" },
+    { name: "share-2", label: "Chia sẻ" },
+    { name: "filter", label: "Bộ lọc" },
+    { name: "sliders-horizontal", label: "Tùy chỉnh" },
+    { name: "edit-3", label: "Chỉnh sửa" },
+    { name: "trash-2", label: "Xóa" },
+    { name: "copy", label: "Sao chép" },
+    { name: "download", label: "Tải xuống" },
+    { name: "upload", label: "Tải lên" },
+    { name: "camera", label: "Camera" },
+    { name: "image", label: "Hình ảnh" },
+    { name: "file-text", label: "Tài liệu" },
+    { name: "folder", label: "Thư mục" },
+    { name: "lock", label: "Khóa" },
+    { name: "shield-check", label: "Bảo mật" },
+    { name: "eye", label: "Xem" },
+    { name: "alert-triangle", label: "Cảnh báo" },
+    { name: "info", label: "Thông tin" },
+    { name: "credit-card", label: "Thanh toán" },
+    { name: "shopping-cart", label: "Giỏ hàng" },
+    { name: "tag", label: "Nhãn / Giá" },
+    { name: "bar-chart-3", label: "Thống kê" },
+    { name: "qr-code", label: "Mã QR" },
+    { name: "log-out", label: "Đăng xuất" },
+    { name: "menu", label: "Menu" },
+];
+
+export function extractThemeTokens(documentHtml: string): ExtractedThemeTokens {
+    const colors: ThemeToken[] = [];
+    const radii: ThemeToken[] = [];
+    if (!documentHtml) return { colors, radii };
+
+    const styleBlocks = Array.from(documentHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)).map((m) => m[1]);
+    const cssSource = styleBlocks.length ? styleBlocks.join("\n") : documentHtml;
+    const seenColors = new Set<string>();
+    const seenRadii = new Set<string>();
+
+    for (const match of cssSource.matchAll(/--color-([a-z0-9-]+)\s*:\s*([^;}\n]+)/gi)) {
+        const name = match[1].trim();
+        const value = match[2].trim();
+        if (!name || !value || seenColors.has(name)) continue;
+        seenColors.add(name);
+        colors.push({ name, cssVar: `--color-${name}`, value });
+    }
+
+    for (const match of cssSource.matchAll(/--radius-([a-z0-9-]+)\s*:\s*([^;}\n]+)/gi)) {
+        const name = match[1].trim();
+        const value = match[2].trim();
+        if (!name || !value || seenRadii.has(name)) continue;
+        seenRadii.add(name);
+        radii.push({ name, cssVar: `--radius-${name}`, value });
+    }
+
+    return { colors, radii };
+}
+
 export interface BlockDefinition {
     id: string;
     label: string;
-    category: "Cơ bản" | "Bố cục";
+    category: "Cơ bản" | "Biểu mẫu & UI" | "Bố cục";
     html: string;
 }
 
@@ -70,6 +162,54 @@ export const VISUAL_BLOCKS: BlockDefinition[] = [
         html: '<img src="data:image/svg+xml;utf8,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27320%27 height=%27160%27 viewBox=%270 0 320 160%27%3E%3Crect width=%27320%27 height=%27160%27 rx=%2712%27 fill=%27%23e2e8f0%27/%3E%3Ctext x=%2750%25%27 y=%2750%25%27 dominant-baseline=%27middle%27 text-anchor=%27middle%27 fill=%27%2364748b%27 font-family=%27sans-serif%27 font-size=%2714%27%3EH%C3%ACnh %E1%BA%A3nh%3C/text%3E%3C/svg%3E" alt="Hình ảnh" class="w-full h-40 object-cover rounded-xl" />',
     },
     {
+        id: "vi-blk-icon",
+        label: "Biểu tượng",
+        category: "Cơ bản",
+        html: '<span class="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-secondary text-primary"><i data-lucide="sparkles" class="w-5 h-5"></i></span>',
+    },
+    {
+        id: "vi-blk-input",
+        label: "Ô nhập liệu",
+        category: "Biểu mẫu & UI",
+        html: '<div class="flex flex-col gap-1.5"><label class="text-xs font-medium text-foreground">Nhãn trường</label><input type="text" placeholder="Nhập nội dung..." class="w-full px-3 py-2.5 rounded-xl border border-input bg-background text-sm text-foreground" /></div>',
+    },
+    {
+        id: "vi-blk-select",
+        label: "Dropdown",
+        category: "Biểu mẫu & UI",
+        html: '<div class="flex flex-col gap-1.5"><label class="text-xs font-medium text-foreground">Lựa chọn</label><select class="w-full px-3 py-2.5 rounded-xl border border-input bg-background text-sm text-foreground"><option>Tùy chọn 1</option><option>Tùy chọn 2</option></select></div>',
+    },
+    {
+        id: "vi-blk-checkbox",
+        label: "Checkbox",
+        category: "Biểu mẫu & UI",
+        html: '<label class="flex items-center gap-2.5 text-sm text-foreground"><input type="checkbox" class="w-4 h-4 rounded border-input accent-primary" /><span>Xác nhận tùy chọn</span></label>',
+    },
+    {
+        id: "vi-blk-badge",
+        label: "Nhãn (Badge)",
+        category: "Biểu mẫu & UI",
+        html: '<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-secondary text-secondary-foreground">Trạng thái</span>',
+    },
+    {
+        id: "vi-blk-avatar",
+        label: "Avatar",
+        category: "Biểu mẫu & UI",
+        html: '<div class="flex items-center gap-3"><div class="w-10 h-10 rounded-full bg-secondary text-secondary-foreground flex items-center justify-center text-sm font-bold">ND</div><div class="flex flex-col"><span class="text-sm font-semibold text-foreground">Tên hiển thị</span><span class="text-xs text-muted-foreground">Mô tả phụ</span></div></div>',
+    },
+    {
+        id: "vi-blk-alert",
+        label: "Thông báo (Alert)",
+        category: "Biểu mẫu & UI",
+        html: '<div class="flex items-start gap-2.5 p-3 rounded-xl bg-muted border border-border text-sm text-foreground"><i data-lucide="info" class="w-4 h-4 text-primary shrink-0 mt-0.5"></i><span>Nội dung thông báo quan trọng.</span></div>',
+    },
+    {
+        id: "vi-blk-list-item",
+        label: "Mục danh sách",
+        category: "Biểu mẫu & UI",
+        html: '<div class="flex items-center justify-between gap-3 p-3 rounded-xl bg-card border border-border"><div class="flex flex-col gap-0.5"><strong class="text-sm font-semibold text-foreground">Tiêu đề mục</strong><span class="text-xs text-muted-foreground">Chi tiết ngắn gọn</span></div><i data-lucide="chevron-right" class="w-4 h-4 text-muted-foreground"></i></div>',
+    },
+    {
         id: "vi-blk-card",
         label: "Khối (Card)",
         category: "Bố cục",
@@ -80,6 +220,18 @@ export const VISUAL_BLOCKS: BlockDefinition[] = [
         label: "2 Cột",
         category: "Bố cục",
         html: '<div class="grid grid-cols-2 gap-3"><div class="p-3 rounded-xl border border-border">Cột 1</div><div class="p-3 rounded-xl border border-border">Cột 2</div></div>',
+    },
+    {
+        id: "vi-blk-header",
+        label: "Thanh tiêu đề",
+        category: "Bố cục",
+        html: '<header class="flex items-center justify-between px-4 py-3 bg-card border-b border-border"><button type="button" class="p-1.5 rounded-lg text-foreground"><i data-lucide="arrow-left" class="w-5 h-5"></i></button><h1 class="text-base font-bold text-foreground">Tiêu đề màn</h1><button type="button" class="p-1.5 rounded-lg text-foreground"><i data-lucide="bell" class="w-5 h-5"></i></button></header>',
+    },
+    {
+        id: "vi-blk-bottom-nav",
+        label: "Thanh điều hướng",
+        category: "Bố cục",
+        html: '<nav class="grid grid-cols-3 gap-1 px-3 py-2 bg-card border-t border-border"><button type="button" class="flex flex-col items-center gap-1 py-1 text-primary text-xs font-medium"><i data-lucide="home" class="w-4 h-4"></i><span>Trang chủ</span></button><button type="button" class="flex flex-col items-center gap-1 py-1 text-muted-foreground text-xs"><i data-lucide="search" class="w-4 h-4"></i><span>Tìm kiếm</span></button><button type="button" class="flex flex-col items-center gap-1 py-1 text-muted-foreground text-xs"><i data-lucide="user" class="w-4 h-4"></i><span>Tài khoản</span></button></nav>',
     },
     {
         id: "vi-blk-divider",
@@ -456,7 +608,11 @@ export function setElementAttr(
     }
     return {
         ok: true,
-        structural: isInsideTemplate(state.fragment, veId) || attr === "src" || attr === "id",
+        structural:
+            isInsideTemplate(state.fragment, veId) ||
+            attr === "src" ||
+            attr === "id" ||
+            attr === "data-lucide",
     };
 }
 
