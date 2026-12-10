@@ -93,8 +93,27 @@ const DOCK_RESERVED_HEIGHT = 56;
 const MIN_ZOOM_PERCENT = 35;
 const MAX_ZOOM_PERCENT = 200;
 const ZOOM_STEP_PERCENT = 10;
+const DEFAULT_LEFT_PANEL_WIDTH = 252;
+const MIN_LEFT_PANEL_WIDTH = 200;
+const MAX_LEFT_PANEL_WIDTH = 380;
+const DEFAULT_RIGHT_PANEL_WIDTH = 344;
+const MIN_RIGHT_PANEL_WIDTH = 280;
+const MAX_RIGHT_PANEL_WIDTH = 480;
 const ZOOM_PRESETS = [50, 75, 85, 100, 125, 150] as const;
 const ALIGN_STEPS = ["flex-start", "center", "flex-end"] as const;
+const BORDER_SIDES = [
+    { id: "all", label: "Tất cả" },
+    { id: "top", label: "Trên" },
+    { id: "right", label: "Phải" },
+    { id: "bottom", label: "Dưới" },
+    { id: "left", label: "Trái" },
+] as const;
+const BLUR_PRESETS = [
+    { label: "Không", value: "" },
+    { label: "Nhẹ (4px)", value: "blur(4px)" },
+    { label: "Vừa (8px)", value: "blur(8px)" },
+    { label: "Mạnh (16px)", value: "blur(16px)" },
+] as const;
 const NO_SCROLL_STYLE_TAG =
     "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
 
@@ -200,16 +219,86 @@ function TokenColorSwatches({
     );
 }
 
+function ScrubNumberInput({
+    prefix,
+    value,
+    placeholder,
+    title,
+    onChange,
+    onScrubPreview,
+    min = 0,
+}: {
+    prefix: string;
+    value: string;
+    placeholder: string;
+    title?: string;
+    onChange: (next: string) => void;
+    onScrubPreview?: (next: string) => void;
+    min?: number;
+}) {
+    const [dragValue, setDragValue] = useState<string | null>(null);
+
+    const handleScrubStart = (e: React.MouseEvent<HTMLSpanElement>) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const raw = (value || placeholder || "0").trim();
+        const parsed = parseFloat(raw);
+        const startNum = Number.isFinite(parsed) ? parsed : 0;
+        const startX = e.clientX;
+        let latest = `${Math.max(min, Math.round(startNum))}px`;
+
+        const onMove = (ev: MouseEvent) => {
+            const step = ev.shiftKey ? 4 : 1;
+            const nextNum = Math.max(min, Math.round(startNum + (ev.clientX - startX) * step));
+            latest = `${nextNum}px`;
+            setDragValue(latest);
+            onScrubPreview?.(latest);
+        };
+        const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            setDragValue(null);
+            if (latest !== value) onChange(latest);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+    };
+
+    return (
+        <div className="vi-prefix-input" title={title}>
+            <span
+                className="vi-prefix-label scrub"
+                title="Kéo trái/phải để tăng giảm nhanh (giữ Shift = ×4)"
+                onMouseDown={handleScrubStart}
+            >
+                {prefix}
+            </span>
+            <input
+                type="text"
+                className="vi-input"
+                placeholder={placeholder}
+                value={dragValue ?? value}
+                onChange={(e) => onChange(e.target.value)}
+            />
+        </div>
+    );
+}
+
 function CollapsibleCard({
     title,
     defaultOpen = true,
+    autoOpenKey,
     children,
 }: {
     title: string;
     defaultOpen?: boolean;
+    autoOpenKey?: string;
     children: React.ReactNode;
 }) {
     const [open, setOpen] = useState(defaultOpen);
+    useEffect(() => {
+        setOpen(defaultOpen);
+    }, [autoOpenKey, defaultOpen]);
     return (
         <section className="vi-card">
             <button type="button" className="vi-card-head" onClick={() => setOpen((prev) => !prev)}>
@@ -225,6 +314,7 @@ function LayerTreeItem({
     node,
     depth,
     selectedVeId,
+    selectedAncestorIds,
     forceExpand,
     onSelect,
     onToggleVisibility,
@@ -233,19 +323,34 @@ function LayerTreeItem({
     node: LayerNode;
     depth: number;
     selectedVeId: string;
+    selectedAncestorIds: Set<string>;
     forceExpand: boolean;
     onSelect: (veId: string) => void;
     onToggleVisibility: (veId: string, currentlyHidden: boolean) => void;
     onDropMove: (sourceVeId: string, targetVeId: string, pos: DropPosition) => void;
 }) {
+    const rowRef = useRef<HTMLDivElement>(null);
     const [expanded, setExpanded] = useState(depth < 3);
     const [dropPos, setDropPos] = useState<DropPosition | null>(null);
     const hasChildren = node.children.length > 0;
     const isExpanded = forceExpand || expanded;
 
+    useEffect(() => {
+        if (selectedAncestorIds.has(node.veId) && selectedVeId !== node.veId) {
+            setExpanded(true);
+        }
+    }, [selectedAncestorIds, node.veId, selectedVeId]);
+
+    useEffect(() => {
+        if (selectedVeId === node.veId) {
+            rowRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+    }, [selectedVeId, node.veId]);
+
     return (
         <div>
             <div
+                ref={rowRef}
                 className={`vi-layer-item ${selectedVeId === node.veId ? "selected" : ""} ${node.hidden ? "is-hidden" : ""} ${dropPos ? `drop-${dropPos}` : ""}`}
                 style={{ paddingLeft: 6 + depth * 12 }}
                 draggable={!node.isTemplate}
@@ -322,6 +427,7 @@ function LayerTreeItem({
                         node={child}
                         depth={depth + 1}
                         selectedVeId={selectedVeId}
+                        selectedAncestorIds={selectedAncestorIds}
                         forceExpand={forceExpand}
                         onSelect={onSelect}
                         onToggleVisibility={onToggleVisibility}
@@ -348,6 +454,7 @@ export function VisualInspectorEditor({
     const v1LoadedKeyRef = useRef<string>("");
     const clipboardHtmlRef = useRef<string>("");
     const panDragRef = useRef<{ startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
+    const panelResizeRef = useRef<{ panel: "left" | "right"; startX: number; startWidth: number } | null>(null);
     const sourceStateRef = useRef<SourceDocumentState | null>(null);
     const undoStackRef = useRef<SourceDocumentState[]>([]);
     const redoStackRef = useRef<SourceDocumentState[]>([]);
@@ -361,8 +468,12 @@ export function VisualInspectorEditor({
     const [srcDoc, setSrcDoc] = useState("");
     const [frameHeight, setFrameHeight] = useState(MOBILE_BASE_HEIGHT);
     const [leftPanelOpen, setLeftPanelOpen] = useState(true);
+    const [leftPanelWidth, setLeftPanelWidth] = useState(DEFAULT_LEFT_PANEL_WIDTH);
+    const [rightPanelWidth, setRightPanelWidth] = useState(DEFAULT_RIGHT_PANEL_WIDTH);
+    const [resizingPanel, setResizingPanel] = useState<"left" | "right" | null>(null);
     const [leftTab, setLeftTab] = useState<"blocks" | "layers">("blocks");
     const [inspectorTab, setInspectorTab] = useState<"style" | "ba">("style");
+    const [borderSide, setBorderSide] = useState<"all" | "top" | "right" | "bottom" | "left">("all");
     const [showOutlines, setShowOutlines] = useState(true);
     const [previewMode, setPreviewMode] = useState(false);
     const [canvasTool, setCanvasTool] = useState<"select" | "hand">("select");
@@ -500,6 +611,38 @@ export function VisualInspectorEditor({
         setConfirmRestoreV1(false);
         setRestoringV1(false);
     }, [sessionId, screen.id]);
+
+    useEffect(() => {
+        setBorderSide("all");
+    }, [selected?.veId]);
+
+    useEffect(() => {
+        if (!resizingPanel) return;
+        const onMove = (e: MouseEvent) => {
+            const drag = panelResizeRef.current;
+            if (!drag) return;
+            const dx = e.clientX - drag.startX;
+            if (drag.panel === "left") {
+                setLeftPanelWidth(
+                    Math.max(MIN_LEFT_PANEL_WIDTH, Math.min(MAX_LEFT_PANEL_WIDTH, drag.startWidth + dx)),
+                );
+            } else {
+                setRightPanelWidth(
+                    Math.max(MIN_RIGHT_PANEL_WIDTH, Math.min(MAX_RIGHT_PANEL_WIDTH, drag.startWidth - dx)),
+                );
+            }
+        };
+        const onUp = () => {
+            panelResizeRef.current = null;
+            setResizingPanel(null);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+        return () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+        };
+    }, [resizingPanel]);
 
     useEffect(() => {
         iframeRef.current?.contentWindow?.postMessage({ type: "designer:state", state: activeState }, "*");
@@ -1152,6 +1295,7 @@ export function VisualInspectorEditor({
     };
 
     const filteredLayers = useMemo(() => filterLayerTree(layers, layerSearch), [layers, layerSearch]);
+    const selectedAncestorIds = useMemo(() => new Set(breadcrumb.map((b) => b.veId)), [breadcrumb]);
 
     const filteredBlocks = useMemo(() => {
         const q = blockSearch.trim().toLowerCase();
@@ -1207,13 +1351,31 @@ export function VisualInspectorEditor({
             ro?.disconnect();
             window.removeEventListener("resize", measure);
         };
-    }, [frameHeight, v1Height, frameWidth, leftPanelOpen, loading, compareV1]);
+    }, [frameHeight, v1Height, frameWidth, leftPanelOpen, leftPanelWidth, rightPanelWidth, loading, compareV1]);
 
     const effectiveScale = customZoomPct === null ? fitScale : customZoomPct / 100;
     const isHandActive = canvasTool === "hand" || spacePanning;
 
+    const activeDisplay = selected ? selected.inlineStyles.display || selected.computedStyles.display || "" : "";
+    const isFlexOrGrid = activeDisplay === "flex" || activeDisplay === "inline-flex" || activeDisplay === "grid";
+    const isMediaOrDivider = selected ? selected.tag === "img" || selected.tag === "hr" || selected.tag === "svg" : false;
+    const hasContentFields = selected
+        ? selected.hasOnlyText ||
+          selected.tag === "img" ||
+          selected.tag === "input" ||
+          selected.tag === "textarea" ||
+          selected.tag === "a" ||
+          Boolean(selected.lucideIcon || selected.tag === "i")
+        : false;
+    const borderWidthProp = borderSide === "all" ? "border-width" : `border-${borderSide}-width`;
+    const borderColorProp = borderSide === "all" ? "border-color" : `border-${borderSide}-color`;
+    const borderStyleProp = borderSide === "all" ? "border-style" : `border-${borderSide}-style`;
+
     return (
-        <section className="vi-editor-shell" aria-label="Trình chỉnh sửa trực quan Visual Inspector">
+        <section
+            className={`vi-editor-shell ${resizingPanel ? "vi-resizing-panels" : ""}`}
+            aria-label="Trình chỉnh sửa trực quan Visual Inspector"
+        >
             <header className="vi-editor-bar">
                 <div className="vi-editor-bar-group">
                     <button type="button" className="canvas-tool" onClick={onClose} title="Thoát chế độ chỉnh sửa trực quan">
@@ -1368,12 +1530,14 @@ export function VisualInspectorEditor({
                         <button
                             type="button"
                             className="canvas-tool"
+                            title="Đóng chế độ so sánh"
+                            aria-label="Đóng chế độ so sánh"
                             onClick={() => {
                                 setConfirmRestoreV1(false);
                                 setCompareV1(false);
                             }}
                         >
-                            Đóng so sánh
+                            <X size={13} />
                         </button>
                     </div>
                 </div>
@@ -1381,7 +1545,12 @@ export function VisualInspectorEditor({
 
             <div className="vi-editor-workspace">
                 {leftPanelOpen && (
-                    <aside className="vi-left-panel" aria-label="Bảng Khối và Lớp">
+                    <>
+                        <aside
+                            className="vi-left-panel"
+                            style={{ width: leftPanelWidth }}
+                            aria-label="Bảng Khối và Lớp"
+                        >
                         <div className="vi-panel-tabs" role="tablist">
                             <button
                                 type="button"
@@ -1440,6 +1609,7 @@ export function VisualInspectorEditor({
                                             node={node}
                                             depth={0}
                                             selectedVeId={selected?.veId || ""}
+                                            selectedAncestorIds={selectedAncestorIds}
                                             forceExpand={Boolean(layerSearch.trim())}
                                             onSelect={(veId) => postToIframe("select-ve", { veId, scrollIntoView: true })}
                                             onToggleVisibility={handleToggleLayerVisibility}
@@ -1474,8 +1644,7 @@ export function VisualInspectorEditor({
                                     )}
                                 </div>
                                 <p className="vi-blocks-hint">
-                                    Kéo khối sang màn hình giữa hoặc bấm chèn quanh phần tử đang chọn
-                                    {selected ? ` (<${selected.tag}>)` : ""}.
+                                    Nhấp hoặc kéo khối vào màn hình{selected ? ` (quanh <${selected.tag}>)` : ""}.
                                 </p>
                                 {filteredBlocks.length === 0 ? (
                                     <div className="vi-empty-selection" style={{ padding: "12px 10px" }}>
@@ -1494,31 +1663,42 @@ export function VisualInspectorEditor({
                                                             key={blk.id}
                                                             className="vi-block-card"
                                                             draggable
+                                                            title="Nhấp để chèn sau phần tử đang chọn, hoặc kéo-thả vào màn hình"
+                                                            onClick={() => handleInsertBlock(selected?.veId || null, "after", blk.html)}
                                                             onDragStart={(e) => {
                                                                 e.dataTransfer.effectAllowed = "copy";
                                                                 e.dataTransfer.setData("application/x-vi-block", blk.html);
                                                             }}
                                                         >
                                                             <div className="vi-block-title">
-                                                                <Plus size={13} style={{ color: "var(--violet)" }} />
+                                                                <Plus size={13} style={{ color: "var(--violet)", flexShrink: 0 }} />
                                                                 <span>{blk.label}</span>
                                                             </div>
                                                             <div className="vi-block-actions">
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleInsertBlock(selected?.veId || null, "before", blk.html)}
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        handleInsertBlock(selected?.veId || null, "before", blk.html);
+                                                                    }}
                                                                 >
                                                                     Trước
                                                                 </button>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleInsertBlock(selected?.veId || null, "inside", blk.html)}
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        handleInsertBlock(selected?.veId || null, "inside", blk.html);
+                                                                    }}
                                                                 >
                                                                     Trong
                                                                 </button>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleInsertBlock(selected?.veId || null, "after", blk.html)}
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        handleInsertBlock(selected?.veId || null, "after", blk.html);
+                                                                    }}
                                                                 >
                                                                     Sau
                                                                 </button>
@@ -1532,7 +1712,19 @@ export function VisualInspectorEditor({
                                 )}
                             </div>
                         )}
-                    </aside>
+                        </aside>
+                        <div
+                            className="vi-panel-resizer"
+                            role="separator"
+                            aria-orientation="vertical"
+                            title="Kéo để đổi độ rộng cột trái"
+                            onMouseDown={(e) => {
+                                e.preventDefault();
+                                panelResizeRef.current = { panel: "left", startX: e.clientX, startWidth: leftPanelWidth };
+                                setResizingPanel("left");
+                            }}
+                        />
+                    </>
                 )}
 
                 <div className="vi-canvas-stage">
@@ -1737,7 +1929,18 @@ export function VisualInspectorEditor({
                     )}
                 </div>
 
-                <aside className="vi-inspector" aria-label="Bảng thuộc tính & BA Package">
+                <div
+                    className="vi-panel-resizer"
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Kéo để đổi độ rộng bảng thuộc tính"
+                    onMouseDown={(e) => {
+                        e.preventDefault();
+                        panelResizeRef.current = { panel: "right", startX: e.clientX, startWidth: rightPanelWidth };
+                        setResizingPanel("right");
+                    }}
+                />
+                <aside className="vi-inspector" style={{ width: rightPanelWidth }} aria-label="Bảng thuộc tính & BA Package">
                     <div className="vi-inspector-tabs" role="tablist">
                         <button
                             type="button"
@@ -1841,7 +2044,11 @@ export function VisualInspectorEditor({
                                         </div>
                                     </div>
 
-                                    <CollapsibleCard title="Nội dung & Thuộc tính" defaultOpen>
+                                    <CollapsibleCard
+                                        title="Nội dung & Thuộc tính"
+                                        defaultOpen={hasContentFields}
+                                        autoOpenKey={selected.veId}
+                                    >
                                         {selected.hasOnlyText && (
                                             <div className="vi-field">
                                                 <label className="vi-label">Nội dung chữ (hoặc nhấp đúp trên màn hình)</label>
@@ -1976,7 +2183,11 @@ export function VisualInspectorEditor({
                                         </div>
                                     </CollapsibleCard>
 
-                                    <CollapsibleCard title="Bố cục (Auto Layout)" defaultOpen>
+                                    <CollapsibleCard
+                                        title="Bố cục (Auto Layout)"
+                                        defaultOpen={isFlexOrGrid}
+                                        autoOpenKey={selected.veId}
+                                    >
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Kiểu hiển thị (Display)</span>
@@ -2025,40 +2236,18 @@ export function VisualInspectorEditor({
                                             </div>
                                             <div className="vi-field">
                                                 <span className="vi-label">Khoảng cách (Gap)</span>
-                                                <div className="vi-prefix-input">
-                                                    <span className="vi-prefix-label">G</span>
-                                                    <input
-                                                        type="text"
-                                                        className="vi-input"
-                                                        placeholder={selected.computedStyles.gap || "8px"}
-                                                        value={selected.inlineStyles.gap || ""}
-                                                        onChange={(e) => updateStyleProp("gap", e.target.value)}
-                                                    />
-                                                </div>
+                                                <ScrubNumberInput
+                                                    prefix="G"
+                                                    placeholder={selected.computedStyles.gap || "8px"}
+                                                    value={selected.inlineStyles.gap || ""}
+                                                    onChange={(val) => updateStyleProp("gap", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "gap", value: val })}
+                                                />
                                             </div>
                                         </div>
 
                                         <div className="vi-field">
-                                            <div className="vi-label-row">
-                                                <span className="vi-label">Căn chỉnh 3×3 (Align / Justify)</span>
-                                                <button
-                                                    type="button"
-                                                    className={`vi-reset-btn ${styleVal("justify-content", "justifyContent") === "space-between" ? "active" : ""}`}
-                                                    onClick={() => {
-                                                        if (!selected.inlineStyles.display && selected.computedStyles.display !== "flex") {
-                                                            updateStyleProp("display", "flex");
-                                                        }
-                                                        updateStyleProp(
-                                                            "justify-content",
-                                                            styleVal("justify-content", "justifyContent") === "space-between"
-                                                                ? "flex-start"
-                                                                : "space-between",
-                                                        );
-                                                    }}
-                                                >
-                                                    Space Between
-                                                </button>
-                                            </div>
+                                            <span className="vi-label">Căn chỉnh &amp; Phân bổ</span>
                                             <div className="vi-align-row">
                                                 <div className="vi-align-matrix" role="grid" aria-label="Ma trận căn chỉnh 3x3">
                                                     {ALIGN_STEPS.map((rowVal) =>
@@ -2092,38 +2281,64 @@ export function VisualInspectorEditor({
                                                         }),
                                                     )}
                                                 </div>
-                                                <div className="vi-align-selects">
-                                                    <select
-                                                        className="vi-select"
-                                                        aria-label="Justify content"
-                                                        value={styleVal("justify-content", "justifyContent")}
-                                                        onChange={(e) => updateStyleProp("justify-content", e.target.value)}
+                                                <div className="vi-align-toggles">
+                                                    <button
+                                                        type="button"
+                                                        className={`vi-seg-btn vi-toggle-pill ${styleVal("justify-content", "justifyContent") === "space-between" ? "active" : ""}`}
+                                                        onClick={() => {
+                                                            if (!selected.inlineStyles.display && selected.computedStyles.display !== "flex") {
+                                                                updateStyleProp("display", "flex");
+                                                            }
+                                                            updateStyleProp(
+                                                                "justify-content",
+                                                                styleVal("justify-content", "justifyContent") === "space-between"
+                                                                    ? "flex-start"
+                                                                    : "space-between",
+                                                            );
+                                                        }}
                                                     >
-                                                        <option value="">Justify: Mặc định</option>
-                                                        <option value="flex-start">Justify: Đầu</option>
-                                                        <option value="center">Justify: Giữa</option>
-                                                        <option value="flex-end">Justify: Cuối</option>
-                                                        <option value="space-between">Space Between</option>
-                                                        <option value="space-around">Space Around</option>
-                                                    </select>
-                                                    <select
-                                                        className="vi-select"
-                                                        aria-label="Align items"
-                                                        value={styleVal("align-items", "alignItems")}
-                                                        onChange={(e) => updateStyleProp("align-items", e.target.value)}
+                                                        Space Between
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className={`vi-seg-btn vi-toggle-pill ${styleVal("align-items", "alignItems") === "stretch" ? "active" : ""}`}
+                                                        onClick={() => {
+                                                            if (!selected.inlineStyles.display && selected.computedStyles.display !== "flex") {
+                                                                updateStyleProp("display", "flex");
+                                                            }
+                                                            updateStyleProp(
+                                                                "align-items",
+                                                                styleVal("align-items", "alignItems") === "stretch" ? "flex-start" : "stretch",
+                                                            );
+                                                        }}
                                                     >
-                                                        <option value="">Align: Mặc định</option>
-                                                        <option value="flex-start">Align: Đầu</option>
-                                                        <option value="center">Align: Giữa</option>
-                                                        <option value="flex-end">Align: Cuối</option>
-                                                        <option value="stretch">Align: Stretch</option>
-                                                    </select>
+                                                        Kéo đầy (Stretch)
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className={`vi-seg-btn vi-toggle-pill ${selected.inlineStyles["flex-wrap"] === "wrap" ? "active" : ""}`}
+                                                        onClick={() => {
+                                                            if (!selected.inlineStyles.display && selected.computedStyles.display !== "flex") {
+                                                                updateStyleProp("display", "flex");
+                                                            }
+                                                            updateStyleProp(
+                                                                "flex-wrap",
+                                                                selected.inlineStyles["flex-wrap"] === "wrap" ? "nowrap" : "wrap",
+                                                            );
+                                                        }}
+                                                    >
+                                                        Xuống dòng (Wrap)
+                                                    </button>
                                                 </div>
                                             </div>
                                         </div>
                                     </CollapsibleCard>
 
-                                    <CollapsibleCard title="Chữ (Typography)" defaultOpen>
+                                    <CollapsibleCard
+                                        title="Chữ (Typography)"
+                                        defaultOpen={selected.hasOnlyText && !isMediaOrDivider}
+                                        autoOpenKey={selected.veId}
+                                    >
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Màu chữ</span>
@@ -2156,12 +2371,13 @@ export function VisualInspectorEditor({
                                         <div className="vi-field-row">
                                             <div className="vi-field">
                                                 <span className="vi-label">Cỡ chữ (px/rem)</span>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
+                                                <ScrubNumberInput
+                                                    prefix="S"
                                                     placeholder={selected.computedStyles.fontSize || "14px"}
                                                     value={selected.inlineStyles["font-size"] || ""}
-                                                    onChange={(e) => updateStyleProp("font-size", e.target.value)}
+                                                    min={8}
+                                                    onChange={(val) => updateStyleProp("font-size", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "font-size", value: val })}
                                                 />
                                             </div>
                                             <div className="vi-field">
@@ -2214,7 +2430,11 @@ export function VisualInspectorEditor({
                                         </div>
                                     </CollapsibleCard>
 
-                                    <CollapsibleCard title="Nền (Background)" defaultOpen>
+                                    <CollapsibleCard
+                                        title="Nền (Background)"
+                                        defaultOpen={!isMediaOrDivider}
+                                        autoOpenKey={selected.veId}
+                                    >
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Màu nền</span>
@@ -2249,32 +2469,106 @@ export function VisualInspectorEditor({
                                         </div>
                                     </CollapsibleCard>
 
-                                    <CollapsibleCard title="Kích thước & Khoảng cách" defaultOpen={false}>
+                                    <CollapsibleCard
+                                        title="Kích thước & Khoảng cách"
+                                        defaultOpen={isMediaOrDivider}
+                                        autoOpenKey={selected.veId}
+                                    >
                                         <div className="vi-field-row">
                                             <div className="vi-field">
-                                                <span className="vi-label">Rộng</span>
-                                                <div className="vi-prefix-input">
-                                                    <span className="vi-prefix-label">W</span>
-                                                    <input
-                                                        type="text"
-                                                        className="vi-input"
-                                                        placeholder={selected.computedStyles.width || "auto"}
-                                                        value={selected.inlineStyles.width || ""}
-                                                        onChange={(e) => updateStyleProp("width", e.target.value)}
-                                                    />
+                                                <div className="vi-label-row">
+                                                    <span className="vi-label">Rộng</span>
+                                                    <div className="vi-size-pills">
+                                                        {[
+                                                            { label: "Fill", val: "100%" },
+                                                            { label: "Hug", val: "fit-content" },
+                                                            { label: "Auto", val: "" },
+                                                        ].map((opt) => (
+                                                            <button
+                                                                key={opt.label}
+                                                                type="button"
+                                                                className={`vi-size-pill ${(selected.inlineStyles.width || "") === opt.val && opt.val !== "" ? "active" : ""}`}
+                                                                onClick={() => updateStyleProp("width", opt.val)}
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
                                                 </div>
+                                                <ScrubNumberInput
+                                                    prefix="W"
+                                                    placeholder={selected.computedStyles.width || "auto"}
+                                                    value={selected.inlineStyles.width || ""}
+                                                    onChange={(val) => updateStyleProp("width", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "width", value: val })}
+                                                />
                                             </div>
                                             <div className="vi-field">
-                                                <span className="vi-label">Cao</span>
-                                                <div className="vi-prefix-input">
-                                                    <span className="vi-prefix-label">H</span>
+                                                <div className="vi-label-row">
+                                                    <span className="vi-label">Cao</span>
+                                                    <div className="vi-size-pills">
+                                                        {[
+                                                            { label: "Fill", val: "100%" },
+                                                            { label: "Hug", val: "fit-content" },
+                                                            { label: "Auto", val: "" },
+                                                        ].map((opt) => (
+                                                            <button
+                                                                key={opt.label}
+                                                                type="button"
+                                                                className={`vi-size-pill ${(selected.inlineStyles.height || "") === opt.val && opt.val !== "" ? "active" : ""}`}
+                                                                onClick={() => updateStyleProp("height", opt.val)}
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                                <ScrubNumberInput
+                                                    prefix="H"
+                                                    placeholder={selected.computedStyles.height || "auto"}
+                                                    value={selected.inlineStyles.height || ""}
+                                                    onChange={(val) => updateStyleProp("height", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "height", value: val })}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Vị trí (Position)</span>
+                                                <select
+                                                    className="vi-select"
+                                                    value={selected.inlineStyles.position || ""}
+                                                    onChange={(e) => updateStyleProp("position", e.target.value)}
+                                                >
+                                                    <option value="">Mặc định</option>
+                                                    <option value="relative">relative</option>
+                                                    <option value="absolute">absolute</option>
+                                                    <option value="sticky">sticky</option>
+                                                    <option value="fixed">fixed</option>
+                                                </select>
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Z-Index / Overflow</span>
+                                                <div className="vi-field-row" style={{ gap: 4 }}>
                                                     <input
                                                         type="text"
                                                         className="vi-input"
-                                                        placeholder={selected.computedStyles.height || "auto"}
-                                                        value={selected.inlineStyles.height || ""}
-                                                        onChange={(e) => updateStyleProp("height", e.target.value)}
+                                                        placeholder="z: auto"
+                                                        value={selected.inlineStyles["z-index"] || ""}
+                                                        onChange={(e) => updateStyleProp("z-index", e.target.value)}
                                                     />
+                                                    <select
+                                                        className="vi-select"
+                                                        aria-label="Overflow"
+                                                        value={selected.inlineStyles.overflow || ""}
+                                                        onChange={(e) => updateStyleProp("overflow", e.target.value)}
+                                                    >
+                                                        <option value="">Tràn: Mặc định</option>
+                                                        <option value="hidden">hidden</option>
+                                                        <option value="auto">auto</option>
+                                                        <option value="visible">visible</option>
+                                                    </select>
                                                 </div>
                                             </div>
                                         </div>
@@ -2354,16 +2648,31 @@ export function VisualInspectorEditor({
                                         </div>
                                     </CollapsibleCard>
 
-                                    <CollapsibleCard title="Viền & Hiệu ứng" defaultOpen={false}>
+                                    <CollapsibleCard title="Viền & Hiệu ứng" defaultOpen={false} autoOpenKey={selected.veId}>
+                                        <div className="vi-field">
+                                            <span className="vi-label">Cạnh viền đang chỉnh</span>
+                                            <div className="vi-seg-group">
+                                                {BORDER_SIDES.map((side) => (
+                                                    <button
+                                                        key={side.id}
+                                                        type="button"
+                                                        className={`vi-seg-btn ${borderSide === side.id ? "active" : ""}`}
+                                                        onClick={() => setBorderSide(side.id)}
+                                                    >
+                                                        {side.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
                                         <div className="vi-field-row">
                                             <div className="vi-field">
                                                 <span className="vi-label">Bo góc (Radius)</span>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
+                                                <ScrubNumberInput
+                                                    prefix="R"
                                                     placeholder={selected.computedStyles.borderRadius || "12px"}
                                                     value={selected.inlineStyles["border-radius"] || ""}
-                                                    onChange={(e) => updateStyleProp("border-radius", e.target.value)}
+                                                    onChange={(val) => updateStyleProp("border-radius", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "border-radius", value: val })}
                                                 />
                                             </div>
                                             <div className="vi-field">
@@ -2372,44 +2681,42 @@ export function VisualInspectorEditor({
                                                     type="text"
                                                     className="vi-input"
                                                     placeholder={selected.computedStyles.borderWidth || "1px"}
-                                                    value={selected.inlineStyles["border-width"] || ""}
+                                                    value={selected.inlineStyles[borderWidthProp] || ""}
                                                     onChange={(e) => {
-                                                        updateStyleProp("border-width", e.target.value);
-                                                        if (e.target.value.trim() && !selected.inlineStyles["border-style"]) {
-                                                            updateStyleProp("border-style", "solid");
+                                                        updateStyleProp(borderWidthProp, e.target.value);
+                                                        if (e.target.value.trim() && !selected.inlineStyles[borderStyleProp]) {
+                                                            updateStyleProp(borderStyleProp, "solid");
                                                         }
                                                     }}
                                                 />
                                             </div>
                                         </div>
 
-                                        {(themeTokens.radii.length > 0 || true) && (
-                                            <div className="vi-token-chips">
-                                                {themeTokens.radii.map((tok) => {
-                                                    const val = `var(${tok.cssVar})`;
-                                                    const active = selected.inlineStyles["border-radius"] === val;
-                                                    return (
-                                                        <button
-                                                            key={tok.cssVar}
-                                                            type="button"
-                                                            className={`vi-token-chip ${active ? "active" : ""}`}
-                                                            title={`${tok.cssVar}: ${tok.value}`}
-                                                            onClick={() => updateStyleProp("border-radius", val)}
-                                                        >
-                                                            {tok.name}
-                                                        </button>
-                                                    );
-                                                })}
-                                                <button
-                                                    type="button"
-                                                    className={`vi-token-chip ${selected.inlineStyles["border-radius"] === "9999px" ? "active" : ""}`}
-                                                    title="Bo tròn viên thuốc (9999px)"
-                                                    onClick={() => updateStyleProp("border-radius", "9999px")}
-                                                >
-                                                    pill
-                                                </button>
-                                            </div>
-                                        )}
+                                        <div className="vi-token-chips">
+                                            {themeTokens.radii.map((tok) => {
+                                                const val = `var(${tok.cssVar})`;
+                                                const active = selected.inlineStyles["border-radius"] === val;
+                                                return (
+                                                    <button
+                                                        key={tok.cssVar}
+                                                        type="button"
+                                                        className={`vi-token-chip ${active ? "active" : ""}`}
+                                                        title={`${tok.cssVar}: ${tok.value}`}
+                                                        onClick={() => updateStyleProp("border-radius", val)}
+                                                    >
+                                                        {tok.name}
+                                                    </button>
+                                                );
+                                            })}
+                                            <button
+                                                type="button"
+                                                className={`vi-token-chip ${selected.inlineStyles["border-radius"] === "9999px" ? "active" : ""}`}
+                                                title="Bo tròn viên thuốc (9999px)"
+                                                onClick={() => updateStyleProp("border-radius", "9999px")}
+                                            >
+                                                pill
+                                            </button>
+                                        </div>
 
                                         <div className="vi-field">
                                             <div className="vi-label-row">
@@ -2417,7 +2724,7 @@ export function VisualInspectorEditor({
                                                 <button
                                                     type="button"
                                                     className="vi-reset-btn"
-                                                    onClick={() => updateStyleProp("border-color", "")}
+                                                    onClick={() => updateStyleProp(borderColorProp, "")}
                                                 >
                                                     Đặt lại
                                                 </button>
@@ -2426,30 +2733,33 @@ export function VisualInspectorEditor({
                                                 <input
                                                     type="color"
                                                     className="vi-color-swatch"
-                                                    value={resolveCssColor(styleVal("border-color", "borderColor"), themeTokens.colors)}
+                                                    value={resolveCssColor(
+                                                        selected.inlineStyles[borderColorProp] || selected.computedStyles.borderColor,
+                                                        themeTokens.colors,
+                                                    )}
                                                     onChange={(e) => {
-                                                        if (!selected.inlineStyles["border-style"]) {
-                                                            updateStyleProp("border-style", "solid");
+                                                        if (!selected.inlineStyles[borderStyleProp]) {
+                                                            updateStyleProp(borderStyleProp, "solid");
                                                         }
-                                                        updateStyleProp("border-color", e.target.value);
+                                                        updateStyleProp(borderColorProp, e.target.value);
                                                     }}
                                                 />
                                                 <input
                                                     type="text"
                                                     className="vi-input"
                                                     placeholder={cssColorToHex(selected.computedStyles.borderColor)}
-                                                    value={selected.inlineStyles["border-color"] || ""}
-                                                    onChange={(e) => updateStyleProp("border-color", e.target.value)}
+                                                    value={selected.inlineStyles[borderColorProp] || ""}
+                                                    onChange={(e) => updateStyleProp(borderColorProp, e.target.value)}
                                                 />
                                             </div>
                                             <TokenColorSwatches
                                                 tokens={themeTokens.colors}
-                                                currentValue={selected.inlineStyles["border-color"] || ""}
+                                                currentValue={selected.inlineStyles[borderColorProp] || ""}
                                                 onPick={(val) => {
-                                                    if (!selected.inlineStyles["border-style"]) {
-                                                        updateStyleProp("border-style", "solid");
+                                                    if (!selected.inlineStyles[borderStyleProp]) {
+                                                        updateStyleProp(borderStyleProp, "solid");
                                                     }
-                                                    updateStyleProp("border-color", val);
+                                                    updateStyleProp(borderColorProp, val);
                                                 }}
                                             />
                                         </div>
@@ -2480,6 +2790,21 @@ export function VisualInspectorEditor({
                                                     ))}
                                                 </select>
                                             </div>
+                                        </div>
+
+                                        <div className="vi-field">
+                                            <span className="vi-label">Làm mờ nền (Backdrop Blur)</span>
+                                            <select
+                                                className="vi-select"
+                                                value={selected.inlineStyles["backdrop-filter"] || ""}
+                                                onChange={(e) => updateStyleProp("backdrop-filter", e.target.value)}
+                                            >
+                                                {BLUR_PRESETS.map((p) => (
+                                                    <option key={p.label} value={p.value}>
+                                                        {p.label}
+                                                    </option>
+                                                ))}
+                                            </select>
                                         </div>
                                     </CollapsibleCard>
                                 </>

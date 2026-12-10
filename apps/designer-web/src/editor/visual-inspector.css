@@ -677,14 +677,15 @@
   min-width: 0;
   overflow: hidden;
   display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 8px 10px;
-  border-radius: 9px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
   border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.24));
   background: var(--bg-surface-raised);
-  cursor: grab;
-  transition: border-color 120ms ease;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .vi-block-card:hover {
@@ -694,15 +695,30 @@
 .vi-block-title {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
+.vi-block-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .vi-block-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.vi-block-card:hover .vi-block-actions,
+.vi-block-card:focus-within .vi-block-actions {
+  opacity: 1;
 }
 
 .vi-block-actions button {
@@ -710,13 +726,13 @@
   white-space: nowrap;
   text-align: center;
   border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.25));
-  border-radius: 5px;
+  border-radius: 4px;
   background: var(--bg-surface);
   color: var(--text-muted);
   font: inherit;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
-  padding: 4px 6px;
+  padding: 2px 5px;
   cursor: pointer;
 }
 
@@ -1311,4 +1327,81 @@
 .vi-restore-confirm-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+/* Figma Polish UI: Panel Resizers, Scrubby Inputs, Size Pills, Align Toggles */
+.vi-panel-resizer {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.vi-panel-resizer:hover {
+  background: rgba(124, 58, 237, 0.45);
+}
+
+.vi-editor-shell.vi-resizing-panels {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.vi-editor-shell.vi-resizing-panels iframe {
+  pointer-events: none;
+}
+
+.vi-prefix-label.scrub {
+  cursor: ew-resize;
+  transition: color 120ms ease;
+}
+
+.vi-prefix-label.scrub:hover {
+  color: var(--violet);
+}
+
+.vi-size-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.vi-size-pill {
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.25));
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  cursor: pointer;
+}
+
+.vi-size-pill:hover {
+  border-color: var(--violet);
+  color: var(--text-primary);
+}
+
+.vi-size-pill.active {
+  background: var(--violet);
+  border-color: var(--violet);
+  color: #ffffff;
+}
+
+.vi-align-toggles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.vi-toggle-pill {
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.25));
+  border-radius: 6px;
+  padding: 5px 8px;
+  text-align: left;
+  font-size: 11px;
 }
