@@ -675,6 +675,27 @@ export function moveElementStep(
     return { ok: true, structural: true, newVeId: veId };
 }
 
+export function wrapElementInContainer(state: SourceDocumentState, veId: string): MutationResult {
+    const el = findElementByVeId(state.fragment, veId);
+    if (!el || !el.parentNode) return { ok: false, structural: false };
+    if (el.tagName.toLowerCase() === "template") {
+        return { ok: false, structural: false, error: "Không thể gom nhóm trực tiếp vỏ <template>." };
+    }
+    if (
+        el.parentNode === state.fragment &&
+        Array.from(state.fragment.children).filter((c) => !isSkippableTag(c)).length <= 1
+    ) {
+        return { ok: false, structural: false, error: "Không thể gom nhóm khung gốc ngoài cùng của màn hình." };
+    }
+    const wrapper = document.createElement("div");
+    wrapper.className = "flex flex-col gap-2";
+    const wrapperId = `ve-${state.nextId++}`;
+    wrapper.setAttribute("data-ve-id", wrapperId);
+    el.parentNode.insertBefore(wrapper, el);
+    wrapper.appendChild(el);
+    return { ok: true, structural: true, newVeId: wrapperId };
+}
+
 export function insertBlock(
     state: SourceDocumentState,
     targetVeId: string | null,

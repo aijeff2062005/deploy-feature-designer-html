@@ -13,6 +13,7 @@ import {
     EyeOff,
     FormInput,
     GitCompareArrows,
+    Group,
     Hand,
     Image,
     Lock,
@@ -58,6 +59,7 @@ import {
     setElementAttr,
     setElementStyle,
     setElementText,
+    wrapElementInContainer,
     type DropPosition,
     type ElementSelectionPayload,
     type ExtractedThemeTokens,
@@ -654,6 +656,28 @@ export function VisualInspectorEditor({
         [constraints, pushUndoSnapshot, reloadIframeFromSource, syncDerivedMeta],
     );
 
+    const handleWrapGroupSelected = useCallback(
+        (targetVeId: string, scrollY = lastScrollYRef.current) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            const snapshot = cloneSourceState(st);
+            const res = wrapElementInContainer(st, targetVeId);
+            if (!res.ok) {
+                if (res.error) setError(res.error);
+                return;
+            }
+            undoStackRef.current.push(snapshot);
+            if (undoStackRef.current.length > MAX_UNDO_HISTORY) undoStackRef.current.shift();
+            redoStackRef.current = [];
+            syncUndoRedoFlags();
+            setError("");
+            setNotice("Đã gom nhóm vào khối Flex (Ctrl+G).");
+            syncDerivedMeta(constraints, res.newVeId || "");
+            reloadIframeFromSource(res.newVeId || "", scrollY);
+        },
+        [constraints, reloadIframeFromSource, syncDerivedMeta, syncUndoRedoFlags],
+    );
+
     const handleMoveStep = useCallback(
         (targetVeId: string, dir: "up" | "down", scrollY = lastScrollYRef.current) => {
             const st = sourceStateRef.current;
@@ -722,6 +746,8 @@ export function VisualInspectorEditor({
                 if (activeVeId) handleDeleteSelected(activeVeId, scrollY);
             } else if (action === "duplicate") {
                 if (activeVeId) handleDuplicateSelected(activeVeId, scrollY);
+            } else if (action === "wrap-group") {
+                if (activeVeId) handleWrapGroupSelected(activeVeId, scrollY);
             } else if (action === "copy") {
                 const st = sourceStateRef.current;
                 if (!st || !activeVeId) return;
@@ -748,6 +774,7 @@ export function VisualInspectorEditor({
             handleDeleteSelected,
             handleDuplicateSelected,
             handleInsertBlock,
+            handleWrapGroupSelected,
             postToIframe,
             selected?.veId,
         ],
@@ -784,6 +811,8 @@ export function VisualInspectorEditor({
                 action = "copy";
             } else if (ctrl && key === "v") {
                 action = "paste";
+            } else if (ctrl && key === "g") {
+                action = "wrap-group";
             } else if (!ctrl && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
                 action = "delete";
             } else if (!ctrl && !e.altKey && e.key === "Escape") {
@@ -889,6 +918,34 @@ export function VisualInspectorEditor({
             } else if (msg.type === "wheel-zoom") {
                 const deltaY = Number(payload.deltaY || 0);
                 stepZoom(deltaY < 0 ? ZOOM_STEP_PERCENT : -ZOOM_STEP_PERCENT);
+            } else if (msg.type === "resize-commit") {
+                const veId = String(payload.veId || "");
+                const width = String(payload.width || "").trim();
+                const height = String(payload.height || "").trim();
+                const scrollY = typeof payload.scrollY === "number" ? payload.scrollY : lastScrollYRef.current;
+                const st = sourceStateRef.current;
+                if (!st || !veId || (!width && !height)) return;
+                pushUndoSnapshot();
+                let structural = false;
+                if (width) {
+                    const rW = setElementStyle(st, veId, "width", width);
+                    if (rW.structural) structural = true;
+                }
+                if (height) {
+                    const rH = setElementStyle(st, veId, "height", height);
+                    if (rH.structural) structural = true;
+                }
+                setError("");
+                setSelected((prev) => {
+                    if (!prev || prev.veId !== veId) return prev;
+                    const nextInline = { ...prev.inlineStyles };
+                    if (width) nextInline.width = width;
+                    if (height) nextInline.height = height;
+                    return { ...prev, inlineStyles: nextInline };
+                });
+                if (structural) {
+                    reloadIframeFromSource(veId, scrollY);
+                }
             }
         };
 
@@ -1609,10 +1666,18 @@ export function VisualInspectorEditor({
                                             <button
                                                 type="button"
                                                 className="vi-quick-btn"
-                                                title="Nhân bản phần tử"
+                                                title="Nhân bản phần tử (Ctrl+D)"
                                                 onClick={() => handleDuplicateSelected(selected.veId)}
                                             >
                                                 <Copy size={13} />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="vi-quick-btn"
+                                                title="Gom nhóm vào khối Flex (Ctrl+G)"
+                                                onClick={() => handleWrapGroupSelected(selected.veId)}
+                                            >
+                                                <Group size={13} />
                                             </button>
                                             <button
                                                 type="button"

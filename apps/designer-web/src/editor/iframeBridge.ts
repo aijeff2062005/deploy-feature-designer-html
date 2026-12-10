@@ -55,6 +55,87 @@ html[data-ve-preview-clean="1"] #ve-overlay-root {
   pointer-events: none;
 }
 
+.ve-resize-handle {
+  position: absolute;
+  pointer-events: auto;
+  background: #ffffff;
+  border: 1.5px solid #4f46e5;
+  box-sizing: border-box;
+  z-index: 2;
+}
+
+.ve-resize-handle[data-ve-resize="e"] {
+  width: 6px;
+  height: 18px;
+  border-radius: 999px;
+  right: -4px;
+  top: 50%;
+  transform: translateY(-50%);
+  cursor: ew-resize;
+}
+
+.ve-resize-handle[data-ve-resize="s"] {
+  width: 18px;
+  height: 6px;
+  border-radius: 999px;
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  cursor: ns-resize;
+}
+
+.ve-resize-handle[data-ve-resize="se"] {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  right: -5px;
+  bottom: -5px;
+  cursor: nwse-resize;
+}
+
+#ve-size-badge {
+  position: absolute;
+  bottom: -24px;
+  right: 0;
+  display: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #4f46e5;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#ve-measure-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2147483644;
+}
+
+.ve-measure-line {
+  position: fixed;
+  pointer-events: none;
+  background: #f43f5e;
+}
+
+.ve-measure-pill {
+  position: fixed;
+  pointer-events: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #f43f5e;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+}
+
 #ve-quick-bar {
   position: fixed;
   display: none;
@@ -141,12 +222,20 @@ export const BRIDGE_SCRIPT_JS = `
   var editingEl = null;
   var draggingVeId = "";
   var lastDrop = null;
+  var resizing = null;
+  var justResized = false;
 
   var overlayRoot = document.createElement("div");
   overlayRoot.id = "ve-overlay-root";
   overlayRoot.innerHTML =
     '<div id="ve-hover-box"></div>' +
-    '<div id="ve-select-box"><span id="ve-select-tag"></span></div>' +
+    '<div id="ve-select-box">' +
+      '<span id="ve-select-tag"></span>' +
+      '<span class="ve-resize-handle" data-ve-resize="e" title="Kéo đổi chiều rộng"></span>' +
+      '<span class="ve-resize-handle" data-ve-resize="s" title="Kéo đổi chiều cao"></span>' +
+      '<span class="ve-resize-handle" data-ve-resize="se" title="Kéo đổi rộng & cao"></span>' +
+      '<span id="ve-size-badge"></span>' +
+    '</div>' +
     '<div id="ve-quick-bar">' +
       '<button type="button" data-ve-action="drag" draggable="true" title="Kéo để di chuyển">⠿</button>' +
       '<button type="button" data-ve-action="up" title="Đưa lên">↑</button>' +
@@ -154,14 +243,78 @@ export const BRIDGE_SCRIPT_JS = `
       '<button type="button" data-ve-action="duplicate" title="Nhân bản">⧉</button>' +
       '<button type="button" data-ve-action="delete" title="Xóa">✕</button>' +
     '</div>' +
-    '<div id="ve-drop-indicator"></div>';
+    '<div id="ve-drop-indicator"></div>' +
+    '<div id="ve-measure-root"></div>';
   document.body.appendChild(overlayRoot);
 
   var hoverBox = document.getElementById("ve-hover-box");
   var selectBox = document.getElementById("ve-select-box");
   var selectTag = document.getElementById("ve-select-tag");
+  var sizeBadge = document.getElementById("ve-size-badge");
   var quickBar = document.getElementById("ve-quick-bar");
   var dropIndicator = document.getElementById("ve-drop-indicator");
+  var measureRoot = document.getElementById("ve-measure-root");
+
+  function clearMeasureGuides() {
+    if (measureRoot) measureRoot.innerHTML = "";
+  }
+
+  function addMeasureSegment(x1, y1, x2, y2, dist) {
+    if (!measureRoot || dist < 1) return;
+    var line = document.createElement("div");
+    line.className = "ve-measure-line";
+    if (Math.abs(x2 - x1) >= Math.abs(y2 - y1)) {
+      line.style.left = Math.min(x1, x2) + "px";
+      line.style.top = Math.round(y1) + "px";
+      line.style.width = Math.max(1, Math.abs(x2 - x1)) + "px";
+      line.style.height = "1px";
+    } else {
+      line.style.left = Math.round(x1) + "px";
+      line.style.top = Math.min(y1, y2) + "px";
+      line.style.width = "1px";
+      line.style.height = Math.max(1, Math.abs(y2 - y1)) + "px";
+    }
+    var pill = document.createElement("div");
+    pill.className = "ve-measure-pill";
+    pill.textContent = Math.round(dist) + "px";
+    pill.style.left = Math.round((x1 + x2) / 2) + "px";
+    pill.style.top = Math.round((y1 + y2) / 2) + "px";
+    measureRoot.appendChild(line);
+    measureRoot.appendChild(pill);
+  }
+
+  function renderMeasureGuides(a, b) {
+    clearMeasureGuides();
+    var aInB = a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;
+    var bInA = b.left >= a.left && b.right <= a.right && b.top >= a.top && b.bottom <= a.bottom;
+    if (aInB || bInA) {
+      var inner = aInB ? a : b;
+      var outer = aInB ? b : a;
+      var cx = inner.left + inner.width / 2;
+      var cy = inner.top + inner.height / 2;
+      addMeasureSegment(cx, outer.top, cx, inner.top, inner.top - outer.top);
+      addMeasureSegment(cx, inner.bottom, cx, outer.bottom, outer.bottom - inner.bottom);
+      addMeasureSegment(outer.left, cy, inner.left, cy, inner.left - outer.left);
+      addMeasureSegment(inner.right, cy, outer.right, cy, outer.right - inner.right);
+      return;
+    }
+    var overlapX1 = Math.max(a.left, b.left);
+    var overlapX2 = Math.min(a.right, b.right);
+    var midX = overlapX2 > overlapX1 ? (overlapX1 + overlapX2) / 2 : a.left + a.width / 2;
+    if (a.bottom <= b.top) {
+      addMeasureSegment(midX, a.bottom, midX, b.top, b.top - a.bottom);
+    } else if (b.bottom <= a.top) {
+      addMeasureSegment(midX, b.bottom, midX, a.top, a.top - b.bottom);
+    }
+    var overlapY1 = Math.max(a.top, b.top);
+    var overlapY2 = Math.min(a.bottom, b.bottom);
+    var midY = overlapY2 > overlapY1 ? (overlapY1 + overlapY2) / 2 : a.top + a.height / 2;
+    if (a.right <= b.left) {
+      addMeasureSegment(a.right, midY, b.left, midY, b.left - a.right);
+    } else if (b.right <= a.left) {
+      addMeasureSegment(b.right, midY, a.left, midY, a.left - b.right);
+    }
+  }
 
   function isPreviewClean() {
     return document.documentElement.getAttribute("data-ve-preview-clean") === "1";
@@ -296,31 +449,112 @@ export const BRIDGE_SCRIPT_JS = `
       selectedEl.setAttribute("draggable", "true");
     }
     hoverBox.style.display = "none";
+    clearMeasureGuides();
     updateSelectedOverlay();
     if (notify && selectedEl) {
       post("select", buildSnapshot(selectedEl));
     }
   }
 
+  overlayRoot.addEventListener("mousedown", function (e) {
+    if (isPreviewClean() || !selectedEl || !selectedVeId) return;
+    var handle = e.target && e.target.closest ? e.target.closest(".ve-resize-handle") : null;
+    if (!handle) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var rect = selectedEl.getBoundingClientRect();
+    selectedEl.removeAttribute("draggable");
+    resizing = {
+      axis: handle.getAttribute("data-ve-resize") || "se",
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: rect.width,
+      startH: rect.height,
+      width: "",
+      height: ""
+    };
+    hoverBox.style.display = "none";
+    clearMeasureGuides();
+  }, true);
+
   document.addEventListener("mousemove", function (e) {
+    if (resizing && selectedEl) {
+      var dx = e.clientX - resizing.startX;
+      var dy = e.clientY - resizing.startY;
+      var nextW = Math.round(resizing.startW);
+      var nextH = Math.round(resizing.startH);
+      if (resizing.axis.indexOf("e") !== -1) {
+        nextW = Math.max(16, Math.round(resizing.startW + dx));
+        resizing.width = nextW + "px";
+        selectedEl.style.width = resizing.width;
+      }
+      if (resizing.axis.indexOf("s") !== -1) {
+        nextH = Math.max(16, Math.round(resizing.startH + dy));
+        resizing.height = nextH + "px";
+        selectedEl.style.height = resizing.height;
+      }
+      updateSelectedOverlay();
+      if (sizeBadge) {
+        sizeBadge.style.display = "inline-block";
+        sizeBadge.textContent = nextW + " × " + nextH;
+      }
+      return;
+    }
     if (isPreviewClean() || editingEl || draggingVeId) {
       hoverBox.style.display = "none";
+      clearMeasureGuides();
       return;
     }
     var el = resolveVeElement(e.target);
     if (!el || el === selectedEl) {
       hoverBox.style.display = "none";
+      clearMeasureGuides();
       return;
     }
     positionBox(hoverBox, el.getBoundingClientRect());
+    if (e.altKey && selectedEl) {
+      renderMeasureGuides(selectedEl.getBoundingClientRect(), el.getBoundingClientRect());
+    } else {
+      clearMeasureGuides();
+    }
   }, true);
+
+  window.addEventListener("mouseup", function () {
+    if (!resizing || !selectedEl) return;
+    var finished = resizing;
+    resizing = null;
+    justResized = true;
+    setTimeout(function () { justResized = false; }, 0);
+    if (sizeBadge) sizeBadge.style.display = "none";
+    selectedEl.setAttribute("draggable", "true");
+    updateSelectedOverlay();
+    if (finished.width || finished.height) {
+      post("resize-commit", {
+        veId: selectedVeId,
+        width: finished.width,
+        height: finished.height,
+        scrollY: window.scrollY || 0
+      });
+      post("select", buildSnapshot(selectedEl));
+    }
+  }, true);
+
+  window.addEventListener("keyup", function (e) {
+    if (e.key === "Alt") clearMeasureGuides();
+  });
 
   document.addEventListener("mouseleave", function () {
     hoverBox.style.display = "none";
+    clearMeasureGuides();
   });
 
   window.addEventListener("click", function (e) {
     if (isPreviewClean()) return;
+    if (justResized) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (overlayRoot.contains(e.target)) {
       var btn = e.target.closest("button[data-ve-action]");
       if (btn && selectedVeId) {
@@ -405,7 +639,10 @@ export const BRIDGE_SCRIPT_JS = `
 
   // Drag & Drop (reordering existing nodes & dropping blocks from parent panel)
   document.addEventListener("dragstart", function (e) {
-    if (isPreviewClean()) return;
+    if (isPreviewClean() || resizing) {
+      e.preventDefault();
+      return;
+    }
     var fromHandle = e.target && e.target.closest && e.target.closest('button[data-ve-action="drag"]');
     var veId = fromHandle ? selectedVeId : "";
     if (!veId) {
@@ -611,6 +848,8 @@ export const BRIDGE_SCRIPT_JS = `
       action = "copy";
     } else if (ctrl && key === "v") {
       action = "paste";
+    } else if (ctrl && key === "g") {
+      action = "wrap-group";
     } else if (!ctrl && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
       action = "delete";
     } else if (!ctrl && !e.altKey && e.key === "Escape") {
