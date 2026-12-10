@@ -38,6 +38,43 @@ html[data-ve-preview-clean="1"] #ve-overlay-root {
   border-radius: 3px;
 }
 
+.ve-transform-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border: 1px solid #4f46e5;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 2147483646;
+}
+.ve-transform-handle[data-handle="nw"] { left: -5px; top: -5px; cursor: nwse-resize; }
+.ve-transform-handle[data-handle="n"] { left: calc(50% - 4px); top: -5px; cursor: ns-resize; }
+.ve-transform-handle[data-handle="ne"] { right: -5px; top: -5px; cursor: nesw-resize; }
+.ve-transform-handle[data-handle="e"] { right: -5px; top: calc(50% - 4px); cursor: ew-resize; }
+.ve-transform-handle[data-handle="se"] { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.ve-transform-handle[data-handle="s"] { left: calc(50% - 4px); bottom: -5px; cursor: ns-resize; }
+.ve-transform-handle[data-handle="sw"] { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.ve-transform-handle[data-handle="w"] { left: -5px; top: calc(50% - 4px); cursor: ew-resize; }
+.ve-transform-handle[data-handle="rotate"] {
+  right: -25px; bottom: -25px; width: 20px; height: 20px;
+  appearance: none; border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  cursor: none !important;
+  opacity: 0; color: transparent; font-size: 0;
+}
+#ve-rotate-cursor {
+  position: fixed; display: none; width: 38px; height: 38px;
+  pointer-events: none; z-index: 2147483647; transform: translate(-8px, -8px);
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .45));
+}
+#ve-select-box:after {
+  position: absolute; content: ""; right: -16px; bottom: -16px; width: 14px; height: 14px;
+  border-right: 1px solid #4f46e5; border-bottom: 1px solid #4f46e5; pointer-events: none;
+}
+
 #ve-select-tag {
   position: absolute;
   top: -21px;
@@ -146,7 +183,23 @@ export const BRIDGE_SCRIPT_JS = `
   overlayRoot.id = "ve-overlay-root";
   overlayRoot.innerHTML =
     '<div id="ve-hover-box"></div>' +
-    '<div id="ve-select-box"><span id="ve-select-tag"></span></div>' +
+    '<div id="ve-rotate-cursor" aria-hidden="true">' +
+    '<svg width="38" height="38" viewBox="0 0 34 34" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+      '<path d="M8 25C7 17 14 9 24 9M14 23L8 25L9 18M18 8L24 9L22 16" stroke="white" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M8 25C7 17 14 9 24 9M14 23L8 25L9 18M18 8L24 9L22 16" stroke="#18181B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>' +
+    '</div>' +
+    '<div id="ve-select-box"><span id="ve-select-tag"></span>' +
+      '<button type="button" class="ve-transform-handle" data-handle="nw" aria-label="Resize top left"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="n" aria-label="Resize top"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="ne" aria-label="Resize top right"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="e" aria-label="Resize right"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="se" aria-label="Resize bottom right"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="s" aria-label="Resize bottom"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="sw" aria-label="Resize bottom left"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="w" aria-label="Resize left"></button>' +
+      '<button type="button" class="ve-transform-handle" data-handle="rotate" aria-label="Rotate" title="Rê và kéo để xoay"></button>' +
+    '</div>' +
     '<div id="ve-quick-bar">' +
       '<button type="button" data-ve-action="drag" draggable="true" title="Kéo để di chuyển">⠿</button>' +
       '<button type="button" data-ve-action="up" title="Đưa lên">↑</button>' +
@@ -158,6 +211,7 @@ export const BRIDGE_SCRIPT_JS = `
   document.body.appendChild(overlayRoot);
 
   var hoverBox = document.getElementById("ve-hover-box");
+  var rotateCursor = document.getElementById("ve-rotate-cursor");
   var selectBox = document.getElementById("ve-select-box");
   var selectTag = document.getElementById("ve-select-tag");
   var quickBar = document.getElementById("ve-quick-bar");
@@ -165,6 +219,17 @@ export const BRIDGE_SCRIPT_JS = `
 
   function isPreviewClean() {
     return document.documentElement.getAttribute("data-ve-preview-clean") === "1";
+  }
+
+  function updateRotateCursor(event) {
+    var handle = event.target && event.target.closest && event.target.closest('.ve-transform-handle[data-handle="rotate"]');
+    if (!handle || isPreviewClean()) {
+      rotateCursor.style.display = "none";
+      return;
+    }
+    rotateCursor.style.display = "block";
+    rotateCursor.style.left = event.clientX + "px";
+    rotateCursor.style.top = event.clientY + "px";
   }
 
   function post(type, payload) {
@@ -200,6 +265,7 @@ export const BRIDGE_SCRIPT_JS = `
     if (!selectedEl || !document.contains(selectedEl) || isPreviewClean()) {
       selectBox.style.display = "none";
       quickBar.style.display = "none";
+      rotateCursor.style.display = "none";
       return;
     }
     var rect = selectedEl.getBoundingClientRect();
@@ -223,6 +289,174 @@ export const BRIDGE_SCRIPT_JS = `
     quickBar.style.left = left + "px";
     quickBar.style.top = Math.max(4, top) + "px";
   }
+
+  function beginTransform(event) {
+    var handle = event.target && event.target.closest && event.target.closest(".ve-transform-handle");
+    if (!handle || !selectedEl || isPreviewClean()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    var kind = handle.getAttribute("data-handle") || "";
+    var computed = window.getComputedStyle(selectedEl);
+    var startWidth = selectedEl.offsetWidth || parseFloat(computed.width) || 1;
+    var startHeight = selectedEl.offsetHeight || parseFloat(computed.height) || 1;
+    var startRotate = parseFloat(computed.rotate);
+    if (!Number.isFinite(startRotate)) startRotate = 0;
+    var startBox = selectedEl.getBoundingClientRect();
+    var centerX = startBox.left + startBox.width / 2;
+    var centerY = startBox.top + startBox.height / 2;
+    var startPointerAngle = Math.atan2(event.clientY - centerY, event.clientX - centerX);
+    var baseX = startBox.left;
+    var baseY = startBox.top;
+    try {
+      var saved = JSON.parse(selectedEl.getAttribute("data-openpencil-node") || "{}");
+      if (Number.isFinite(saved.x)) baseX = saved.x;
+      if (Number.isFinite(saved.y)) baseY = saved.y;
+      if (Number.isFinite(saved.rotation)) startRotate = -saved.rotation;
+    } catch (_) {}
+    var startCssWidth = selectedEl.style.width;
+    var startCssHeight = selectedEl.style.height;
+    var startCssBoxSizing = selectedEl.style.boxSizing;
+    var startCssRotate = selectedEl.style.rotate;
+    var radians = startRotate * Math.PI / 180;
+    var active = true;
+    if (typeof handle.setPointerCapture === "function") handle.setPointerCapture(event.pointerId);
+
+    function rotationAt(x, y) {
+      var delta = Math.atan2(y - centerY, x - centerX) - startPointerAngle;
+      while (delta > Math.PI) delta -= Math.PI * 2;
+      while (delta < -Math.PI) delta += Math.PI * 2;
+      return startRotate + delta * 180 / Math.PI;
+    }
+
+    function finish(commit) {
+      if (!active) return;
+      active = false;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      if (!commit) {
+        selectedEl.style.width = startCssWidth;
+        selectedEl.style.height = startCssHeight;
+        selectedEl.style.boxSizing = startCssBoxSizing;
+        selectedEl.style.rotate = startCssRotate;
+        if (kind === "rotate") post("cancel-transform", { veId: selectedVeId });
+        updateSelectedOverlay();
+        return;
+      }
+      var values = {};
+      if (kind === "rotate") {
+        values.rotation = -rotationAt(lastX, lastY);
+      } else {
+        var dx = lastX - event.clientX;
+        var dy = lastY - event.clientY;
+        var localX = dx * Math.cos(radians) + dy * Math.sin(radians);
+        var localY = -dx * Math.sin(radians) + dy * Math.cos(radians);
+        var west = kind.indexOf("w") !== -1;
+        var east = kind.indexOf("e") !== -1;
+        var north = kind.indexOf("n") !== -1;
+        var south = kind.indexOf("s") !== -1;
+        var deltaW = west ? -localX : (east ? localX : 0);
+        var deltaH = north ? -localY : (south ? localY : 0);
+        values.width = Math.max(1, startWidth + deltaW);
+        values.height = Math.max(1, startHeight + deltaH);
+        if (west) values.x = baseX - deltaW;
+        if (north) values.y = baseY - deltaH;
+      }
+      post("transform", { veId: selectedVeId, values: values, scrollY: window.scrollY || 0 });
+    }
+
+    var lastX = event.clientX;
+    var lastY = event.clientY;
+    function move(ev) {
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (kind === "rotate") updateRotateCursor(ev);
+      if (kind === "rotate") {
+        var next = rotationAt(lastX, lastY);
+        selectedEl.style.rotate = next + "deg";
+        post("preview-transform", { veId: selectedVeId, values: { rotation: -next } });
+      } else {
+        var dx = lastX - event.clientX;
+        var dy = lastY - event.clientY;
+        var localX = dx * Math.cos(radians) + dy * Math.sin(radians);
+        var localY = -dx * Math.sin(radians) + dy * Math.cos(radians);
+        var west = kind.indexOf("w") !== -1;
+        var east = kind.indexOf("e") !== -1;
+        var north = kind.indexOf("n") !== -1;
+        var south = kind.indexOf("s") !== -1;
+        var deltaW = west ? -localX : (east ? localX : 0);
+        var deltaH = north ? -localY : (south ? localY : 0);
+        selectedEl.style.boxSizing = "border-box";
+        selectedEl.style.width = Math.max(1, startWidth + deltaW) + "px";
+        selectedEl.style.height = Math.max(1, startHeight + deltaH) + "px";
+      }
+      updateSelectedOverlay();
+    }
+    function up() { finish(true); }
+    function cancel() { finish(false); }
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up, { once: true });
+    window.addEventListener("pointercancel", cancel, { once: true });
+  }
+
+  selectBox.addEventListener("pointerdown", beginTransform, true);
+
+  // Move a selected element directly on the canvas with a normal pointer drag.
+  // The older HTML drag-and-drop flow only reordered siblings and did not move
+  // the selected element freely, which made the canvas feel unlike a design tool.
+  document.addEventListener("pointerdown", function (event) {
+    if (event.button !== 0 || !selectedEl || isPreviewClean() || overlayRoot.contains(event.target)) return;
+    var hitEl = resolveVeElement(event.target);
+    var el = selectedEl;
+    if (!hitEl || (hitEl !== el && !el.contains(hitEl))) return;
+    var veId = selectedVeId;
+    var startX = event.clientX;
+    var startY = event.clientY;
+    var moved = false;
+    var startTranslate = el.style.translate;
+    var translateParts = startTranslate && startTranslate !== "none" ? startTranslate.split(/\s+/) : [];
+    var baseTranslateX = parseFloat(translateParts[0]) || 0;
+    var baseTranslateY = parseFloat(translateParts[1]) || 0;
+    event.preventDefault();
+    if (typeof event.target.setPointerCapture === "function") event.target.setPointerCapture(event.pointerId);
+
+    function cleanup() {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", cancel, true);
+      draggingVeId = "";
+    }
+    function restore() {
+      el.style.translate = startTranslate;
+      updateSelectedOverlay();
+    }
+    function move(ev) {
+      var dx = ev.clientX - startX;
+      var dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 2) return;
+      moved = true;
+      draggingVeId = veId;
+      el.style.translate = (baseTranslateX + dx) + "px " + (baseTranslateY + dy) + "px";
+      updateSelectedOverlay();
+    }
+    function up(ev) {
+      cleanup();
+      if (!moved) {
+        if (hitEl !== el) selectElement(hitEl, true);
+        return;
+      }
+      var dx = ev.clientX - startX;
+      var dy = ev.clientY - startY;
+      post("transform", { veId: veId, values: { deltaX: dx, deltaY: dy }, scrollY: window.scrollY || 0 });
+    }
+    function cancel() {
+      cleanup();
+      if (moved) restore();
+    }
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", cancel, true);
+  }, true);
 
   function buildSnapshot(el) {
     var cs = window.getComputedStyle(el);
@@ -302,6 +536,7 @@ export const BRIDGE_SCRIPT_JS = `
   }
 
   document.addEventListener("mousemove", function (e) {
+    updateRotateCursor(e);
     if (isPreviewClean() || editingEl || draggingVeId) {
       hoverBox.style.display = "none";
       return;
@@ -316,6 +551,7 @@ export const BRIDGE_SCRIPT_JS = `
 
   document.addEventListener("mouseleave", function () {
     hoverBox.style.display = "none";
+    rotateCursor.style.display = "none";
   });
 
   window.addEventListener("click", function (e) {
@@ -529,6 +765,7 @@ export const BRIDGE_SCRIPT_JS = `
     } else if (msg.type === "set-preview") {
       document.documentElement.setAttribute("data-ve-preview-clean", payload.enabled ? "1" : "0");
       hoverBox.style.display = "none";
+      rotateCursor.style.display = "none";
       updateSelectedOverlay();
     } else if (msg.type === "select-ve") {
       var target = payload.veId ? document.querySelector('[data-ve-id="' + CSS.escape(payload.veId) + '"]') : null;

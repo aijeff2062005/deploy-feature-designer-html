@@ -9,16 +9,32 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@open-pencil/core": "^0.16.0",
+    "@open-pencil/dom-css": "^0.16.0",
+    "@open-pencil/scene-graph": "^0.16.0",
+    "@open-pencil/vue": "^0.16.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-fs": "^2.8.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "canvaskit-wasm": "^0.41.1",
+    "idb": "^8.0.4",
     "lucide-react": "latest",
     "marked": "^18.0.11",
     "react": "latest",
-    "react-dom": "latest"
+    "react-dom": "latest",
+    "tailwind-variants": "^3.3.1",
+    "vue": "^3.5.47"
   },
   "devDependencies": {
+    "@iconify-json/lucide": "^1.2.165",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "@vitejs/plugin-react": "latest",
-    "typescript": "latest",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^5.9.3",
+    "unplugin-icons": "^23.0.1",
+    "unplugin-vue-components": "^31.1.0",
     "vite": "latest"
   }
 }

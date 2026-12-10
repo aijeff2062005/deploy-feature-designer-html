@@ -1,0 +1,11 @@
+@import "tailwindcss";
+@source "../../vendor/open-pencil/src";
+@import "../../vendor/open-pencil/src/theme/tokens.css";
+
+.op-panel-host {
+    min-width: 0;
+    min-height: 0;
+    color-scheme: dark;
+    background: var(--color-panel);
+    color: var(--color-surface);
+}

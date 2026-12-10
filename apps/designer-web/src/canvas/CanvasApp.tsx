@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import { VisualInspectorEditor } from "../editor/VisualInspectorEditor";
+import { OpenPencilScreenEditor } from "../editor/OpenPencilScreenEditor";
 import { useTheme } from "../theme";
 import type { Run, Screen, ScreenVersion } from "../types";
 
@@ -921,7 +921,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
     const [selecting, setSelecting] = useState(false);
     const [testPanelOpen, setTestPanelOpen] = useState(false);
     const [codeOpen, setCodeOpen] = useState(false);
-    const [visualEditorOpen, setVisualEditorOpen] = useState(() => params.get("edit") === "1");
+    const [openPencilEditorOpen, setOpenPencilEditorOpen] = useState(() => params.get("edit") === "1");
     const [code, setCode] = useState("");
     const [codeScreenId, setCodeScreenId] = useState("");
     const [versions, setVersions] = useState<ScreenVersion[]>([]);
@@ -1303,7 +1303,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                     <button className={viewMode === "single" ? "active" : ""} type="button" role="tab" aria-selected={viewMode === "single"}
                         onClick={() => { setViewMode("single"); setCodeOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Thiết kế màn hình</button>
                     <button className={viewMode === "multi" ? "active" : ""} type="button" role="tab" aria-selected={viewMode === "multi"}
-                        onClick={() => { setViewMode("multi"); setCodeOpen(false); setVisualEditorOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Prototype</button>
+                        onClick={() => { setViewMode("multi"); setCodeOpen(false); setOpenPencilEditorOpen(false); setSelecting(false); setTestPanelOpen(false); }}>Prototype</button>
                 </div>
                 {viewMode === "multi" && <nav className="canvas-flow-nav" aria-label="Điều hướng flow">
                     <button className="canvas-flow-nav-overview active" type="button" aria-current="page">
@@ -1390,10 +1390,10 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                         </button>
                         {viewMode === "single" && screen && (
                             <button
-                                className={`canvas-tool ${visualEditorOpen ? "active" : ""}`}
+                                className={`canvas-tool ${openPencilEditorOpen ? "active" : ""}`}
                                 type="button"
                                 onClick={() => {
-                                    setVisualEditorOpen((open) => {
+                                    setOpenPencilEditorOpen((open) => {
                                         const next = !open;
                                         if (next) {
                                             setCompareOpen(false);
@@ -1405,9 +1405,9 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                                         return next;
                                     });
                                 }}
-                                title="Mở trình chỉnh sửa trực quan (Live Visual Inspector + BA Guard)"
+                                title="Mở trình chỉnh sửa OpenPencil + BA Guard"
                             >
-                                <Paintbrush size={14} /> Chỉnh sửa trực quan
+                                <Paintbrush size={14} /> OpenPencil
                             </button>
                         )}
                         <span className="canvas-sync-status"><Check size={13} /> {syncLabel}</span>
@@ -1485,8 +1485,8 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                     </div>
                 </header>
                 <div className={`canvas-body ${codeOpen && viewMode === "single" ? "with-code" : ""}`}>
-                    {visualEditorOpen && viewMode === "single" && screen ? (
-                        <VisualInspectorEditor
+                    {openPencilEditorOpen && viewMode === "single" && screen ? (
+                        <OpenPencilScreenEditor
                             sessionId={sessionId}
                             screen={screen}
                             documentHtml={doc}
@@ -1495,7 +1495,7 @@ function ScreensCanvas({ onBack, initialScreenId }: { onBack?: () => void; initi
                                 await loadScreens();
                                 setToast("Đã lưu phiên bản mới");
                             }}
-                            onClose={() => setVisualEditorOpen(false)}
+                            onClose={() => setOpenPencilEditorOpen(false)}
                         />
                     ) : codeOpen && viewMode === "single" ? (
                         <section className="canvas-code" aria-label="HTML của màn hình">
