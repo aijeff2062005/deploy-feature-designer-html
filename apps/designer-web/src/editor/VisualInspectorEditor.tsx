@@ -101,6 +101,20 @@ const MIN_RIGHT_PANEL_WIDTH = 280;
 const MAX_RIGHT_PANEL_WIDTH = 480;
 const ZOOM_PRESETS = [50, 75, 85, 100, 125, 150] as const;
 const ALIGN_STEPS = ["flex-start", "center", "flex-end"] as const;
+const COMPACT_TOKEN_SWATCH_COUNT = 8;
+const PRIORITY_COLOR_TOKEN_NAMES = [
+    "primary",
+    "secondary",
+    "background",
+    "foreground",
+    "muted",
+    "accent",
+    "destructive",
+    "success",
+    "warning",
+    "border",
+    "card",
+] as const;
 const BORDER_SIDES = [
     { id: "all", label: "Tất cả" },
     { id: "top", label: "Trên" },
@@ -194,27 +208,90 @@ function TokenColorSwatches({
     currentValue: string;
     onPick: (cssVarValue: string) => void;
 }) {
-    if (!tokens.length) return null;
+    const [expanded, setExpanded] = useState(false);
+    const [search, setSearch] = useState("");
+
+    const orderedTokens = useMemo(() => {
+        const rank = (name: string): number => {
+            const lower = name.toLowerCase();
+            const exact = PRIORITY_COLOR_TOKEN_NAMES.indexOf(lower as (typeof PRIORITY_COLOR_TOKEN_NAMES)[number]);
+            if (exact !== -1) return exact;
+            const pref = PRIORITY_COLOR_TOKEN_NAMES.findIndex((p) => lower.startsWith(p));
+            return pref !== -1 ? PRIORITY_COLOR_TOKEN_NAMES.length + pref : PRIORITY_COLOR_TOKEN_NAMES.length * 2;
+        };
+        return [...tokens].sort((a, b) => rank(a.name) - rank(b.name));
+    }, [tokens]);
+
+    if (!orderedTokens.length) return null;
     const normalized = currentValue.trim().toLowerCase();
-    return (
-        <div className="vi-token-swatches" role="list" aria-label="Bảng màu Design System">
-            {tokens.map((token) => {
-                const varExpr = `var(${token.cssVar})`;
-                const isActive =
-                    normalized === varExpr.toLowerCase() || normalized === token.value.trim().toLowerCase();
-                return (
+    const hasMore = orderedTokens.length > COMPACT_TOKEN_SWATCH_COUNT;
+    const compactList = orderedTokens.slice(0, COMPACT_TOKEN_SWATCH_COUNT);
+    const q = search.trim().toLowerCase();
+    const filteredList = q
+        ? orderedTokens.filter((t) => t.name.toLowerCase().includes(q) || t.value.toLowerCase().includes(q))
+        : orderedTokens;
+
+    const renderSwatch = (token: ThemeToken) => {
+        const varExpr = `var(${token.cssVar})`;
+        const isActive =
+            normalized === varExpr.toLowerCase() || normalized === token.value.trim().toLowerCase();
+        return (
+            <button
+                key={token.cssVar}
+                type="button"
+                role="listitem"
+                className={`vi-token-swatch ${isActive ? "active" : ""}`}
+                style={{ backgroundColor: token.value }}
+                title={`${token.name} (${token.cssVar}: ${token.value})`}
+                aria-label={`Dùng token màu ${token.name}`}
+                onClick={() => onPick(varExpr)}
+            />
+        );
+    };
+
+    if (!expanded) {
+        return (
+            <div className="vi-token-swatches-row" role="list" aria-label="Bảng màu Design System">
+                {compactList.map(renderSwatch)}
+                {hasMore && (
                     <button
-                        key={token.cssVar}
                         type="button"
-                        role="listitem"
-                        className={`vi-token-swatch ${isActive ? "active" : ""}`}
-                        style={{ backgroundColor: token.value }}
-                        title={`${token.name} (${token.cssVar}: ${token.value})`}
-                        aria-label={`Dùng token màu ${token.name}`}
-                        onClick={() => onPick(varExpr)}
-                    />
-                );
-            })}
+                        className="vi-token-more-btn"
+                        title={`Xem toàn bộ ${orderedTokens.length} token màu`}
+                        onClick={() => setExpanded(true)}
+                    >
+                        +{orderedTokens.length - COMPACT_TOKEN_SWATCH_COUNT}
+                    </button>
+                )}
+            </div>
+        );
+    }
+
+    return (
+        <div className="vi-token-drawer">
+            <div className="vi-token-drawer-head">
+                <input
+                    type="text"
+                    className="vi-input"
+                    placeholder={`Tìm trong ${orderedTokens.length} màu…`}
+                    aria-label="Tìm token màu"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                />
+                <button
+                    type="button"
+                    className="vi-token-more-btn"
+                    onClick={() => {
+                        setExpanded(false);
+                        setSearch("");
+                    }}
+                >
+                    Thu gọn
+                </button>
+            </div>
+            <div className="vi-token-swatches-expanded" role="list" aria-label="Tất cả token màu">
+                {filteredList.map(renderSwatch)}
+            </div>
         </div>
     );
 }
