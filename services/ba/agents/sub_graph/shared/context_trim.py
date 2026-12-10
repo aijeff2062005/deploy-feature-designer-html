@@ -22,6 +22,10 @@ _EXPLICIT_ACTION_COMMAND_RE = re.compile(
     r"\b(?:hãy|vui lòng|giúp\s+(?:tôi|mình)|muốn)\s+(?:thêm|bổ sung|sửa|chỉnh|xóa|bỏ|tách|gộp|đổi|chuyển|đặt lại|thay thế)\b)",
     re.IGNORECASE,
 )
+_SUGGESTION_REQUEST_RE = re.compile(
+    r"\b(?:gợi ý|đề xuất|tham khảo|tư vấn|cho\s+(?:tôi|mình)\s+gợi ý|suggest|propose|brainstorm|recommend)\b",
+    re.IGNORECASE,
+)
 _EXTRACTOR_MUTATION_OR_CONFIRM_RE = re.compile(
     r"(?:\b(?:đồng ý|xác nhận|ok|oke|okay|duyệt|chốt|lưu|cập nhật|thêm|bổ sung|sửa|chỉnh|xóa|bỏ|"
     r"áp dụng|tách|gộp|đổi|chuyển|đặt lại|thay thế|confirm|approve|save|add|update|remove|delete|oq-\d+)\b)",
@@ -57,6 +61,8 @@ def should_skip_extractor_for_question(user_text: str) -> bool:
     if "\n" in text or _STRUCTURED_BODY_RE.search(text):
         return False
     if _LEADING_EXPLAIN_QUESTION_RE.search(text) and ("?" in text or len(text) <= 120):
+        return not bool(_EXPLICIT_ACTION_COMMAND_RE.search(text))
+    if _SUGGESTION_REQUEST_RE.search(text):
         return not bool(_EXPLICIT_ACTION_COMMAND_RE.search(text))
     if not _PURE_INFO_QUESTION_RE.search(text):
         return False

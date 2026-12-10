@@ -17,6 +17,7 @@ from agents.sub_graph.feature_definition.constants import (
 )
 from callbacks.inject_context import insert_context
 from agents.sub_graph.shared.choices_prompt import ensure_choice_card_after_model
+from agents.sub_graph.shared.context_trim import trim_workflow
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from agents.sub_graph.shared.project_context import fd_context_prompt
 from utils import logging
@@ -98,7 +99,9 @@ async def fd_discussion_inject_callback(
 ) -> None:
     """Inject Artifact state, Checklist, OQ and ASM into LLM Request."""
     state = callback_context.state
-    artifacts = state.get("artifacts", {}).get("feature_definition", {})
+    all_artifacts = state.get("artifacts", {})
+    artifacts = all_artifacts.get("feature_definition", {})
+    wf = trim_workflow(all_artifacts.get("workflow", {}))
     flags = state.get("flags", {}).get("fd", {})
     oqs = state.get("open_questions", [])
     asms = state.get("assumptions", [])
@@ -124,10 +127,15 @@ async def fd_discussion_inject_callback(
         f"=== ASSUMPTIONS ===\n{json.dumps(asms, ensure_ascii=False, indent=2)}",
         f"=== OQ ARTIFACT SYNC RESULT ===\n{json.dumps(state.get('_oq_sync_result') or {}, ensure_ascii=False, indent=2)}",
     ]
+    if wf.get("workflow_md_content"):
+        context_blocks.append(f"=== WORKFLOW (context) ===\n{json.dumps(wf, ensure_ascii=False)}")
 
     context_prompt = "\n\n".join(context_blocks)
 
     insert_context(llm_request, context_prompt)
+    from agents.sub_graph.shared.loop_guard import inject_reconcile_context_if_needed
+
+    inject_reconcile_context_if_needed(callback_context, llm_request)
     logger.info(
         f"fd_discussion_inject_callback: [ARTIFACT STATE] FD Artifact = {current_artifact_data} | "
         f"CHECKLIST (count={len(checklist)}), OPEN QUESTIONS (count={len(oqs)}), ASSUMPTIONS (count={len(asms)})"
@@ -139,13 +147,22 @@ async def oq_sync_report_after(
 ) -> None:
     """Report the actual OQ artifact synchronization result, not a model claim."""
     result = callback_context.state.get("_oq_sync_result") or {}
+    current_turn = callback_context.state.get("current_turn")
     if (
-        result.get("turn") != callback_context.state.get("current_turn")
-        or not llm_response.content
+        not llm_response.content
         or not llm_response.content.parts
+        or not isinstance(getattr(llm_response.content.parts[0], "text", None), str)
+        or not llm_response.content.parts[0].text.strip()
     ):
         await ensure_choice_card_after_model(callback_context, llm_response)
         return
+    if (
+        result.get("turn") != current_turn
+        or callback_context.state.get("_oq_sync_reported_turn") == current_turn
+    ):
+        await ensure_choice_card_after_model(callback_context, llm_response)
+        return
+    callback_context.state["_oq_sync_reported_turn"] = current_turn
     pending = result.get("pending_oq_ids") or []
     lines = ["\n\n**Đồng bộ sau khi chốt Open Question:**"]
     if pending:
@@ -200,7 +217,9 @@ async def oq_sync_report_after(
             f"- Cảnh báo {warning.get('check_id', '')} {warning.get('name', '')}: "
             f"{warning.get('detail', '')}"
         )
-    llm_response.content.parts[0].text = (
-        (llm_response.content.parts[0].text or "") + "\n".join(lines)
-    )
+    raw_text = llm_response.content.parts[0].text or ""
+    marker = "**Đồng bộ sau khi chốt Open Question:**"
+    if marker in raw_text:
+        raw_text = raw_text.split(marker, 1)[0].rstrip()
+    llm_response.content.parts[0].text = raw_text + "\n".join(lines)
     await ensure_choice_card_after_model(callback_context, llm_response)

@@ -33,6 +33,7 @@ const SECTIONS = [
       { id: 'FD-F3', label: 'Scope In (Phạm vi bao gồm ≥ 1)', severity: 'blocker' },
       { id: 'FD-F5', label: 'No scope conflict (Scope In vs Out)', severity: 'blocker' },
       { id: 'FD-F4', label: 'Scope Out (Phạm vi ngoại trừ ≥ 1)', severity: 'warning' },
+      { id: 'FD-F6', label: 'Continuity (Liên kết & Bàn giao feature)', severity: 'blocker' },
     ],
   },
   {
@@ -41,8 +42,8 @@ const SECTIONS = [
     flags: [
       { id: 'BR-F1', label: 'Min rules count >= 2', severity: 'blocker' },
       { id: 'BR-F2', label: 'All have source', severity: 'warning' },
-      { id: 'BR-F3', label: 'Statements measurable', severity: 'warning' },
-      { id: 'BR-F4', label: 'No contradiction', severity: 'blocker' },
+      { id: 'BR-F3', label: 'Statements measurable', severity: 'blocker' },
+      { id: 'BR-F4', label: 'No contradiction (BR & Scope In)', severity: 'blocker' },
       { id: 'BR-F5', label: 'True business rules', severity: 'warning' },
     ],
   },
@@ -51,11 +52,11 @@ const SECTIONS = [
     title: 'Workflow', sub: 'Quy trình luồng',
     flags: [
       { id: 'WF-F1', label: 'Main flow defined', severity: 'blocker' },
-      { id: 'WF-F2', label: 'End-to-end coverage', severity: 'blocker' },
+      { id: 'WF-F2', label: 'End-to-end & Scope In coverage', severity: 'blocker' },
       { id: 'WF-F3', label: 'Exception flows exist', severity: 'warning' },
       { id: 'WF-F4', label: 'Actor consistency', severity: 'blocker' },
-      { id: 'WF-F5', label: 'BR references', severity: 'warning' },
-      { id: 'WF-F6', label: 'End states defined', severity: 'warning', conditionalRequired: true },
+      { id: 'WF-F5', label: 'BR references', severity: 'blocker' },
+      { id: 'WF-F6', label: 'End states match handoffs', severity: 'blocker' },
       { id: 'WF-F7', label: 'Workflow BPMN connections', severity: 'blocker' },
     ],
   },
@@ -68,9 +69,9 @@ const SECTIONS = [
       { id: 'UC-F3', label: 'Actor validity', severity: 'blocker' },
       { id: 'UC-F4', label: 'Rule linkage', severity: 'warning' },
       { id: 'UC-F5', label: 'No duplicate scope', severity: 'blocker' },
-      { id: 'UC-F6', label: 'Actor coverage', severity: 'warning' },
+      { id: 'UC-F6', label: 'Actor coverage', severity: 'blocker' },
       { id: 'UC-F7', label: 'AC exists', severity: 'blocker' },
-      { id: 'UC-F8', label: 'Happy path AC', severity: 'blocker' },
+      { id: 'UC-F8', label: 'Happy path AC & Scope In coverage', severity: 'blocker' },
     ],
   },
   {
@@ -1852,6 +1853,8 @@ function isQuestionAnswered(ans) {
 }
 
 const pendingCrossSectionChoiceBySec = {};
+const pendingReturnToSecBySec = {};
+const crossReturnCountByPair = {};
 
 function renderAgentChoiceCard() {
   const card = document.getElementById('agentChoiceCard');
@@ -1898,6 +1901,7 @@ function renderAgentChoiceCard() {
     `;
     const clearCross = () => {
       delete pendingCrossSectionChoiceBySec[sec.id];
+      delete pendingReturnToSecBySec[sec.id];
       card.hidden = true;
       card.innerHTML = '';
     };
@@ -1906,12 +1910,15 @@ function renderAgentChoiceCard() {
       const text = crossDraft.text;
       const returnSecId = crossDraft.fromSecId || '';
       clearCross();
+      if (returnSecId) pendingReturnToSecBySec[sec.id] = returnSecId;
       chatInput.value = text;
       void handleSendWithAction(null, { fromChoiceCard: true, returnToSecId: returnSecId });
     });
     card.querySelector('[data-cross-action="edit"]')?.addEventListener('click', () => {
       const text = crossDraft.text;
+      const returnSecId = crossDraft.fromSecId || '';
       clearCross();
+      if (returnSecId) pendingReturnToSecBySec[sec.id] = returnSecId;
       chatInput.value = text;
       chatInput.focus();
     });
@@ -1938,9 +1945,13 @@ function renderAgentChoiceCard() {
     sectionCompleted: sectionStates[sec.id]?.status === 'completed',
     hasFailedValidation: lastValidation?.status === 'failed',
   });
+  const hasConfirmUpdateBatch = Boolean(
+    batch?.questions?.some((q) => q?.kind === 'confirm_update')
+  );
   const isCompletedOqOnly = Boolean(
     isTier1Completed &&
     !hasBlockingReview &&
+    !hasConfirmUpdateBatch &&
     /(?:\bOQ-\d+\b|Open\s+Questions\s*\(OQ\)|câu\s+hỏi\s+tồn\s+đọng)/i.test(lastMsg.text)
   );
   if (!batch || isProceduralChoicePrompt(batch, lastMsg.text)) {
@@ -2153,12 +2164,16 @@ function renderAgentChoiceCard() {
       const targetSecId = selectedOpt ? resolveOptionTargetSection(selectedOpt, sec.id) : '';
       const targetIdx = targetSecId ? SECTIONS.findIndex((s) => s.id === targetSecId) : -1;
       if (targetIdx >= 0 && targetIdx !== activeSectionIndex) {
-        const sourceContext = stripAgentChoicesTag(lastMsg?.text || '').trim().slice(0, 1500);
+        const sourceContext = stripAgentChoicesTag(lastMsg?.text || '').trim().slice(0, 6000);
         const fullCrossMsg = sourceContext
           ? `${msg}\n\n[Ngữ cảnh cần đồng bộ từ ${sec.num} (${sec.title})]:\n${sourceContext}`
           : msg;
         dismissCard();
         pendingCrossSectionChoiceBySec[targetSecId] = { summary: msg, text: fullCrossMsg, fromSecId: sec.id };
+        if (lastAnsweredQuestionBySec[targetSecId]) {
+          delete lastAnsweredQuestionBySec[targetSecId];
+          writeJsonStorage(CHOICE_LAST_QUESTION_KEY, lastAnsweredQuestionBySec);
+        }
         await selectSection(targetIdx);
         renderAgentChoiceCard();
         return;
@@ -3388,6 +3403,10 @@ async function handleSendWithAction(action = null, { internalStart = false, from
   if (isChatFrozen() && action !== 'validate') return;
 
   const sec = SECTIONS[activeSectionIndex];
+  const activeReturnToSecId = returnToSecId || pendingReturnToSecBySec[sec.id] || '';
+  if (returnToSecId) {
+    pendingReturnToSecBySec[sec.id] = returnToSecId;
+  }
   if (!internalStart) {
     userScrolledUp = false;
   }
@@ -3463,9 +3482,37 @@ async function handleSendWithAction(action = null, { internalStart = false, from
         } catch (err) {
           console.warn('getFeature after chat failed:', err);
         }
-        if (returnToSecId && returnToSecId !== sec.id) {
-          shouldAutoReturnSync = true;
-        } else {
+        const lastAgentText = String(currentAgentMsg?.full || currentAgentMsg?.text || '');
+        const pendingFollowUpChoices = extractAgentChoices(lastAgentText, {
+          activeSection: sec.id,
+          sectionCompleted: sectionStates[sec.id]?.status === 'completed',
+          hasFailedValidation: lastValidation?.status === 'failed',
+        });
+        const hasPendingOqSyncError = /(?:Cảnh báo OQ-SYNC|chưa đồng bộ xong artifact liên quan|Không áp dụng được cập nhật)/i.test(lastAgentText);
+        const sectionNotReady = sectionStates[sec.id]?.status === 'in_progress';
+        if (
+          !internalStart &&
+          !action &&
+          activeReturnToSecId &&
+          activeReturnToSecId !== sec.id &&
+          !pendingFollowUpChoices &&
+          !hasPendingOqSyncError &&
+          !sectionNotReady
+        ) {
+          const pairKey = `${sec.id}->${activeReturnToSecId}`;
+          const nextCount = (crossReturnCountByPair[pairKey] || 0) + 1;
+          crossReturnCountByPair[pairKey] = nextCount;
+          delete pendingReturnToSecBySec[sec.id];
+          if (nextCount <= 2) {
+            shouldAutoReturnSync = true;
+          } else {
+            chatHistories[sec.id].push({
+              sender: 'agent',
+              text: '⚠️ Phát hiện chuyển qua lại giữa 2 section quá 2 lần — đã tạm dừng tự động quay về để tránh vòng lặp. Bạn có thể kiểm tra lại nội dung và tự chuyển tab khi sẵn sàng.',
+            });
+            renderChatMessages();
+          }
+        } else if (!activeReturnToSecId) {
           followAgentToNextSection(sec.id, wasCompleted);
         }
         if (action === 'validate') {
@@ -3541,13 +3588,19 @@ async function handleSendWithAction(action = null, { internalStart = false, from
     syncControlButtons();
     renderSectionActionBar();
     renderAgentChoiceCard();
-    if (shouldAutoReturnSync && returnToSecId) {
-      const originIdx = SECTIONS.findIndex((s) => s.id === returnToSecId);
+    if (shouldAutoReturnSync && activeReturnToSecId) {
+      const originIdx = SECTIONS.findIndex((s) => s.id === activeReturnToSecId);
       if (originIdx >= 0) {
         const originSec = SECTIONS[originIdx];
+        const latestAgentMsg = [...messages].reverse().find((m) => m.sender === 'agent');
+        const syncContext = stripAgentChoicesTag(latestAgentMsg?.text || '').trim().slice(0, 6000);
+        const syncSummary = `Đã cập nhật xong ${sec.num} (${sec.title}) theo thống nhất. Hãy đồng bộ lại ${originSec.num} (${originSec.title}) cho khớp hoàn toàn với ${sec.num} mới.`;
+        const fullSyncMsg = syncContext
+          ? `${syncSummary}\n\n[Ngữ cảnh cần đồng bộ từ ${sec.num} (${sec.title})]:\n${syncContext}`
+          : syncSummary;
         setTimeout(async () => {
           await selectSection(originIdx);
-          chatInput.value = `Đã cập nhật xong ${sec.num} (${sec.title}) theo thống nhất. Hãy đồng bộ lại ${originSec.num} (${originSec.title}) cho khớp hoàn toàn với ${sec.num} mới.`;
+          chatInput.value = fullSyncMsg;
           void handleSendWithAction(null, { fromChoiceCard: true });
         }, 0);
       }

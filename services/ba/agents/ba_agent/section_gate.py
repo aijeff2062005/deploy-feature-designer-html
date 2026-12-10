@@ -25,17 +25,17 @@ SECTION_FLAG_KEYS: dict[str, str] = {
 # Warning-only flags that never block section completion.
 WARNING_FLAGS: dict[str, frozenset[str]] = {
     "fd": frozenset({"FD-F4"}),
-    "br": frozenset({"BR-F2", "BR-F3", "BR-F5"}),
-    "wf": frozenset({"WF-F3", "WF-F5"}),
-    "uc": frozenset({"UC-F4", "UC-F6"}),
+    "br": frozenset({"BR-F2", "BR-F5"}),
+    "wf": frozenset({"WF-F3"}),
+    "uc": frozenset({"UC-F4"}),
 }
 
 # Every blocker must be present and non-blocking. Missing == incomplete.
 REQUIRED_BLOCKERS: dict[str, frozenset[str]] = {
     "fd": frozenset({"FD-F1", "FD-F2", "FD-F3", "FD-F5", "FD-F6"}),
-    "br": frozenset({"BR-F1", "BR-F4"}),
-    "wf": frozenset({"WF-F1", "WF-F2", "WF-F4", "WF-F6", "WF-F7"}),
-    "uc": frozenset({"UC-F1", "UC-F2", "UC-F3", "UC-F5", "UC-F7", "UC-F8"}),
+    "br": frozenset({"BR-F1", "BR-F3", "BR-F4"}),
+    "wf": frozenset({"WF-F1", "WF-F2", "WF-F4", "WF-F5", "WF-F6", "WF-F7"}),
+    "uc": frozenset({"UC-F1", "UC-F2", "UC-F3", "UC-F5", "UC-F6", "UC-F7", "UC-F8"}),
 }
 
 

@@ -840,8 +840,8 @@ def test_router_redirects_explicit_cross_section_fix_comment() -> None:
             },
             "flags": {
                 "fd": {"FD-F1": {"status": "PASS"}, "FD-F2": {"status": "PASS"}, "FD-F3": {"status": "PASS"}, "FD-F5": {"status": "PASS"}, "FD-F6": {"status": "PASS"}},
-                "br": {"BR-F1": {"status": "PASS"}, "BR-F4": {"status": "PASS"}},
-                "wf": {"WF-F1": {"status": "PASS"}, "WF-F2": {"status": "PASS"}, "WF-F4": {"status": "PASS"}, "WF-F6": {"status": "PASS"}, "WF-F7": {"status": "PASS"}},
+                "br": {"BR-F1": {"status": "PASS"}, "BR-F3": {"status": "PASS"}, "BR-F4": {"status": "PASS"}},
+                "wf": {"WF-F1": {"status": "PASS"}, "WF-F2": {"status": "PASS"}, "WF-F4": {"status": "PASS"}, "WF-F5": {"status": "PASS"}, "WF-F6": {"status": "PASS"}, "WF-F7": {"status": "PASS"}},
             },
         },
         user_content=types.Content(
@@ -1007,3 +1007,335 @@ def test_ensure_confirmation_choice_card_ignores_open_edit_invitation() -> None:
     assert "AGENT_CHOICES_JSON" not in sanitize_agent_choice_cards(
         stale_saved, active_section="feature_definition"
     )
+
+
+def test_should_skip_extractor_for_suggestion_requests() -> None:
+    from agents.sub_graph.shared.context_trim import should_skip_extractor_for_question
+
+    assert should_skip_extractor_for_question(
+        "gợi ý các br cho tôi từ các dữ kiện có sẵn, thiếu gì thì hỏi tôi"
+    ) is True
+    assert should_skip_extractor_for_question("đề xuất giúp tôi vài business rules") is True
+    assert should_skip_extractor_for_question("suggest some rules") is True
+
+    assert should_skip_extractor_for_question("đồng ý với các gợi ý trên, thêm vào danh sách") is False
+    assert should_skip_extractor_for_question("Tôi chọn các phương án sau:\n- Bổ sung BR 1") is False
+    assert should_skip_extractor_for_question("Bổ sung quy tắc: OTP hết hạn sau 5 phút") is False
+
+
+def test_br_callbacks_inject_workflow_context_when_present() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.sub_graph.business_rules.nodes.discussion.callback import br_discussion_inject_callback
+    from agents.sub_graph.business_rules.nodes.extractor.callback import br_extractor_inject_callback
+
+    ctx = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {"goal": "Auth", "actors": ["User", "System"], "scope_in": ["Login"]},
+                "business_rules": [{"id": "BR-01", "statement": "OTP 5 phút", "source": "User"}],
+                "workflow": {
+                    "artifact_id": "SEC-03",
+                    "version": 1,
+                    "workflow_md_content": "## SEC-03: WORKFLOW\n| Step 1 | User | Login | BR-01 |",
+                },
+            },
+            "flags": {"br": {}},
+            "open_questions": [],
+            "assumptions": [],
+        },
+        user_content=types.Content(
+            role="user",
+            parts=[types.Part(text="Hãy đồng bộ lại SEC-02 cho khớp hoàn toàn với SEC-03 mới.")],
+        ),
+    )
+
+    ext_req = SimpleNamespace(
+        contents=[ctx.user_content],
+        config=types.GenerateContentConfig(),
+    )
+    ext_resp = asyncio.run(br_extractor_inject_callback(ctx, ext_req))
+    assert ext_resp is None
+    ext_injected = "\n".join(getattr(p, "text", "") or "" for c in ext_req.contents for p in (c.parts or []))
+    assert "=== WORKFLOW (context) ===" in ext_injected
+    assert "SEC-03: WORKFLOW" in ext_injected
+
+    disc_req = SimpleNamespace(
+        contents=[ctx.user_content],
+        config=types.GenerateContentConfig(),
+    )
+    asyncio.run(br_discussion_inject_callback(ctx, disc_req))
+    disc_injected = "\n".join(getattr(p, "text", "") or "" for c in disc_req.contents for p in (c.parts or []))
+    assert "=== WORKFLOW (context) ===" in disc_injected
+    assert "SEC-03: WORKFLOW" in disc_injected
+
+
+def test_apply_oq_artifact_update_allows_continuity_on_feature_definition() -> None:
+    import json
+    from types import SimpleNamespace
+    from agents.sub_graph.feature_definition.nodes.oq_asm_detector.callback import (
+        _apply_oq_artifact_update,
+    )
+
+    artifacts = {
+        "feature_definition": {
+            "goal": "Auth",
+            "actors": ["User", "System"],
+            "scope_in": ["Sign Up", "Sign In"],
+            "continuity": {"has_successor": True, "handoffs": []},
+        }
+    }
+    update = SimpleNamespace(
+        artifact_type="feature_definition",
+        artifact_id="feature_definition",
+        updated_value=json.dumps(
+            {
+                "continuity": {
+                    "has_successor": True,
+                    "handoffs": [
+                        {"branch_condition": "Sign Up", "workflow_end_state_id": "ES-01"},
+                        {"branch_condition": "Sign In", "workflow_end_state_id": "ES-02"},
+                    ],
+                }
+            },
+            ensure_ascii=False,
+        ),
+    )
+    assert _apply_oq_artifact_update(artifacts, update) is True
+    assert len(artifacts["feature_definition"]["continuity"]["handoffs"]) == 2
+
+
+def test_fd_callbacks_inject_workflow_context_when_present() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.sub_graph.feature_definition.nodes.discussion.callback import fd_discussion_inject_callback
+    from agents.sub_graph.feature_definition.nodes.extractor.callback import fd_extractor_inject_callback
+
+    ctx = SimpleNamespace(
+        state={
+            "feature_description": "Auth feature",
+            "artifacts": {
+                "feature_definition": {"goal": "Auth", "actors": ["User", "System"], "scope_in": ["Login"]},
+                "workflow": {
+                    "artifact_id": "SEC-03",
+                    "version": 1,
+                    "workflow_md_content": "## SEC-03: WORKFLOW\n| ES-01 | Sign Up |",
+                },
+            },
+            "flags": {"fd": {}},
+            "open_questions": [],
+            "assumptions": [],
+        },
+        user_content=types.Content(
+            role="user",
+            parts=[types.Part(text="Đồng bộ continuity từ SEC-03.")],
+        ),
+    )
+
+    ext_req = SimpleNamespace(
+        contents=[ctx.user_content],
+        config=types.GenerateContentConfig(),
+    )
+    ext_resp = asyncio.run(fd_extractor_inject_callback(ctx, ext_req))
+    assert ext_resp is None
+    ext_injected = "\n".join(getattr(p, "text", "") or "" for c in ext_req.contents for p in (c.parts or []))
+    assert "=== WORKFLOW (context) ===" in ext_injected
+    assert "ES-01" in ext_injected
+
+    disc_req = SimpleNamespace(
+        contents=[ctx.user_content],
+        config=types.GenerateContentConfig(),
+    )
+    asyncio.run(fd_discussion_inject_callback(ctx, disc_req))
+    disc_injected = "\n".join(getattr(p, "text", "") or "" for c in disc_req.contents for p in (c.parts or []))
+    assert "=== WORKFLOW (context) ===" in disc_injected
+    assert "ES-01" in disc_injected
+
+
+def test_oq_sync_report_after_deduplicates_per_turn() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.sub_graph.feature_definition.nodes.discussion.callback import oq_sync_report_after
+
+    ctx = SimpleNamespace(
+        agent_name="fd_discussion",
+        state={
+            "current_turn": 7,
+            "active_section": "feature_definition",
+            "sections_status": {"feature_definition": "completed"},
+            "_oq_sync_result": {
+                "turn": 7,
+                "errors": [],
+                "pending_oq_ids": [],
+                "updated_artifacts": [],
+                "review": {"failed_checks": [], "warnings": []},
+            },
+        },
+    )
+    resp = SimpleNamespace(
+        content=types.Content(
+            role="model",
+            parts=[
+                types.Part(
+                    text="Đã cập nhật xong.\n\n**Đồng bộ sau khi chốt Open Question:**\nBản cũ bị LLM lặp lại."
+                )
+            ],
+        )
+    )
+    asyncio.run(oq_sync_report_after(ctx, resp))
+    asyncio.run(oq_sync_report_after(ctx, resp))
+    out = resp.content.parts[0].text
+    assert out.count("**Đồng bộ sau khi chốt Open Question:**") == 1
+    assert "Bản cũ bị LLM lặp lại." not in out
+
+
+def test_parse_workflow_steps_supports_level4_headings_and_wf_f6() -> None:
+    from types import SimpleNamespace
+    from agents.sub_graph.workflow.nodes.flags_checker.logic import check_wf_flags_logic
+    from managers.control.bpmn import parse_workflow_steps
+
+    md = (
+        "## SEC-03: WORKFLOW\n\n"
+        "### WF-AUTH: Auth Flow\n\n"
+        "#### Main Flow\n"
+        "| Step | Actor | Action | BR | Gateway | Task Type |\n"
+        "|---|---|---|---|---|---|\n"
+        "| Step 1 | User | Sign Up | BR-01 | | userTask |\n"
+        "| Step 2 | System | Send OTP | BR-01 | | serviceTask |\n"
+        "| Step 3 | User | Verify OTP | BR-01 | | userTask |\n\n"
+        "#### End States\n"
+        "| ID | Source Step | Branch Condition | End State |\n"
+        "|---|---|---|---|\n"
+        "| ES-01 | Step 3 | Sign Up OK | Registered |\n"
+        "| ES-02 | Step 3 | Sign In OK | Logged in |\n"
+    )
+    parsed = parse_workflow_steps(md)
+    assert parsed["end_state_ids"] == ["ES-01", "ES-02"]
+    assert len(parsed["end_states"]) == 2
+
+    ctx = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {
+                    "actors": ["User", "System"],
+                    "continuity": {
+                        "has_successor": True,
+                        "handoffs": [
+                            {"branch_condition": "Sign Up OK", "workflow_end_state_id": "ES-01"},
+                            {"branch_condition": "Sign In OK", "workflow_end_state_id": "ES-02"},
+                        ],
+                    },
+                },
+                "business_rules": [{"id": "BR-01", "statement": "OTP 5m", "source": "User"}],
+                "workflow": {"workflow_md_content": md},
+            },
+            "flags": {"wf": {}},
+        }
+    )
+    flags = check_wf_flags_logic(ctx)
+    assert flags["WF-F6"]["status"] == "PASS"
+
+
+def test_loop_guard_detects_loop_reconciles_stale_flags_and_isolates_history() -> None:
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.sub_graph.shared.flag_helpers import content_hash
+    from agents.sub_graph.shared.loop_guard import (
+        check_and_reconcile_loop,
+        inject_reconcile_context_if_needed,
+    )
+
+    md = (
+        "## SEC-03: WORKFLOW\n\n"
+        "#### Main Flow\n"
+        "| Step | Actor | Action | BR | Gateway | Task Type |\n"
+        "|---|---|---|---|---|---|\n"
+        "| Step 1 | ACT-U | Sign Up | BR-01, BR-02 | | userTask |\n"
+        "| Step 2 | ACT-S | Send OTP | BR-01 | | serviceTask |\n"
+        "| Step 3 | ACT-U | Verify | BR-01 | | userTask |\n\n"
+        "#### Exception Flows\n"
+        "| ID | Source Step | Branch Condition | Handling | Target | BR |\n"
+        "|---|---|---|---|---|---|\n"
+        "| E-01 | Step 3 | Invalid | Retry | Step 1 | BR-02 |\n\n"
+        "#### End States\n"
+        "| ID | Source Step | Branch Condition | End State |\n"
+        "|---|---|---|---|\n"
+        "| ES-01 | Step 3 | OK | Done |\n"
+    )
+    rules = [
+        {"id": "BR-01", "statement": "OTP 5m", "source": "User"},
+        {"id": "BR-02", "statement": "Lock 30m", "source": "User"},
+    ]
+    fd = {
+        "goal": "Auth",
+        "actors": ["ACT-U", "ACT-S"],
+        "scope_in": ["Sign Up"],
+        "scope_out": ["Social"],
+        "continuity": {
+            "has_successor": True,
+            "handoffs": [{"branch_condition": "OK", "workflow_end_state_id": "ES-01"}],
+        },
+    }
+    state = {
+        "current_turn": 1,
+        "active_section": "workflow",
+        "artifacts": {
+            "feature_definition": fd,
+            "business_rules": rules,
+            "workflow": {"workflow_md_content": md},
+        },
+        "flags": {
+            "fd": {
+                "FD-F1": {"status": "PASS", "_hash": content_hash(fd["goal"])},
+                "FD-F2": {"status": "PASS"},
+                "FD-F3": {"status": "PASS"},
+                "FD-F5": {"status": "PASS", "_hash": content_hash({"in": fd["scope_in"], "out": fd["scope_out"]})},
+                "FD-F6": {"status": "PASS"},
+            },
+            "br": {
+                "BR-F1": {"status": "PASS"},
+                "BR-F3": {"status": "PASS", "_hash": content_hash(rules)},
+                "BR-F4": {"status": "PASS", "_hash": content_hash({"rules": rules, "scope_in": fd["scope_in"]})},
+            },
+            "wf": {
+                "WF-F1": {"status": "PASS"},
+                "WF-F2": {"status": "PASS", "_hash": content_hash({"wf": md, "scope_in": fd["scope_in"]})},
+                "WF-F4": {"status": "PASS", "_hash": content_hash({"wf": md, "actors": fd["actors"]})},
+                "WF-F5": {"status": "PASS"},
+                # Stale blocker from before FD handoffs were fixed
+                "WF-F6": {"status": "MISSING_VALUE"},
+                "WF-F7": {"status": "PASS"},
+            },
+        },
+        "sections_status": {},
+        "open_questions": [],
+    }
+
+    # Turn 1-2: build same_error_streak, Turn 3 triggers loop_detected & auto-reconcile
+    r1 = check_and_reconcile_loop(state, "workflow", "đồng ý cập nhật")
+    assert r1["active"] is False
+    state["current_turn"] = 2
+    r2 = check_and_reconcile_loop(state, "workflow", "xác nhận lưu")
+    assert r2["active"] is False
+    state["current_turn"] = 3
+    r3 = check_and_reconcile_loop(state, "workflow", "đồng bộ lại giúp tôi")
+    assert r3["active"] is True
+    assert r3["resolved_by_reconcile"] is True
+    assert state["flags"]["wf"]["WF-F6"]["status"] == "PASS"
+
+    ctx = SimpleNamespace(state=state)
+    req = SimpleNamespace(
+        contents=[
+            types.Content(role="model", parts=[types.Part(text="Lỗi kỹ thuật cũ lặp lại")]),
+            types.Content(role="user", parts=[types.Part(text="đồng bộ lại giúp tôi")]),
+        ],
+        config=types.GenerateContentConfig(),
+    )
+    assert inject_reconcile_context_if_needed(ctx, req) is True
+    joined = "\n".join(getattr(p, "text", "") or "" for c in req.contents for p in (c.parts or []))
+    assert "AUTO-RECONCILE MODE (LOOP BREAKER)" in joined
+    assert "đồng bộ lại giúp tôi" in joined
+    assert "Lỗi kỹ thuật cũ lặp lại" not in joined

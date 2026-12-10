@@ -171,7 +171,7 @@ async def uc_discussion_inject(
             "flag_id": fid,
             "status": info.get("status"),
             "required": fid
-            in {"UC-F1", "UC-F2", "UC-F3", "UC-F5", "UC-F7", "UC-F8"},
+            in {"UC-F1", "UC-F2", "UC-F3", "UC-F5", "UC-F6", "UC-F7", "UC-F8"},
             "message": info.get("detail") or info.get("name"),
         }
         for i, (fid, info) in enumerate(flags.items())
@@ -189,6 +189,9 @@ async def uc_discussion_inject(
         f"=== OPEN QUESTIONS ===\n{json.dumps(callback_context.state.get('open_questions', []), ensure_ascii=False)}\n\n"
         f"=== ASSUMPTIONS ===\n{json.dumps(callback_context.state.get('assumptions', []), ensure_ascii=False)}",
     )
+    from agents.sub_graph.shared.loop_guard import inject_reconcile_context_if_needed
+
+    inject_reconcile_context_if_needed(callback_context, llm_request)
 
 
 _uc_prompt = Path(__file__).resolve().parent / "nodes/flags_checker/prompt.md"

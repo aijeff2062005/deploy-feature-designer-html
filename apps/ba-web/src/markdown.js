@@ -43,6 +43,19 @@ export function formatChatMarkdown(text) {
     const line = lines[i].trimEnd();
     const trimmed = line.trim();
     if (!trimmed) {
+      let nextLine = '';
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim()) {
+          nextLine = lines[j];
+          break;
+        }
+      }
+      const nextTrimmed = nextLine.trim();
+      const nextIndent = (nextLine.match(/^ */) || [''])[0].length;
+      const nextIsList = /^[-*•◦▪▸]\s+/.test(nextTrimmed) || /^\d+[.)]\s+/.test(nextTrimmed);
+      if (listStack.length && nextIsList && nextIndent >= listStack[0].indent) {
+        continue;
+      }
       closeAllLists();
       continue;
     }
@@ -90,10 +103,12 @@ export function formatChatMarkdown(text) {
 
     const indent = (line.match(/^ */) || [''])[0].length;
     const ulMatch = trimmed.match(/^[-*•◦▪▸]\s+(.+)$/);
-    const olMatch = trimmed.match(/^\d+[.)]\s+(.+)$/);
+    const olMatch = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
     if (ulMatch || olMatch) {
       const tag = ulMatch ? 'ul' : 'ol';
-      const content = inline(ulMatch ? ulMatch[1] : olMatch[1]);
+      const olStart = olMatch ? Number.parseInt(olMatch[1], 10) : 1;
+      const content = inline(ulMatch ? ulMatch[1] : olMatch[2]);
+      const openListTag = (t, startNum) => (t === 'ol' && Number.isFinite(startNum) && startNum > 1 ? `<ol start="${startNum}">` : `<${t}>`);
       while (listStack.length && listStack[listStack.length - 1].indent > indent) {
         html.push(`</li></${listStack.pop().tag}>`);
       }
@@ -102,14 +117,14 @@ export function formatChatMarkdown(text) {
         html.push(`</li><li>${content}`);
       } else if (top && top.indent === indent) {
         listStack.pop();
-        html.push(`</li></${top.tag}><${tag}><li>${content}`);
+        html.push(`</li></${top.tag}>${openListTag(tag, olStart)}<li>${content}`);
         listStack.push({ indent, tag });
       } else if (top && indent > top.indent) {
-        html.push(`<${tag}><li>${content}`);
+        html.push(`${openListTag(tag, olStart)}<li>${content}`);
         listStack.push({ indent, tag });
       } else {
         closeAllLists();
-        html.push(`<${tag}><li>${content}`);
+        html.push(`${openListTag(tag, olStart)}<li>${content}`);
         listStack.push({ indent, tag });
       }
       continue;

@@ -168,6 +168,10 @@ async def ba_router_node(ctx: Context) -> str:
     """Route by ticket_type + active_section. Unimplemented paths go to stub/locked."""
     user_input = route_ba_turn(ctx)
     await _sync_explicit_oq_answers_before_section(ctx, user_input)
+    if ctx.route in {ROUTE_FD, ROUTE_BR, ROUTE_WF, ROUTE_UC}:
+        from agents.sub_graph.shared.loop_guard import check_and_reconcile_loop
+
+        check_and_reconcile_loop(ctx.state, ctx.state.get(STATE_ACTIVE_SECTION), user_input)
     return user_input
 
 

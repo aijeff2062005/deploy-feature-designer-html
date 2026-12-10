@@ -468,7 +468,7 @@ async def wf_flags_before(
     )
     insert_context(
         llm_request,
-        f"=== FEATURE DEFINITION (actors) ===\n{json.dumps(fd, ensure_ascii=False)}\n\n"
+        f"=== FEATURE DEFINITION ===\n{json.dumps(fd, ensure_ascii=False)}\n\n"
         f"=== WORKFLOW ===\n{json.dumps(wf, ensure_ascii=False)}\n\n"
         f"=== PENDING ===\n{json.dumps(pending, ensure_ascii=False)}",
     )
@@ -525,7 +525,7 @@ async def wf_discussion_inject(
             "priority": i + 1,
             "flag_id": fid,
             "status": info.get("status"),
-            "required": fid in {"WF-F1", "WF-F2", "WF-F4", "WF-F6", "WF-F7"},
+            "required": fid in {"WF-F1", "WF-F2", "WF-F4", "WF-F5", "WF-F6", "WF-F7"},
             "message": info.get("detail") or info.get("name"),
         }
         for i, (fid, info) in enumerate(flags.items())
@@ -554,6 +554,9 @@ async def wf_discussion_inject(
         f"=== OQ SYNC RESULT ===\n{json.dumps(callback_context.state.get('_oq_sync_result') or {}, ensure_ascii=False)}\n"
         f"=== EXPLICIT OQ ANSWER IDS THIS TURN ===\n{json.dumps(callback_context.state.get('_oq_user_explicit_answer_ids') or [], ensure_ascii=False)}",
     )
+    from agents.sub_graph.shared.loop_guard import inject_reconcile_context_if_needed
+
+    inject_reconcile_context_if_needed(callback_context, llm_request)
 
 
 _WF_CONN_TRANSLATIONS: tuple[tuple[re.Pattern[str], str], ...] = (

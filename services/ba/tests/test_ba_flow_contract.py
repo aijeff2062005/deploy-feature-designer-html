@@ -332,11 +332,11 @@ def test_br_f4_sticky_pass():
 
 
 def test_br_warnings_do_not_grant_or_fake_completion():
-    """BR completes on blockers F1+F4 PASS; warnings may stay open (2/5 PASS)."""
+    """BR completes on blockers F1+F3+F4 PASS; warnings F2/F5 may stay open."""
     warnings_open = {
         "BR-F1": {"status": "PASS"},
         "BR-F2": {"status": "WARNING"},
-        "BR-F3": {"status": "PENDING_SEMANTIC"},
+        "BR-F3": {"status": "PASS"},
         "BR-F4": {"status": "PASS"},
         "BR-F5": {"status": "PENDING_SEMANTIC"},
     }

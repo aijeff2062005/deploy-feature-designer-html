@@ -15,6 +15,7 @@ from agents.sub_graph.shared.context_trim import (
     empty_extractor_response,
     extract_latest_user_text,
     should_skip_extractor_for_question,
+    trim_workflow,
 )
 from callbacks.inject_context import insert_context
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
@@ -101,7 +102,9 @@ async def fd_extractor_inject_callback(
         )
 
     state = callback_context.state
-    artifacts = state.get("artifacts", {}).get("feature_definition", {})
+    all_artifacts = state.get("artifacts", {})
+    artifacts = all_artifacts.get("feature_definition", {})
+    wf = trim_workflow(all_artifacts.get("workflow", {}))
 
     current_data_str = json.dumps(
         {
@@ -116,6 +119,8 @@ async def fd_extractor_inject_callback(
     )
 
     context_text = f"=== CURRENT DATA OF feature_definition ===\n{current_data_str}"
+    if wf.get("workflow_md_content"):
+        context_text += f"\n=== WORKFLOW (context) ===\n{json.dumps(wf, ensure_ascii=False)}"
     context_text += (
         "\n=== USER-PROVIDED FEATURE BRIEF ===\n"
         + str(state.get("feature_description") or "(not provided)")

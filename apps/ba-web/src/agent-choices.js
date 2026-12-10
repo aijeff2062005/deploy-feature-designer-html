@@ -92,11 +92,13 @@ function isForbiddenChoiceItem(item, context = {}) {
   if (item.section && activeSection && item.section !== String(activeSection).trim().toLowerCase()) {
     return true;
   }
-  if (sectionCompleted && !hasFailedValidation && item.kind !== 'confirm_update') {
+  const opts = Array.isArray(item.options) ? item.options : [];
+  const isArtifactUpdateProposal =
+    opts.length > 0 && opts.some((o) => isUpdateChoice(o?.label) || isUpdateChoice(o?.value));
+  if (sectionCompleted && !hasFailedValidation && item.kind !== 'confirm_update' && !isArtifactUpdateProposal) {
     return true;
   }
   if (FORBIDDEN_CHOICE_TOPIC_RE.test(String(item.question || ''))) return true;
-  const opts = Array.isArray(item.options) ? item.options : [];
   if (
     opts.length > 0 &&
     opts.every((o) => FORBIDDEN_CHOICE_TOPIC_RE.test(`${o?.label || ''} ${o?.value || ''}`))

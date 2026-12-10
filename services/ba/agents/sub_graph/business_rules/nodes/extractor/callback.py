@@ -40,16 +40,17 @@ async def br_extractor_inject_callback(
         extract_latest_user_text,
         should_skip_extractor_for_question,
         trim_feature_definition,
+        trim_workflow,
     )
 
     user_text = extract_latest_user_text(callback_context, llm_request)
     if should_skip_extractor_for_question(user_text):
         return empty_extractor_response(BusinessRulesData().model_dump_json())
 
-    rules = callback_context.state.get("artifacts", {}).get("business_rules", [])
-    fd = trim_feature_definition(
-        callback_context.state.get("artifacts", {}).get("feature_definition", {})
-    )
+    artifacts = callback_context.state.get("artifacts", {})
+    rules = artifacts.get("business_rules", [])
+    fd = trim_feature_definition(artifacts.get("feature_definition", {}))
+    wf = trim_workflow(artifacts.get("workflow", {}))
     br_flags = callback_context.state.get("flags", {}).get("br", {})
     failed_br_flags = {
         k: v
@@ -62,6 +63,8 @@ async def br_extractor_inject_callback(
         f"=== CURRENT BUSINESS RULES ===\n"
         f"{json.dumps(rules, ensure_ascii=False)}"
     )
+    if wf.get("workflow_md_content"):
+        ctx += f"\n\n=== WORKFLOW (context) ===\n{json.dumps(wf, ensure_ascii=False)}"
     if failed_br_flags:
         ctx += f"\n\n=== FAILED BR FLAGS ===\n{json.dumps(failed_br_flags, ensure_ascii=False)}"
     insert_context(llm_request, ctx)

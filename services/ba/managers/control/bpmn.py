@@ -139,19 +139,19 @@ def _heading_section(content: str, heading: str) -> str | None:
         # "## Workflow End States" (optionally preceded by a section number).
         heading_name = rf"(?:Workflow\s+)?{heading_name}"
     pattern = re.compile(
-        rf"^#{{1,3}}\s*(?:\d+[.)]?\s*)?{heading_name}\b",
+        rf"^#{{1,6}}\s*(?:\d+[.)]?\s*)?{heading_name}\b",
         re.IGNORECASE,
     )
     for i, raw in enumerate(lines):
         if pattern.match(raw.strip()):
             start = i + 1
-            section_level = len(re.match(r"^#{1,3}", raw.strip()).group(0))
+            section_level = len(re.match(r"^#{1,6}", raw.strip()).group(0))
             break
     if start is None:
         return None
     end = len(lines)
     for j in range(start, len(lines)):
-        next_heading = re.match(r"^(#{1,3})\s+\S", lines[j].strip())
+        next_heading = re.match(r"^(#{1,6})\s+\S", lines[j].strip())
         # Keep lower-level headings (for example, "## Nhánh A") inside a
         # top-level Main Flow section. Only a peer or parent heading starts
         # the next section.
@@ -232,7 +232,7 @@ def _workflow_table_rows(section: str | None) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     for index, raw in enumerate(lines):
         line = raw.strip()
-        heading = re.match(r"^#{1,3}\s+(.+)$", line)
+        heading = re.match(r"^#{1,6}\s+(.+)$", line)
         if heading:
             group = _clean_cell(heading.group(1))
             continue
@@ -310,7 +310,7 @@ def _extract_first_step_table(content: str) -> str:
     lines = content.splitlines()
     for i, raw in enumerate(lines):
         stripped = raw.strip()
-        heading_match = re.match(r"^#{1,3}\s+(.+)$", stripped)
+        heading_match = re.match(r"^#{1,6}\s+(.+)$", stripped)
         if heading_match:
             if table_lines:
                 break
@@ -345,7 +345,7 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
     """
     content = str(workflow_md or "")
     main_section = _heading_section(content, "Main Flow")
-    has_section_headings = any(re.match(r"^#{1,3}\s+\S", line.strip()) for line in content.splitlines())
+    has_section_headings = any(re.match(r"^#{1,6}\s+\S", line.strip()) for line in content.splitlines())
     if main_section is not None:
         main = main_section
     elif has_section_headings:
@@ -360,7 +360,7 @@ def parse_workflow_steps(workflow_md: str) -> dict[str, Any]:
         line = raw.strip()
         if not line:
             continue
-        heading = re.match(r"^#{1,3}\s+(.+)$", line)
+        heading = re.match(r"^#{1,6}\s+(.+)$", line)
         if heading:
             title = _clean_cell(heading.group(1))
             if re.match(r"^(?:nhánh|branch|flow)\b", title, re.IGNORECASE):

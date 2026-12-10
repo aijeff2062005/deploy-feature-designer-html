@@ -27,6 +27,8 @@ def check_br_flags_logic(ctx) -> dict[str, Any]:
     existing = dict(ctx.state.get("flags", {}).get("br", {}))
     flags: dict[str, Any] = {}
     rules_hash = content_hash(rules)
+    fd_scope_in = ((ctx.state.get("artifacts") or {}).get("feature_definition") or {}).get("scope_in") or []
+    br_f4_hash = content_hash({"rules": rules, "scope_in": fd_scope_in}) if fd_scope_in else rules_hash
 
     # BR-F1: min 2 rules (blocker, code)
     if len(rules) < 2:
@@ -73,15 +75,15 @@ def check_br_flags_logic(ctx) -> dict[str, Any]:
         flags["BR-F4"] = flag_dict(
             4, "No contradiction", MISSING_VALUE, "Cần ≥2 rules trước."
         )
-    elif was_passed(existing, "BR-F4", current_hash=rules_hash):
-        flags["BR-F4"] = flag_dict(4, "No contradiction", PASS, content_hash_val=rules_hash)
+    elif was_passed(existing, "BR-F4", current_hash=br_f4_hash):
+        flags["BR-F4"] = flag_dict(4, "No contradiction", PASS, content_hash_val=br_f4_hash)
     else:
         flags["BR-F4"] = flag_dict(
             4,
             "No contradiction",
             PENDING_SEMANTIC,
-            "Cần kiểm tra mâu thuẫn ngữ nghĩa giữa các BR.",
-            content_hash_val=rules_hash,
+            "Cần kiểm tra mâu thuẫn ngữ nghĩa giữa các BR và với Feature Definition.scope_in.",
+            content_hash_val=br_f4_hash,
         )
 
     # BR-F5: true business rules (warning, semantic)

@@ -31,7 +31,10 @@ def check_wf_flags_logic(ctx) -> dict[str, Any]:
     parsed = parse_workflow_steps(content)
     steps = len(parsed.get("steps") or [])
     wf_hash = content_hash(content)
-    fd_actors = ((ctx.state.get("artifacts") or {}).get("feature_definition") or {}).get("actors") or []
+    fd_obj = (ctx.state.get("artifacts") or {}).get("feature_definition") or {}
+    fd_actors = fd_obj.get("actors") or []
+    fd_scope_in = fd_obj.get("scope_in") or []
+    wf_scope_hash = content_hash({"wf": content, "scope_in": fd_scope_in}) if fd_scope_in else wf_hash
     wf_actor_hash = content_hash({"wf": content, "actors": fd_actors})
 
     # WF-F1: Main flow ≥3 steps (blocker) — code count, sticky PASS
@@ -51,15 +54,15 @@ def check_wf_flags_logic(ctx) -> dict[str, Any]:
         flags["WF-F2"] = flag_dict(
             2, "End-to-end coverage", MISSING_VALUE, "Cần Main Flow đủ bước trước."
         )
-    elif was_passed(existing, "WF-F2", current_hash=wf_hash):
-        flags["WF-F2"] = flag_dict(2, "End-to-end coverage", PASS, content_hash_val=wf_hash)
+    elif was_passed(existing, "WF-F2", current_hash=wf_scope_hash):
+        flags["WF-F2"] = flag_dict(2, "End-to-end coverage", PASS, content_hash_val=wf_scope_hash)
     else:
         flags["WF-F2"] = flag_dict(
             2,
             "End-to-end coverage",
             PENDING_SEMANTIC,
-            "Cần xác nhận luồng liên tục từ trigger → End State.",
-            content_hash_val=wf_hash,
+            "Cần xác nhận luồng liên tục từ trigger → End State và bao phủ đủ các mục trong Feature Definition.scope_in.",
+            content_hash_val=wf_scope_hash,
         )
 
     # WF-F3: Exception flows (warning) — heuristic + optional sticky
@@ -233,15 +236,15 @@ def _main_flow_section(content: str) -> str:
     lines = content.splitlines()
     start = None
     for i, raw in enumerate(lines):
-        if re.match(r"^#{1,3}\s*main flow\b", raw.strip(), re.IGNORECASE):
+        if re.match(r"^#{1,6}\s*main flow\b", raw.strip(), re.IGNORECASE):
             start = i + 1
             break
     if start is None:
         return content
     end = len(lines)
     for j in range(start, len(lines)):
-        if re.match(r"^#{1,3}\s+\S", lines[j].strip()) and not re.match(
-            r"^#{1,3}\s*main flow\b", lines[j].strip(), re.IGNORECASE
+        if re.match(r"^#{1,6}\s+\S", lines[j].strip()) and not re.match(
+            r"^#{1,6}\s*main flow\b", lines[j].strip(), re.IGNORECASE
         ):
             end = j
             break

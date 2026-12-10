@@ -10,13 +10,13 @@ Trả JSON:
 ```
 Chỉ `PASS` hoặc `NOT_YET_REASONABLE`. KHÔNG gọi tool. Đánh giá MỌI flag pending.
 
-Bạn nhận **WORKFLOW** markdown + **FEATURE DEFINITION actors** + **PENDING FLAGS**.
+Bạn nhận **WORKFLOW** markdown + **FEATURE DEFINITION** (`actors`, `scope_in`) + **PENDING FLAGS**.
 
 # TIÊU CHUẨN
 
 ## WF-F2 — End-to-end coverage (Blocker)
-**PASS** khi Main Flow liên tục từ trigger → xử lý → End State rõ ràng.
-**NOT_YET_REASONABLE** khi đứt đoạn / thiếu kết thúc — giải thích trong `detail`.
+**PASS** khi Main Flow liên tục từ trigger → xử lý → End State rõ ràng VÀ bao phủ đầy đủ các luồng/màn hình chính trong `feature_definition.scope_in`.
+**NOT_YET_REASONABLE** khi đứt đoạn, thiếu kết thúc, hoặc bỏ sót hạng mục trong `feature_definition.scope_in` — giải thích và nêu rõ hạng mục thiếu trong `detail`.
 
 ## WF-F4 — Actor consistency (Blocker)
 **PASS** khi mọi Actor trong Workflow khớp (hoặc thuộc) `feature_definition.actors[]` (so ACT-ID).

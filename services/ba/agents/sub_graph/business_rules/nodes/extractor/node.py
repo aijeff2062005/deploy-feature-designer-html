@@ -19,6 +19,7 @@ def create_br_extractor_node():
             "Trích xuất business rules từ tin nhắn user theo chế độ DELTA. "
             "CHỈ trả về các rule được thêm mới hoặc sửa trong lượt này; KHÔNG lặp lại các rule cũ không đổi (backend tự merge theo id). "
             "Nếu user không thêm/sửa/xóa rule nào, trả `{\"business_rules\": [], \"remove_ids\": []}`. "
+            "Khi user chỉ yêu cầu gợi ý, đề xuất hoặc tư vấn mà chưa xác nhận thêm/lưu vào danh sách, PHẢI trả `{\"business_rules\": [], \"remove_ids\": []}`; không tự ý suy diễn và lưu rule từ Feature Definition. "
             "Khi user yêu cầu sửa lỗi cờ trong FAILED BR FLAGS (ví dụ technical constraint hoặc rule mơ hồ), "
             "hãy viết lại các rule liên quan và trả chúng trong `business_rules`. "
             "Khi user yêu cầu XÓA/BỎ các rule cụ thể (hoặc sửa lỗi Validation bằng cách bỏ rule không còn dùng), "
