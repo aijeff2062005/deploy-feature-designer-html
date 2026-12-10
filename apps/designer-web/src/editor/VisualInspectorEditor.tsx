@@ -471,7 +471,7 @@ export function VisualInspectorEditor({
     const [leftPanelWidth, setLeftPanelWidth] = useState(DEFAULT_LEFT_PANEL_WIDTH);
     const [rightPanelWidth, setRightPanelWidth] = useState(DEFAULT_RIGHT_PANEL_WIDTH);
     const [resizingPanel, setResizingPanel] = useState<"left" | "right" | null>(null);
-    const [leftTab, setLeftTab] = useState<"blocks" | "layers">("blocks");
+    const [leftTab, setLeftTab] = useState<"layers" | "blocks">("layers");
     const [inspectorTab, setInspectorTab] = useState<"style" | "ba">("style");
     const [borderSide, setBorderSide] = useState<"all" | "top" | "right" | "bottom" | "left">("all");
     const [showOutlines, setShowOutlines] = useState(true);
@@ -1359,14 +1359,6 @@ export function VisualInspectorEditor({
     const activeDisplay = selected ? selected.inlineStyles.display || selected.computedStyles.display || "" : "";
     const isFlexOrGrid = activeDisplay === "flex" || activeDisplay === "inline-flex" || activeDisplay === "grid";
     const isMediaOrDivider = selected ? selected.tag === "img" || selected.tag === "hr" || selected.tag === "svg" : false;
-    const hasContentFields = selected
-        ? selected.hasOnlyText ||
-          selected.tag === "img" ||
-          selected.tag === "input" ||
-          selected.tag === "textarea" ||
-          selected.tag === "a" ||
-          Boolean(selected.lucideIcon || selected.tag === "i")
-        : false;
     const borderWidthProp = borderSide === "all" ? "border-width" : `border-${borderSide}-width`;
     const borderColorProp = borderSide === "all" ? "border-color" : `border-${borderSide}-color`;
     const borderStyleProp = borderSide === "all" ? "border-style" : `border-${borderSide}-style`;
@@ -1422,10 +1414,10 @@ export function VisualInspectorEditor({
                     <button
                         type="button"
                         className={`canvas-tool ${leftPanelOpen ? "active" : ""}`}
-                        title="Hiện/ẩn bảng Khối & Lớp bên trái"
+                        title="Hiện/ẩn bảng Lớp & Khối bên trái"
                         onClick={() => setLeftPanelOpen((v) => !v)}
                     >
-                        <PanelLeft size={14} /> Khối &amp; Lớp
+                        <PanelLeft size={14} /> Lớp &amp; Khối
                     </button>
                     <button
                         type="button"
@@ -1549,18 +1541,9 @@ export function VisualInspectorEditor({
                         <aside
                             className="vi-left-panel"
                             style={{ width: leftPanelWidth }}
-                            aria-label="Bảng Khối và Lớp"
+                            aria-label="Bảng Lớp và Khối"
                         >
                         <div className="vi-panel-tabs" role="tablist">
-                            <button
-                                type="button"
-                                role="tab"
-                                aria-selected={leftTab === "blocks"}
-                                className={leftTab === "blocks" ? "active" : ""}
-                                onClick={() => setLeftTab("blocks")}
-                            >
-                                Khối (Blocks)
-                            </button>
                             <button
                                 type="button"
                                 role="tab"
@@ -1569,6 +1552,15 @@ export function VisualInspectorEditor({
                                 onClick={() => setLeftTab("layers")}
                             >
                                 Lớp
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={leftTab === "blocks"}
+                                className={leftTab === "blocks" ? "active" : ""}
+                                onClick={() => setLeftTab("blocks")}
+                            >
+                                Khối (Blocks)
                             </button>
                         </div>
 
@@ -2045,149 +2037,115 @@ export function VisualInspectorEditor({
                                     </div>
 
                                     <CollapsibleCard
-                                        title="Nội dung & Thuộc tính"
-                                        defaultOpen={hasContentFields}
+                                        title="Vị trí (Position)"
+                                        defaultOpen={Boolean(selected.inlineStyles.position)}
                                         autoOpenKey={selected.veId}
                                     >
-                                        {selected.hasOnlyText && (
+                                        <div className="vi-field-row">
                                             <div className="vi-field">
-                                                <label className="vi-label">Nội dung chữ (hoặc nhấp đúp trên màn hình)</label>
-                                                <textarea
-                                                    className="vi-textarea"
-                                                    value={selected.directText}
-                                                    onChange={(e) => updateTextContent(e.target.value)}
-                                                />
+                                                <span className="vi-label">Kiểu vị trí</span>
+                                                <select
+                                                    className="vi-select"
+                                                    value={selected.inlineStyles.position || ""}
+                                                    onChange={(e) => updateStyleProp("position", e.target.value)}
+                                                >
+                                                    <option value="">Mặc định</option>
+                                                    <option value="relative">relative</option>
+                                                    <option value="absolute">absolute</option>
+                                                    <option value="sticky">sticky</option>
+                                                    <option value="fixed">fixed</option>
+                                                </select>
                                             </div>
-                                        )}
-                                        {(selected.tag === "input" || selected.tag === "textarea") && (
                                             <div className="vi-field">
-                                                <label className="vi-label">Placeholder</label>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
-                                                    value={selected.placeholder}
-                                                    onChange={(e) => updateAttribute("placeholder", e.target.value)}
-                                                />
-                                            </div>
-                                        )}
-                                        {selected.tag === "a" && (
-                                            <div className="vi-field">
-                                                <label className="vi-label">Liên kết (href)</label>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
-                                                    value={selected.href}
-                                                    onChange={(e) => updateAttribute("href", e.target.value)}
-                                                />
-                                            </div>
-                                        )}
-                                        {selected.tag === "img" && (
-                                            <>
-                                                <div className="vi-field">
-                                                    <label className="vi-label">Nguồn ảnh (src)</label>
+                                                <span className="vi-label">Z-Index / Tràn</span>
+                                                <div className="vi-field-row" style={{ gap: 4 }}>
                                                     <input
                                                         type="text"
                                                         className="vi-input"
-                                                        value={selected.src}
-                                                        onChange={(e) => updateAttribute("src", e.target.value)}
+                                                        placeholder="z: auto"
+                                                        value={selected.inlineStyles["z-index"] || ""}
+                                                        onChange={(e) => updateStyleProp("z-index", e.target.value)}
                                                     />
-                                                </div>
-                                                <label className="canvas-tool" style={{ justifyContent: "center", cursor: "pointer" }}>
-                                                    <Upload size={13} /> Tải ảnh từ máy
-                                                    <input
-                                                        type="file"
-                                                        accept="image/*"
-                                                        style={{ display: "none" }}
-                                                        onChange={(e) => {
-                                                            const file = e.target.files?.[0];
-                                                            if (!file) return;
-                                                            const reader = new FileReader();
-                                                            reader.onload = () => {
-                                                                if (typeof reader.result === "string") {
-                                                                    updateAttribute("src", reader.result);
-                                                                }
-                                                            };
-                                                            reader.readAsDataURL(file);
-                                                        }}
-                                                    />
-                                                </label>
-                                            </>
-                                        )}
-                                        {(selected.lucideIcon || selected.tag === "i") && (
-                                            <div className="vi-field">
-                                                <label className="vi-label">Biểu tượng Lucide (data-lucide)</label>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
-                                                    placeholder="vd: sparkles, home, bell"
-                                                    value={selected.lucideIcon}
-                                                    onChange={(e) => updateAttribute("data-lucide", e.target.value)}
-                                                />
-                                                <div className="vi-layer-search-wrap" style={{ marginTop: 4, marginBottom: 4 }}>
-                                                    <Search size={12} className="vi-layer-search-icon" />
-                                                    <input
-                                                        type="text"
-                                                        className="vi-layer-search-input"
-                                                        placeholder="Tìm icon nhanh…"
-                                                        aria-label="Tìm icon Lucide"
-                                                        value={iconSearch}
-                                                        onChange={(e) => setIconSearch(e.target.value)}
-                                                    />
-                                                </div>
-                                                <div className="vi-icon-picker-grid">
-                                                    {filteredIcons.map((item) => (
-                                                        <button
-                                                            key={item.name}
-                                                            type="button"
-                                                            className={`vi-icon-chip ${selected.lucideIcon === item.name ? "active" : ""}`}
-                                                            title={`${item.label} (${item.name})`}
-                                                            onClick={() => updateAttribute("data-lucide", item.name)}
-                                                        >
-                                                            {item.name}
-                                                        </button>
-                                                    ))}
+                                                    <select
+                                                        className="vi-select"
+                                                        aria-label="Overflow"
+                                                        value={selected.inlineStyles.overflow || ""}
+                                                        onChange={(e) => updateStyleProp("overflow", e.target.value)}
+                                                    >
+                                                        <option value="">Mặc định</option>
+                                                        <option value="hidden">hidden</option>
+                                                        <option value="auto">auto</option>
+                                                        <option value="visible">visible</option>
+                                                    </select>
                                                 </div>
                                             </div>
-                                        )}
-                                        {(screens?.length || selected.dataGoto) && (
-                                            <div className="vi-field">
-                                                <label className="vi-label">Điều hướng khi bấm (data-goto)</label>
-                                                <select
-                                                    className="vi-select"
-                                                    value={selected.dataGoto}
-                                                    onChange={(e) => updateAttribute("data-goto", e.target.value)}
-                                                >
-                                                    <option value="">Không điều hướng</option>
-                                                    {selected.dataGoto &&
-                                                        !(screens ?? []).some((s) => s.id === selected.dataGoto) && (
-                                                            <option value={selected.dataGoto}>{selected.dataGoto}</option>
-                                                        )}
-                                                    {(screens ?? []).map((s, idx) => (
-                                                        <option key={s.id} value={s.id}>
-                                                            #{idx + 1} {s.name}
-                                                            {s.id === screen.id ? " (màn hiện tại)" : ""}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </div>
-                                        )}
-                                        <div className="vi-field">
-                                            <label className="vi-label">HTML ID</label>
-                                            <input
-                                                type="text"
-                                                className="vi-input"
-                                                placeholder="vd: btn-submit"
-                                                value={selected.idAttr}
-                                                onChange={(e) => updateAttribute("id", e.target.value)}
-                                            />
                                         </div>
                                     </CollapsibleCard>
 
                                     <CollapsibleCard
-                                        title="Bố cục (Auto Layout)"
-                                        defaultOpen={isFlexOrGrid}
+                                        title="Bố cục (Layout)"
+                                        defaultOpen={isFlexOrGrid || isMediaOrDivider}
                                         autoOpenKey={selected.veId}
                                     >
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <div className="vi-label-row">
+                                                    <span className="vi-label">Rộng</span>
+                                                    <div className="vi-size-pills">
+                                                        {[
+                                                            { label: "Fill", val: "100%" },
+                                                            { label: "Hug", val: "fit-content" },
+                                                            { label: "Auto", val: "" },
+                                                        ].map((opt) => (
+                                                            <button
+                                                                key={opt.label}
+                                                                type="button"
+                                                                className={`vi-size-pill ${(selected.inlineStyles.width || "") === opt.val && opt.val !== "" ? "active" : ""}`}
+                                                                onClick={() => updateStyleProp("width", opt.val)}
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                                <ScrubNumberInput
+                                                    prefix="W"
+                                                    placeholder={selected.computedStyles.width || "auto"}
+                                                    value={selected.inlineStyles.width || ""}
+                                                    onChange={(val) => updateStyleProp("width", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "width", value: val })}
+                                                />
+                                            </div>
+                                            <div className="vi-field">
+                                                <div className="vi-label-row">
+                                                    <span className="vi-label">Cao</span>
+                                                    <div className="vi-size-pills">
+                                                        {[
+                                                            { label: "Fill", val: "100%" },
+                                                            { label: "Hug", val: "fit-content" },
+                                                            { label: "Auto", val: "" },
+                                                        ].map((opt) => (
+                                                            <button
+                                                                key={opt.label}
+                                                                type="button"
+                                                                className={`vi-size-pill ${(selected.inlineStyles.height || "") === opt.val && opt.val !== "" ? "active" : ""}`}
+                                                                onClick={() => updateStyleProp("height", opt.val)}
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                                <ScrubNumberInput
+                                                    prefix="H"
+                                                    placeholder={selected.computedStyles.height || "auto"}
+                                                    value={selected.inlineStyles.height || ""}
+                                                    onChange={(val) => updateStyleProp("height", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "height", value: val })}
+                                                />
+                                            </div>
+                                        </div>
+
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Kiểu hiển thị (Display)</span>
@@ -2332,6 +2290,131 @@ export function VisualInspectorEditor({
                                                 </div>
                                             </div>
                                         </div>
+
+                                        <div className="vi-box-model">
+                                            <div className="vi-box-margin">
+                                                <span className="vi-box-tag">MARGIN</span>
+                                                <input
+                                                    type="text"
+                                                    className="vi-box-input top"
+                                                    title="margin-top"
+                                                    placeholder={selected.computedStyles.marginTop || "0"}
+                                                    value={selected.inlineStyles["margin-top"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-top", e.target.value)}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-box-input right"
+                                                    title="margin-right"
+                                                    placeholder={selected.computedStyles.marginRight || "0"}
+                                                    value={selected.inlineStyles["margin-right"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-right", e.target.value)}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-box-input bottom"
+                                                    title="margin-bottom"
+                                                    placeholder={selected.computedStyles.marginBottom || "0"}
+                                                    value={selected.inlineStyles["margin-bottom"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-bottom", e.target.value)}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-box-input left"
+                                                    title="margin-left"
+                                                    placeholder={selected.computedStyles.marginLeft || "0"}
+                                                    value={selected.inlineStyles["margin-left"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-left", e.target.value)}
+                                                />
+                                                <div className="vi-box-padding">
+                                                    <span className="vi-box-tag">PADDING</span>
+                                                    <input
+                                                        type="text"
+                                                        className="vi-box-input top"
+                                                        title="padding-top"
+                                                        placeholder={selected.computedStyles.paddingTop || "0"}
+                                                        value={selected.inlineStyles["padding-top"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-top", e.target.value)}
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        className="vi-box-input right"
+                                                        title="padding-right"
+                                                        placeholder={selected.computedStyles.paddingRight || "0"}
+                                                        value={selected.inlineStyles["padding-right"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-right", e.target.value)}
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        className="vi-box-input bottom"
+                                                        title="padding-bottom"
+                                                        placeholder={selected.computedStyles.paddingBottom || "0"}
+                                                        value={selected.inlineStyles["padding-bottom"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-bottom", e.target.value)}
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        className="vi-box-input left"
+                                                        title="padding-left"
+                                                        placeholder={selected.computedStyles.paddingLeft || "0"}
+                                                        value={selected.inlineStyles["padding-left"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-left", e.target.value)}
+                                                    />
+                                                    <div className="vi-box-core">Nội dung</div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </CollapsibleCard>
+
+                                    <CollapsibleCard title="Hiển thị (Appearance)" defaultOpen={false} autoOpenKey={selected.veId}>
+                                        <div className="vi-field-row">
+                                            <div className="vi-field">
+                                                <span className="vi-label">Độ mờ ({selected.inlineStyles.opacity || selected.computedStyles.opacity || "1"})</span>
+                                                <input
+                                                    type="range"
+                                                    min="0"
+                                                    max="1"
+                                                    step="0.05"
+                                                    value={Number(selected.inlineStyles.opacity ?? selected.computedStyles.opacity ?? 1)}
+                                                    onChange={(e) => updateStyleProp("opacity", e.target.value)}
+                                                />
+                                            </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Bo góc (Radius)</span>
+                                                <ScrubNumberInput
+                                                    prefix="R"
+                                                    placeholder={selected.computedStyles.borderRadius || "12px"}
+                                                    value={selected.inlineStyles["border-radius"] || ""}
+                                                    onChange={(val) => updateStyleProp("border-radius", val)}
+                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "border-radius", value: val })}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="vi-token-chips">
+                                            {themeTokens.radii.map((tok) => {
+                                                const val = `var(${tok.cssVar})`;
+                                                const active = selected.inlineStyles["border-radius"] === val;
+                                                return (
+                                                    <button
+                                                        key={tok.cssVar}
+                                                        type="button"
+                                                        className={`vi-token-chip ${active ? "active" : ""}`}
+                                                        title={`${tok.cssVar}: ${tok.value}`}
+                                                        onClick={() => updateStyleProp("border-radius", val)}
+                                                    >
+                                                        {tok.name}
+                                                    </button>
+                                                );
+                                            })}
+                                            <button
+                                                type="button"
+                                                className={`vi-token-chip ${selected.inlineStyles["border-radius"] === "9999px" ? "active" : ""}`}
+                                                title="Bo tròn viên thuốc (9999px)"
+                                                onClick={() => updateStyleProp("border-radius", "9999px")}
+                                            >
+                                                pill
+                                            </button>
+                                        </div>
                                     </CollapsibleCard>
 
                                     <CollapsibleCard
@@ -2339,6 +2422,16 @@ export function VisualInspectorEditor({
                                         defaultOpen={selected.hasOnlyText && !isMediaOrDivider}
                                         autoOpenKey={selected.veId}
                                     >
+                                        {selected.hasOnlyText && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Nội dung chữ (hoặc nhấp đúp trên màn hình)</label>
+                                                <textarea
+                                                    className="vi-textarea"
+                                                    value={selected.directText}
+                                                    onChange={(e) => updateTextContent(e.target.value)}
+                                                />
+                                            </div>
+                                        )}
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Màu chữ</span>
@@ -2431,8 +2524,8 @@ export function VisualInspectorEditor({
                                     </CollapsibleCard>
 
                                     <CollapsibleCard
-                                        title="Nền (Background)"
-                                        defaultOpen={!isMediaOrDivider}
+                                        title="Nền (Fill)"
+                                        defaultOpen={!isMediaOrDivider || selected.tag === "img" || Boolean(selected.lucideIcon || selected.tag === "i")}
                                         autoOpenKey={selected.veId}
                                     >
                                         <div className="vi-field">
@@ -2467,188 +2560,77 @@ export function VisualInspectorEditor({
                                                 onPick={(val) => updateStyleProp("background-color", val)}
                                             />
                                         </div>
-                                    </CollapsibleCard>
-
-                                    <CollapsibleCard
-                                        title="Kích thước & Khoảng cách"
-                                        defaultOpen={isMediaOrDivider}
-                                        autoOpenKey={selected.veId}
-                                    >
-                                        <div className="vi-field-row">
-                                            <div className="vi-field">
-                                                <div className="vi-label-row">
-                                                    <span className="vi-label">Rộng</span>
-                                                    <div className="vi-size-pills">
-                                                        {[
-                                                            { label: "Fill", val: "100%" },
-                                                            { label: "Hug", val: "fit-content" },
-                                                            { label: "Auto", val: "" },
-                                                        ].map((opt) => (
-                                                            <button
-                                                                key={opt.label}
-                                                                type="button"
-                                                                className={`vi-size-pill ${(selected.inlineStyles.width || "") === opt.val && opt.val !== "" ? "active" : ""}`}
-                                                                onClick={() => updateStyleProp("width", opt.val)}
-                                                            >
-                                                                {opt.label}
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                                <ScrubNumberInput
-                                                    prefix="W"
-                                                    placeholder={selected.computedStyles.width || "auto"}
-                                                    value={selected.inlineStyles.width || ""}
-                                                    onChange={(val) => updateStyleProp("width", val)}
-                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "width", value: val })}
-                                                />
-                                            </div>
-                                            <div className="vi-field">
-                                                <div className="vi-label-row">
-                                                    <span className="vi-label">Cao</span>
-                                                    <div className="vi-size-pills">
-                                                        {[
-                                                            { label: "Fill", val: "100%" },
-                                                            { label: "Hug", val: "fit-content" },
-                                                            { label: "Auto", val: "" },
-                                                        ].map((opt) => (
-                                                            <button
-                                                                key={opt.label}
-                                                                type="button"
-                                                                className={`vi-size-pill ${(selected.inlineStyles.height || "") === opt.val && opt.val !== "" ? "active" : ""}`}
-                                                                onClick={() => updateStyleProp("height", opt.val)}
-                                                            >
-                                                                {opt.label}
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                                <ScrubNumberInput
-                                                    prefix="H"
-                                                    placeholder={selected.computedStyles.height || "auto"}
-                                                    value={selected.inlineStyles.height || ""}
-                                                    onChange={(val) => updateStyleProp("height", val)}
-                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "height", value: val })}
-                                                />
-                                            </div>
-                                        </div>
-
-                                        <div className="vi-field-row">
-                                            <div className="vi-field">
-                                                <span className="vi-label">Vị trí (Position)</span>
-                                                <select
-                                                    className="vi-select"
-                                                    value={selected.inlineStyles.position || ""}
-                                                    onChange={(e) => updateStyleProp("position", e.target.value)}
-                                                >
-                                                    <option value="">Mặc định</option>
-                                                    <option value="relative">relative</option>
-                                                    <option value="absolute">absolute</option>
-                                                    <option value="sticky">sticky</option>
-                                                    <option value="fixed">fixed</option>
-                                                </select>
-                                            </div>
-                                            <div className="vi-field">
-                                                <span className="vi-label">Z-Index / Overflow</span>
-                                                <div className="vi-field-row" style={{ gap: 4 }}>
+                                        {selected.tag === "img" && (
+                                            <>
+                                                <div className="vi-field">
+                                                    <label className="vi-label">Nguồn ảnh (src)</label>
                                                     <input
                                                         type="text"
                                                         className="vi-input"
-                                                        placeholder="z: auto"
-                                                        value={selected.inlineStyles["z-index"] || ""}
-                                                        onChange={(e) => updateStyleProp("z-index", e.target.value)}
+                                                        value={selected.src}
+                                                        onChange={(e) => updateAttribute("src", e.target.value)}
                                                     />
-                                                    <select
-                                                        className="vi-select"
-                                                        aria-label="Overflow"
-                                                        value={selected.inlineStyles.overflow || ""}
-                                                        onChange={(e) => updateStyleProp("overflow", e.target.value)}
-                                                    >
-                                                        <option value="">Tràn: Mặc định</option>
-                                                        <option value="hidden">hidden</option>
-                                                        <option value="auto">auto</option>
-                                                        <option value="visible">visible</option>
-                                                    </select>
+                                                </div>
+                                                <label className="canvas-tool" style={{ justifyContent: "center", cursor: "pointer" }}>
+                                                    <Upload size={13} /> Tải ảnh từ máy
+                                                    <input
+                                                        type="file"
+                                                        accept="image/*"
+                                                        style={{ display: "none" }}
+                                                        onChange={(e) => {
+                                                            const file = e.target.files?.[0];
+                                                            if (!file) return;
+                                                            const reader = new FileReader();
+                                                            reader.onload = () => {
+                                                                if (typeof reader.result === "string") {
+                                                                    updateAttribute("src", reader.result);
+                                                                }
+                                                            };
+                                                            reader.readAsDataURL(file);
+                                                        }}
+                                                    />
+                                                </label>
+                                            </>
+                                        )}
+                                        {(selected.lucideIcon || selected.tag === "i") && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Biểu tượng Lucide (data-lucide)</label>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    placeholder="vd: sparkles, home, bell"
+                                                    value={selected.lucideIcon}
+                                                    onChange={(e) => updateAttribute("data-lucide", e.target.value)}
+                                                />
+                                                <div className="vi-layer-search-wrap" style={{ marginTop: 4, marginBottom: 4 }}>
+                                                    <Search size={12} className="vi-layer-search-icon" />
+                                                    <input
+                                                        type="text"
+                                                        className="vi-layer-search-input"
+                                                        placeholder="Tìm icon nhanh…"
+                                                        aria-label="Tìm icon Lucide"
+                                                        value={iconSearch}
+                                                        onChange={(e) => setIconSearch(e.target.value)}
+                                                    />
+                                                </div>
+                                                <div className="vi-icon-picker-grid">
+                                                    {filteredIcons.map((item) => (
+                                                        <button
+                                                            key={item.name}
+                                                            type="button"
+                                                            className={`vi-icon-chip ${selected.lucideIcon === item.name ? "active" : ""}`}
+                                                            title={`${item.label} (${item.name})`}
+                                                            onClick={() => updateAttribute("data-lucide", item.name)}
+                                                        >
+                                                            {item.name}
+                                                        </button>
+                                                    ))}
                                                 </div>
                                             </div>
-                                        </div>
-
-                                        <div className="vi-box-model">
-                                            <div className="vi-box-margin">
-                                                <span className="vi-box-tag">MARGIN</span>
-                                                <input
-                                                    type="text"
-                                                    className="vi-box-input top"
-                                                    title="margin-top"
-                                                    placeholder={selected.computedStyles.marginTop || "0"}
-                                                    value={selected.inlineStyles["margin-top"] || ""}
-                                                    onChange={(e) => updateStyleProp("margin-top", e.target.value)}
-                                                />
-                                                <input
-                                                    type="text"
-                                                    className="vi-box-input right"
-                                                    title="margin-right"
-                                                    placeholder={selected.computedStyles.marginRight || "0"}
-                                                    value={selected.inlineStyles["margin-right"] || ""}
-                                                    onChange={(e) => updateStyleProp("margin-right", e.target.value)}
-                                                />
-                                                <input
-                                                    type="text"
-                                                    className="vi-box-input bottom"
-                                                    title="margin-bottom"
-                                                    placeholder={selected.computedStyles.marginBottom || "0"}
-                                                    value={selected.inlineStyles["margin-bottom"] || ""}
-                                                    onChange={(e) => updateStyleProp("margin-bottom", e.target.value)}
-                                                />
-                                                <input
-                                                    type="text"
-                                                    className="vi-box-input left"
-                                                    title="margin-left"
-                                                    placeholder={selected.computedStyles.marginLeft || "0"}
-                                                    value={selected.inlineStyles["margin-left"] || ""}
-                                                    onChange={(e) => updateStyleProp("margin-left", e.target.value)}
-                                                />
-                                                <div className="vi-box-padding">
-                                                    <span className="vi-box-tag">PADDING</span>
-                                                    <input
-                                                        type="text"
-                                                        className="vi-box-input top"
-                                                        title="padding-top"
-                                                        placeholder={selected.computedStyles.paddingTop || "0"}
-                                                        value={selected.inlineStyles["padding-top"] || ""}
-                                                        onChange={(e) => updateStyleProp("padding-top", e.target.value)}
-                                                    />
-                                                    <input
-                                                        type="text"
-                                                        className="vi-box-input right"
-                                                        title="padding-right"
-                                                        placeholder={selected.computedStyles.paddingRight || "0"}
-                                                        value={selected.inlineStyles["padding-right"] || ""}
-                                                        onChange={(e) => updateStyleProp("padding-right", e.target.value)}
-                                                    />
-                                                    <input
-                                                        type="text"
-                                                        className="vi-box-input bottom"
-                                                        title="padding-bottom"
-                                                        placeholder={selected.computedStyles.paddingBottom || "0"}
-                                                        value={selected.inlineStyles["padding-bottom"] || ""}
-                                                        onChange={(e) => updateStyleProp("padding-bottom", e.target.value)}
-                                                    />
-                                                    <input
-                                                        type="text"
-                                                        className="vi-box-input left"
-                                                        title="padding-left"
-                                                        placeholder={selected.computedStyles.paddingLeft || "0"}
-                                                        value={selected.inlineStyles["padding-left"] || ""}
-                                                        onChange={(e) => updateStyleProp("padding-left", e.target.value)}
-                                                    />
-                                                    <div className="vi-box-core">Nội dung</div>
-                                                </div>
-                                            </div>
-                                        </div>
+                                        )}
                                     </CollapsibleCard>
 
-                                    <CollapsibleCard title="Viền & Hiệu ứng" defaultOpen={false} autoOpenKey={selected.veId}>
+                                    <CollapsibleCard title="Viền (Stroke)" defaultOpen={false} autoOpenKey={selected.veId}>
                                         <div className="vi-field">
                                             <span className="vi-label">Cạnh viền đang chỉnh</span>
                                             <div className="vi-seg-group">
@@ -2664,60 +2646,21 @@ export function VisualInspectorEditor({
                                                 ))}
                                             </div>
                                         </div>
-                                        <div className="vi-field-row">
-                                            <div className="vi-field">
-                                                <span className="vi-label">Bo góc (Radius)</span>
-                                                <ScrubNumberInput
-                                                    prefix="R"
-                                                    placeholder={selected.computedStyles.borderRadius || "12px"}
-                                                    value={selected.inlineStyles["border-radius"] || ""}
-                                                    onChange={(val) => updateStyleProp("border-radius", val)}
-                                                    onScrubPreview={(val) => postToIframe("patch-style", { veId: selected.veId, prop: "border-radius", value: val })}
-                                                />
-                                            </div>
-                                            <div className="vi-field">
-                                                <span className="vi-label">Độ dày viền</span>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
-                                                    placeholder={selected.computedStyles.borderWidth || "1px"}
-                                                    value={selected.inlineStyles[borderWidthProp] || ""}
-                                                    onChange={(e) => {
-                                                        updateStyleProp(borderWidthProp, e.target.value);
-                                                        if (e.target.value.trim() && !selected.inlineStyles[borderStyleProp]) {
-                                                            updateStyleProp(borderStyleProp, "solid");
-                                                        }
-                                                    }}
-                                                />
-                                            </div>
+                                        <div className="vi-field">
+                                            <span className="vi-label">Độ dày viền</span>
+                                            <input
+                                                type="text"
+                                                className="vi-input"
+                                                placeholder={selected.computedStyles.borderWidth || "1px"}
+                                                value={selected.inlineStyles[borderWidthProp] || ""}
+                                                onChange={(e) => {
+                                                    updateStyleProp(borderWidthProp, e.target.value);
+                                                    if (e.target.value.trim() && !selected.inlineStyles[borderStyleProp]) {
+                                                        updateStyleProp(borderStyleProp, "solid");
+                                                    }
+                                                }}
+                                            />
                                         </div>
-
-                                        <div className="vi-token-chips">
-                                            {themeTokens.radii.map((tok) => {
-                                                const val = `var(${tok.cssVar})`;
-                                                const active = selected.inlineStyles["border-radius"] === val;
-                                                return (
-                                                    <button
-                                                        key={tok.cssVar}
-                                                        type="button"
-                                                        className={`vi-token-chip ${active ? "active" : ""}`}
-                                                        title={`${tok.cssVar}: ${tok.value}`}
-                                                        onClick={() => updateStyleProp("border-radius", val)}
-                                                    >
-                                                        {tok.name}
-                                                    </button>
-                                                );
-                                            })}
-                                            <button
-                                                type="button"
-                                                className={`vi-token-chip ${selected.inlineStyles["border-radius"] === "9999px" ? "active" : ""}`}
-                                                title="Bo tròn viên thuốc (9999px)"
-                                                onClick={() => updateStyleProp("border-radius", "9999px")}
-                                            >
-                                                pill
-                                            </button>
-                                        </div>
-
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Màu viền</span>
@@ -2763,19 +2706,10 @@ export function VisualInspectorEditor({
                                                 }}
                                             />
                                         </div>
+                                    </CollapsibleCard>
 
+                                    <CollapsibleCard title="Hiệu ứng (Effects)" defaultOpen={false} autoOpenKey={selected.veId}>
                                         <div className="vi-field-row">
-                                            <div className="vi-field">
-                                                <span className="vi-label">Độ mờ ({selected.inlineStyles.opacity || selected.computedStyles.opacity || "1"})</span>
-                                                <input
-                                                    type="range"
-                                                    min="0"
-                                                    max="1"
-                                                    step="0.05"
-                                                    value={Number(selected.inlineStyles.opacity ?? selected.computedStyles.opacity ?? 1)}
-                                                    onChange={(e) => updateStyleProp("opacity", e.target.value)}
-                                                />
-                                            </div>
                                             <div className="vi-field">
                                                 <span className="vi-label">Đổ bóng (Shadow)</span>
                                                 <select
@@ -2790,21 +2724,86 @@ export function VisualInspectorEditor({
                                                     ))}
                                                 </select>
                                             </div>
+                                            <div className="vi-field">
+                                                <span className="vi-label">Làm mờ nền (Blur)</span>
+                                                <select
+                                                    className="vi-select"
+                                                    value={selected.inlineStyles["backdrop-filter"] || ""}
+                                                    onChange={(e) => updateStyleProp("backdrop-filter", e.target.value)}
+                                                >
+                                                    {BLUR_PRESETS.map((p) => (
+                                                        <option key={p.label} value={p.value}>
+                                                            {p.label}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
                                         </div>
+                                    </CollapsibleCard>
 
+                                    <CollapsibleCard
+                                        title="Thuộc tính &amp; Prototype"
+                                        defaultOpen={
+                                            selected.tag === "input" ||
+                                            selected.tag === "textarea" ||
+                                            selected.tag === "a" ||
+                                            Boolean(selected.dataGoto)
+                                        }
+                                        autoOpenKey={selected.veId}
+                                    >
+                                        {(selected.tag === "input" || selected.tag === "textarea") && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Placeholder</label>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    value={selected.placeholder}
+                                                    onChange={(e) => updateAttribute("placeholder", e.target.value)}
+                                                />
+                                            </div>
+                                        )}
+                                        {selected.tag === "a" && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Liên kết (href)</label>
+                                                <input
+                                                    type="text"
+                                                    className="vi-input"
+                                                    value={selected.href}
+                                                    onChange={(e) => updateAttribute("href", e.target.value)}
+                                                />
+                                            </div>
+                                        )}
+                                        {(screens?.length || selected.dataGoto) && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Điều hướng khi bấm (data-goto)</label>
+                                                <select
+                                                    className="vi-select"
+                                                    value={selected.dataGoto}
+                                                    onChange={(e) => updateAttribute("data-goto", e.target.value)}
+                                                >
+                                                    <option value="">Không điều hướng</option>
+                                                    {selected.dataGoto &&
+                                                        !(screens ?? []).some((s) => s.id === selected.dataGoto) && (
+                                                            <option value={selected.dataGoto}>{selected.dataGoto}</option>
+                                                        )}
+                                                    {(screens ?? []).map((s, idx) => (
+                                                        <option key={s.id} value={s.id}>
+                                                            #{idx + 1} {s.name}
+                                                            {s.id === screen.id ? " (màn hiện tại)" : ""}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                        )}
                                         <div className="vi-field">
-                                            <span className="vi-label">Làm mờ nền (Backdrop Blur)</span>
-                                            <select
-                                                className="vi-select"
-                                                value={selected.inlineStyles["backdrop-filter"] || ""}
-                                                onChange={(e) => updateStyleProp("backdrop-filter", e.target.value)}
-                                            >
-                                                {BLUR_PRESETS.map((p) => (
-                                                    <option key={p.label} value={p.value}>
-                                                        {p.label}
-                                                    </option>
-                                                ))}
-                                            </select>
+                                            <label className="vi-label">HTML ID</label>
+                                            <input
+                                                type="text"
+                                                className="vi-input"
+                                                placeholder="vd: btn-submit"
+                                                value={selected.idAttr}
+                                                onChange={(e) => updateAttribute("id", e.target.value)}
+                                            />
                                         </div>
                                     </CollapsibleCard>
                                 </>
