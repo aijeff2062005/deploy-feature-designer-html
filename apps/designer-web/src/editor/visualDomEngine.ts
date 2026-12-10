@@ -26,6 +26,7 @@ export interface ElementSelectionPayload {
     src: string;
     alt: string;
     lucideIcon: string;
+    dataGoto: string;
     hidden: boolean;
     inlineStyles: Record<string, string>;
     computedStyles: Record<string, string>;

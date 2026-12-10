@@ -432,6 +432,7 @@ export const BRIDGE_SCRIPT_JS = `
       src: el.getAttribute("src") || "",
       alt: el.getAttribute("alt") || "",
       lucideIcon: el.getAttribute("data-lucide") || "",
+      dataGoto: el.getAttribute("data-goto") || "",
       hidden: el.hasAttribute("hidden") || el.style.display === "none",
       inlineStyles: inlineStyles,
       computedStyles: computedStyles,

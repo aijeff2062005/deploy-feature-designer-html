@@ -1259,3 +1259,56 @@
   border-color: var(--violet);
   color: #ffffff;
 }
+
+/* Phase 4: State Picker & Compare v1 Sub-Bar */
+.vi-state-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.vi-compare-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  flex-shrink: 0;
+  background: var(--bg-surface-raised);
+  border-bottom: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.22));
+  font-size: 12px;
+}
+
+.vi-compare-bar-info {
+  color: var(--text-muted);
+}
+
+.vi-compare-bar-info strong {
+  color: var(--text-primary);
+}
+
+.vi-compare-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vi-restore-confirm-btn {
+  height: 29px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: #d97706;
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vi-restore-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

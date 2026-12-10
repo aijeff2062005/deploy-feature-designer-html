@@ -16,6 +16,7 @@ import {
     Group,
     Hand,
     Image,
+    Layers,
     Lock,
     Minus,
     MousePointer2,
@@ -23,6 +24,7 @@ import {
     Plus,
     Redo2,
     Repeat,
+    RotateCcw,
     Save,
     Search,
     ShieldCheck,
@@ -378,6 +380,10 @@ export function VisualInspectorEditor({
     const [v1Height, setV1Height] = useState(MOBILE_BASE_HEIGHT);
     const [v1Loading, setV1Loading] = useState(false);
     const [v1Error, setV1Error] = useState("");
+    const [screenStates, setScreenStates] = useState<string[]>([]);
+    const [activeState, setActiveState] = useState("");
+    const [restoringV1, setRestoringV1] = useState(false);
+    const [confirmRestoreV1, setConfirmRestoreV1] = useState(false);
 
     const [canUndo, setCanUndo] = useState(false);
     const [canRedo, setCanRedo] = useState(false);
@@ -489,7 +495,18 @@ export function VisualInspectorEditor({
         setV1Height(MOBILE_BASE_HEIGHT);
         setV1Error("");
         setV1Version(INITIAL_SCREEN_VERSION);
+        setScreenStates([]);
+        setActiveState("");
+        setConfirmRestoreV1(false);
+        setRestoringV1(false);
     }, [sessionId, screen.id]);
+
+    useEffect(() => {
+        iframeRef.current?.contentWindow?.postMessage({ type: "designer:state", state: activeState }, "*");
+        if (compareV1) {
+            v1IframeRef.current?.contentWindow?.postMessage({ type: "designer:state", state: activeState }, "*");
+        }
+    }, [activeState, compareV1]);
 
     useEffect(() => {
         if (!compareV1) return;
@@ -856,7 +873,21 @@ export function VisualInspectorEditor({
     useEffect(() => {
         const onMessage = (event: MessageEvent) => {
             if (event.source !== iframeRef.current?.contentWindow) return;
-            const msg = event.data as { source?: string; type?: string; payload?: Record<string, unknown> };
+            const raw = event.data as {
+                source?: string;
+                type?: string;
+                states?: unknown[];
+                payload?: Record<string, unknown>;
+            };
+            if (raw?.source === "designer-screen" && raw.type === "ready") {
+                const nextStates = Array.isArray(raw.states) ? raw.states.map(String).filter(Boolean) : [];
+                setScreenStates(nextStates);
+                if (activeState && nextStates.includes(activeState)) {
+                    iframeRef.current?.contentWindow?.postMessage({ type: "designer:state", state: activeState }, "*");
+                }
+                return;
+            }
+            const msg = raw;
             if (!msg || msg.source !== "vi-bridge") return;
             const payload = msg.payload || {};
 
@@ -952,6 +983,7 @@ export function VisualInspectorEditor({
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
     }, [
+        activeState,
         constraints,
         handleDeleteSelected,
         handleDropMove,
@@ -1005,7 +1037,7 @@ export function VisualInspectorEditor({
     };
 
     const updateAttribute = (
-        attr: "id" | "placeholder" | "href" | "src" | "alt" | "data-lucide",
+        attr: "id" | "placeholder" | "href" | "src" | "alt" | "data-lucide" | "data-goto",
         value: string,
     ) => {
         const st = sourceStateRef.current;
@@ -1017,6 +1049,7 @@ export function VisualInspectorEditor({
             if (!prev) return prev;
             if (attr === "id") return { ...prev, idAttr: value };
             if (attr === "data-lucide") return { ...prev, lucideIcon: value };
+            if (attr === "data-goto") return { ...prev, dataGoto: value };
             return { ...prev, [attr]: value };
         });
         syncDerivedMeta(constraints, selected.veId);
@@ -1026,6 +1059,36 @@ export function VisualInspectorEditor({
             postToIframe("patch-attr", { veId: selected.veId, attr, value });
         }
     };
+
+    const handleRestoreV1 = useCallback(async () => {
+        if (restoringV1) return;
+        setRestoringV1(true);
+        setError("");
+        try {
+            const v1Screen = await api.getScreen(sessionId, screen.id, v1Version);
+            if (!sourceStateRef.current) return;
+            pushUndoSnapshot();
+            sourceStateRef.current = parseSourceHtml(v1Screen.html ?? "");
+            setSelected(null);
+            syncDerivedMeta(constraints, "");
+            reloadIframeFromSource("", 0);
+            setConfirmRestoreV1(false);
+            setNotice(`Đã khôi phục nội dung từ bản gốc v${v1Version} (nhấn Ctrl+Z để hoàn tác).`);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : `Không thể khôi phục về v${v1Version}.`);
+        } finally {
+            setRestoringV1(false);
+        }
+    }, [
+        constraints,
+        pushUndoSnapshot,
+        reloadIframeFromSource,
+        restoringV1,
+        screen.id,
+        sessionId,
+        syncDerivedMeta,
+        v1Version,
+    ]);
 
     const selectedDetails = useMemo(() => {
         if (!selected || !sourceStateRef.current) return null;
@@ -1206,10 +1269,31 @@ export function VisualInspectorEditor({
                         type="button"
                         className={`canvas-tool ${compareV1 ? "active" : ""}`}
                         title="So sánh song song với bản gốc đầu tiên (v1)"
-                        onClick={() => setCompareV1((v) => !v)}
+                        onClick={() => {
+                            setConfirmRestoreV1(false);
+                            setCompareV1((v) => !v);
+                        }}
                     >
                         <GitCompareArrows size={14} /> So sánh v{v1Version}
                     </button>
+                    {screenStates.length > 0 && (
+                        <div className="vi-state-picker" title="Chuyển trạng thái màn hình (data-state)">
+                            <Layers size={13} />
+                            <select
+                                className="vi-zoom-select"
+                                aria-label="Trạng thái màn hình"
+                                value={activeState}
+                                onChange={(e) => setActiveState(e.target.value)}
+                            >
+                                <option value="">Trạng thái: Mặc định</option>
+                                {screenStates.map((stName) => (
+                                    <option key={stName} value={stName}>
+                                        {stName}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
                 </div>
 
                 <div className="vi-editor-bar-group">
@@ -1243,6 +1327,55 @@ export function VisualInspectorEditor({
             {notice && (
                 <div style={{ padding: "7px 14px", background: "rgba(22,163,74,0.12)", color: "#16a34a", fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
                     <CheckCircle2 size={14} /> {notice}
+                </div>
+            )}
+            {compareV1 && (
+                <div className="vi-compare-bar">
+                    <span className="vi-compare-bar-info">
+                        So sánh trực tiếp: <strong>Bản gốc v{v1Version}</strong> ↔{" "}
+                        <strong>Đang chỉnh sửa v{screen.version}</strong>
+                    </span>
+                    <div className="vi-compare-bar-actions">
+                        {!confirmRestoreV1 ? (
+                            <button
+                                type="button"
+                                className="canvas-tool"
+                                disabled={restoringV1 || v1Loading}
+                                onClick={() => setConfirmRestoreV1(true)}
+                            >
+                                <RotateCcw size={13} /> Khôi phục về v{v1Version}
+                            </button>
+                        ) : (
+                            <>
+                                <button
+                                    type="button"
+                                    className="vi-restore-confirm-btn"
+                                    disabled={restoringV1}
+                                    onClick={() => void handleRestoreV1()}
+                                >
+                                    {restoringV1 ? "Đang khôi phục..." : `Xác nhận khôi phục v${v1Version}`}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="canvas-tool"
+                                    disabled={restoringV1}
+                                    onClick={() => setConfirmRestoreV1(false)}
+                                >
+                                    Hủy
+                                </button>
+                            </>
+                        )}
+                        <button
+                            type="button"
+                            className="canvas-tool"
+                            onClick={() => {
+                                setConfirmRestoreV1(false);
+                                setCompareV1(false);
+                            }}
+                        >
+                            Đóng so sánh
+                        </button>
+                    </div>
                 </div>
             )}
 
@@ -1807,6 +1940,28 @@ export function VisualInspectorEditor({
                                                         </button>
                                                     ))}
                                                 </div>
+                                            </div>
+                                        )}
+                                        {(screens?.length || selected.dataGoto) && (
+                                            <div className="vi-field">
+                                                <label className="vi-label">Điều hướng khi bấm (data-goto)</label>
+                                                <select
+                                                    className="vi-select"
+                                                    value={selected.dataGoto}
+                                                    onChange={(e) => updateAttribute("data-goto", e.target.value)}
+                                                >
+                                                    <option value="">Không điều hướng</option>
+                                                    {selected.dataGoto &&
+                                                        !(screens ?? []).some((s) => s.id === selected.dataGoto) && (
+                                                            <option value={selected.dataGoto}>{selected.dataGoto}</option>
+                                                        )}
+                                                    {(screens ?? []).map((s, idx) => (
+                                                        <option key={s.id} value={s.id}>
+                                                            #{idx + 1} {s.name}
+                                                            {s.id === screen.id ? " (màn hiện tại)" : ""}
+                                                        </option>
+                                                    ))}
+                                                </select>
                                             </div>
                                         )}
                                         <div className="vi-field">
