@@ -591,6 +591,47 @@ export const BRIDGE_SCRIPT_JS = `
     }
   });
 
+  window.addEventListener("keydown", function (e) {
+    if (editingEl) return;
+    var t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) {
+      return;
+    }
+    var ctrl = e.ctrlKey || e.metaKey;
+    var key = (e.key || "").toLowerCase();
+    var action = "";
+    if (ctrl && key === "z") {
+      action = e.shiftKey ? "redo" : "undo";
+    } else if (ctrl && key === "y") {
+      action = "redo";
+    } else if (ctrl && key === "d") {
+      action = "duplicate";
+    } else if (ctrl && key === "c") {
+      action = "copy";
+    } else if (ctrl && key === "v") {
+      action = "paste";
+    } else if (!ctrl && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
+      action = "delete";
+    } else if (!ctrl && !e.altKey && e.key === "Escape") {
+      action = "select-parent";
+    } else if (!ctrl && !e.altKey && !e.shiftKey && key === "v") {
+      action = "tool-select";
+    } else if (!ctrl && !e.altKey && !e.shiftKey && key === "h") {
+      action = "tool-hand";
+    }
+    if (action) {
+      e.preventDefault();
+      post("shortcut", { action: action, veId: selectedVeId, scrollY: window.scrollY || 0 });
+    }
+  });
+
+  window.addEventListener("wheel", function (e) {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      post("wheel-zoom", { deltaY: e.deltaY });
+    }
+  }, { passive: false });
+
   function notifyHeight() {
     var h = Math.max(
       document.documentElement ? document.documentElement.scrollHeight : 0,

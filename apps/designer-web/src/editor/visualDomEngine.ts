@@ -1,11 +1,14 @@
 import type { BaConstraintsResponse } from "../api";
 
 export type DropPosition = "before" | "after" | "inside";
+export type LayerKind = "text" | "button" | "image" | "input" | "loop" | "container";
 
 export interface LayerNode {
     veId: string;
     tag: string;
     label: string;
+    kind: LayerKind;
+    hidden: boolean;
     isTemplate: boolean;
     lockedByBa?: string;
     children: LayerNode[];
@@ -256,6 +259,18 @@ function summarizeElementLabel(el: Element): string {
     return tag;
 }
 
+const TEXT_LAYER_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "label", "strong", "small"]);
+
+function classifyLayerKind(el: Element): LayerKind {
+    const tag = el.tagName.toLowerCase();
+    if (tag === "template") return "loop";
+    if (tag === "img" || tag === "svg" || el.hasAttribute("data-lucide")) return "image";
+    if (tag === "button" || tag === "a") return "button";
+    if (tag === "input" || tag === "textarea" || tag === "select") return "input";
+    if (TEXT_LAYER_TAGS.has(tag)) return "text";
+    return "container";
+}
+
 export function buildLayerTree(root: DocumentFragment, lockedMap: Map<string, string>): LayerNode[] {
     const walk = (node: ParentNode): LayerNode[] => {
         const result: LayerNode[] = [];
@@ -265,6 +280,7 @@ export function buildLayerTree(root: DocumentFragment, lockedMap: Map<string, st
             if (!veId) continue;
             const tag = el.tagName.toLowerCase();
             const isTemplate = tag === "template";
+            const hidden = (el as HTMLElement).style?.display === "none" || el.hasAttribute("hidden");
             const children =
                 tag === "svg"
                     ? []
@@ -275,6 +291,8 @@ export function buildLayerTree(root: DocumentFragment, lockedMap: Map<string, st
                 veId,
                 tag,
                 label: summarizeElementLabel(el),
+                kind: classifyLayerKind(el),
+                hidden,
                 isTemplate,
                 lockedByBa: lockedMap.get(veId),
                 children,
@@ -283,6 +301,20 @@ export function buildLayerTree(root: DocumentFragment, lockedMap: Map<string, st
         return result;
     };
     return walk(root);
+}
+
+export function getParentVeId(root: DocumentFragment, targetVeId: string): string | null {
+    const path = buildBreadcrumb(root, targetVeId);
+    return path.length >= 2 ? path[path.length - 2].veId : null;
+}
+
+export function getElementCleanHtml(root: DocumentFragment, veId: string): string | null {
+    const el = findElementByVeId(root, veId);
+    if (!el) return null;
+    const clone = el.cloneNode(true) as Element;
+    clone.removeAttribute("data-ve-id");
+    stripVeIdsRecursive(clone.tagName.toLowerCase() === "template" ? (clone as HTMLTemplateElement).content : clone);
+    return clone.outerHTML;
 }
 
 export function buildBreadcrumb(

@@ -4,23 +4,33 @@ import {
     ArrowDown,
     ArrowLeft,
     ArrowUp,
+    Box,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
     Copy,
     Eye,
     EyeOff,
+    FormInput,
     GitCompareArrows,
+    Hand,
+    Image,
     Lock,
+    Minus,
+    MousePointer2,
     PanelLeft,
     Plus,
     Redo2,
+    Repeat,
     Save,
+    Search,
     ShieldCheck,
     SquareDashedMousePointer,
     Trash2,
+    Type,
     Undo2,
     Upload,
+    X,
 } from "lucide-react";
 import { api, type BaConstraintsResponse, type BaViolation } from "../api";
 import type { Screen } from "../types";
@@ -34,7 +44,9 @@ import {
     composePreviewDocument,
     deleteElement,
     duplicateElement,
+    getElementCleanHtml,
     getElementDetails,
+    getParentVeId,
     insertBlock,
     moveElement,
     moveElementStep,
@@ -46,6 +58,7 @@ import {
     setElementText,
     type DropPosition,
     type ElementSelectionPayload,
+    type LayerKind,
     type LayerNode,
     type SourceDocumentState,
 } from "./visualDomEngine";
@@ -68,11 +81,48 @@ const MIN_FIT_SCALE_SINGLE = 0.45;
 const MIN_FIT_SCALE_COMPARE = 0.35;
 const COMPARE_COL_GAP = 18;
 const COMPARE_COL_HEADER_HEIGHT = 36;
+const DOCK_RESERVED_HEIGHT = 56;
+const MIN_ZOOM_PERCENT = 35;
+const MAX_ZOOM_PERCENT = 200;
+const ZOOM_STEP_PERCENT = 10;
+const ZOOM_PRESETS = [50, 75, 85, 100, 125, 150] as const;
+const ALIGN_STEPS = ["flex-start", "center", "flex-end"] as const;
 const NO_SCROLL_STYLE_TAG =
     "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
 
 function injectNoScrollStyle(doc: string): string {
     return doc.includes("</head>") ? doc.replace("</head>", `${NO_SCROLL_STYLE_TAG}</head>`) : NO_SCROLL_STYLE_TAG + doc;
+}
+
+function filterLayerTree(nodes: LayerNode[], query: string): LayerNode[] {
+    const q = query.trim().toLowerCase();
+    if (!q) return nodes;
+    const out: LayerNode[] = [];
+    for (const node of nodes) {
+        const filteredChildren = filterLayerTree(node.children, q);
+        const matchesSelf = node.label.toLowerCase().includes(q) || node.tag.toLowerCase().includes(q);
+        if (matchesSelf || filteredChildren.length > 0) {
+            out.push({ ...node, children: filteredChildren });
+        }
+    }
+    return out;
+}
+
+function LayerKindIcon({ kind }: { kind: LayerKind }) {
+    switch (kind) {
+        case "text":
+            return <Type size={11} className="vi-layer-kind" />;
+        case "button":
+            return <MousePointer2 size={11} className="vi-layer-kind" />;
+        case "image":
+            return <Image size={11} className="vi-layer-kind" />;
+        case "input":
+            return <FormInput size={11} className="vi-layer-kind" />;
+        case "loop":
+            return <Repeat size={11} className="vi-layer-kind" />;
+        default:
+            return <Box size={11} className="vi-layer-kind" />;
+    }
 }
 const SHADOW_PRESETS = [
     { label: "Mặc định", value: "" },
@@ -123,23 +173,28 @@ function LayerTreeItem({
     node,
     depth,
     selectedVeId,
+    forceExpand,
     onSelect,
+    onToggleVisibility,
     onDropMove,
 }: {
     node: LayerNode;
     depth: number;
     selectedVeId: string;
+    forceExpand: boolean;
     onSelect: (veId: string) => void;
+    onToggleVisibility: (veId: string, currentlyHidden: boolean) => void;
     onDropMove: (sourceVeId: string, targetVeId: string, pos: DropPosition) => void;
 }) {
     const [expanded, setExpanded] = useState(depth < 3);
     const [dropPos, setDropPos] = useState<DropPosition | null>(null);
     const hasChildren = node.children.length > 0;
+    const isExpanded = forceExpand || expanded;
 
     return (
         <div>
             <div
-                className={`vi-layer-item ${selectedVeId === node.veId ? "selected" : ""} ${dropPos ? `drop-${dropPos}` : ""}`}
+                className={`vi-layer-item ${selectedVeId === node.veId ? "selected" : ""} ${node.hidden ? "is-hidden" : ""} ${dropPos ? `drop-${dropPos}` : ""}`}
                 style={{ paddingLeft: 6 + depth * 12 }}
                 draggable={!node.isTemplate}
                 onClick={() => onSelect(node.veId)}
@@ -179,10 +234,11 @@ function LayerTreeItem({
                         e.stopPropagation();
                         if (hasChildren) setExpanded((v) => !v);
                     }}
-                    aria-label={expanded ? "Thu gọn" : "Mở rộng"}
+                    aria-label={isExpanded ? "Thu gọn" : "Mở rộng"}
                 >
-                    {hasChildren ? expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} /> : null}
+                    {hasChildren ? isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} /> : null}
                 </button>
+                <LayerKindIcon kind={node.kind} />
                 <span className="vi-layer-label" title={node.label}>
                     {node.label}
                 </span>
@@ -191,16 +247,32 @@ function LayerTreeItem({
                         <Lock size={11} />
                     </span>
                 )}
+                {!node.isTemplate && (
+                    <button
+                        type="button"
+                        className={`vi-layer-eye-btn ${node.hidden ? "is-off" : ""}`}
+                        title={node.hidden ? "Hiện phần tử" : "Ẩn phần tử"}
+                        aria-label={node.hidden ? "Hiện phần tử" : "Ẩn phần tử"}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleVisibility(node.veId, node.hidden);
+                        }}
+                    >
+                        {node.hidden ? <EyeOff size={11} /> : <Eye size={11} />}
+                    </button>
+                )}
             </div>
             {hasChildren &&
-                expanded &&
+                isExpanded &&
                 node.children.map((child) => (
                     <LayerTreeItem
                         key={child.veId}
                         node={child}
                         depth={depth + 1}
                         selectedVeId={selectedVeId}
+                        forceExpand={forceExpand}
                         onSelect={onSelect}
+                        onToggleVisibility={onToggleVisibility}
                         onDropMove={onDropMove}
                     />
                 ))}
@@ -222,6 +294,8 @@ export function VisualInspectorEditor({
     const stageScrollRef = useRef<HTMLDivElement>(null);
     const baseDocRef = useRef<string>("");
     const v1LoadedKeyRef = useRef<string>("");
+    const clipboardHtmlRef = useRef<string>("");
+    const panDragRef = useRef<{ startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
     const sourceStateRef = useRef<SourceDocumentState | null>(null);
     const undoStackRef = useRef<SourceDocumentState[]>([]);
     const redoStackRef = useRef<SourceDocumentState[]>([]);
@@ -239,8 +313,12 @@ export function VisualInspectorEditor({
     const [inspectorTab, setInspectorTab] = useState<"style" | "ba">("style");
     const [showOutlines, setShowOutlines] = useState(true);
     const [previewMode, setPreviewMode] = useState(false);
-    const [zoomMode, setZoomMode] = useState<"fit" | "100" | "85" | "75">("fit");
+    const [canvasTool, setCanvasTool] = useState<"select" | "hand">("select");
+    const [spacePanning, setSpacePanning] = useState(false);
+    const [isPanningDrag, setIsPanningDrag] = useState(false);
+    const [customZoomPct, setCustomZoomPct] = useState<number | null>(null);
     const [fitScale, setFitScale] = useState(1);
+    const [layerSearch, setLayerSearch] = useState("");
     const [compareV1, setCompareV1] = useState(false);
     const [v1Doc, setV1Doc] = useState("");
     const [v1Version, setV1Version] = useState(INITIAL_SCREEN_VERSION);
@@ -450,24 +528,43 @@ export function VisualInspectorEditor({
         reloadIframeFromSource(keepId, lastScrollYRef.current);
     }, [constraints, reloadIframeFromSource, selected?.veId, syncDerivedMeta, syncUndoRedoFlags]);
 
-    useEffect(() => {
-        const onKeyDown = (e: KeyboardEvent) => {
-            const target = e.target as HTMLElement | null;
-            if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
-                return;
+    const stepZoom = useCallback(
+        (deltaPct: number) => {
+            setCustomZoomPct((prev) => {
+                const currentPct = prev ?? Math.round(fitScale * 100);
+                return Math.max(MIN_ZOOM_PERCENT, Math.min(MAX_ZOOM_PERCENT, currentPct + deltaPct));
+            });
+        },
+        [fitScale],
+    );
+
+    const handleToggleLayerVisibility = useCallback(
+        (veId: string, currentlyHidden: boolean) => {
+            const st = sourceStateRef.current;
+            if (!st) return;
+            pushUndoSnapshot();
+            const nextVal = currentlyHidden ? "" : "none";
+            const res = setElementStyle(st, veId, "display", nextVal);
+            if (!res.ok) return;
+            setError("");
+            syncDerivedMeta(constraints, selected?.veId || "");
+            if (selected?.veId === veId) {
+                setSelected((prev) => {
+                    if (!prev) return prev;
+                    const nextInline = { ...prev.inlineStyles };
+                    if (!nextVal) delete nextInline.display;
+                    else nextInline.display = nextVal;
+                    return { ...prev, inlineStyles: nextInline, hidden: !currentlyHidden };
+                });
             }
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-                e.preventDefault();
-                if (e.shiftKey) applyRedo();
-                else applyUndo();
-            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
-                e.preventDefault();
-                applyRedo();
+            if (res.structural) {
+                reloadIframeFromSource(selected?.veId || "", lastScrollYRef.current);
+            } else {
+                postToIframe("patch-style", { veId, prop: "display", value: nextVal });
             }
-        };
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [applyUndo, applyRedo]);
+        },
+        [constraints, postToIframe, pushUndoSnapshot, reloadIframeFromSource, selected?.veId, syncDerivedMeta],
+    );
 
     const handleDeleteSelected = useCallback(
         (targetVeId: string, scrollY = lastScrollYRef.current) => {
@@ -558,6 +655,123 @@ export function VisualInspectorEditor({
         [constraints, pushUndoSnapshot, reloadIframeFromSource, syncDerivedMeta],
     );
 
+    const runShortcutAction = useCallback(
+        (action: string, targetVeId?: string, scrollY = lastScrollYRef.current) => {
+            const activeVeId = targetVeId || selected?.veId || "";
+            if (action === "undo") {
+                applyUndo();
+            } else if (action === "redo") {
+                applyRedo();
+            } else if (action === "tool-select") {
+                setCanvasTool("select");
+            } else if (action === "tool-hand") {
+                setCanvasTool("hand");
+            } else if (action === "delete") {
+                if (activeVeId) handleDeleteSelected(activeVeId, scrollY);
+            } else if (action === "duplicate") {
+                if (activeVeId) handleDuplicateSelected(activeVeId, scrollY);
+            } else if (action === "copy") {
+                const st = sourceStateRef.current;
+                if (!st || !activeVeId) return;
+                const cleanHtml = getElementCleanHtml(st.fragment, activeVeId);
+                if (cleanHtml) {
+                    clipboardHtmlRef.current = cleanHtml;
+                    setNotice("Đã sao chép phần tử (nhấn Ctrl+V để dán).");
+                }
+            } else if (action === "paste") {
+                if (!clipboardHtmlRef.current) return;
+                handleInsertBlock(activeVeId || null, activeVeId ? "after" : "inside", clipboardHtmlRef.current, scrollY);
+            } else if (action === "select-parent") {
+                const st = sourceStateRef.current;
+                if (!st || !activeVeId) return;
+                const parentId = getParentVeId(st.fragment, activeVeId);
+                if (parentId) {
+                    postToIframe("select-ve", { veId: parentId, scrollIntoView: true });
+                }
+            }
+        },
+        [
+            applyRedo,
+            applyUndo,
+            handleDeleteSelected,
+            handleDuplicateSelected,
+            handleInsertBlock,
+            postToIframe,
+            selected?.veId,
+        ],
+    );
+
+    useEffect(() => {
+        const isEditableTarget = (target: EventTarget | null): boolean => {
+            const el = target as HTMLElement | null;
+            if (!el) return false;
+            return (
+                el.tagName === "INPUT" ||
+                el.tagName === "TEXTAREA" ||
+                el.tagName === "SELECT" ||
+                el.isContentEditable
+            );
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (isEditableTarget(e.target)) return;
+            if (e.code === "Space" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                setSpacePanning(true);
+                return;
+            }
+            const ctrl = e.ctrlKey || e.metaKey;
+            const key = e.key.toLowerCase();
+            let action = "";
+            if (ctrl && key === "z") {
+                action = e.shiftKey ? "redo" : "undo";
+            } else if (ctrl && key === "y") {
+                action = "redo";
+            } else if (ctrl && key === "d") {
+                action = "duplicate";
+            } else if (ctrl && key === "c") {
+                action = "copy";
+            } else if (ctrl && key === "v") {
+                action = "paste";
+            } else if (!ctrl && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
+                action = "delete";
+            } else if (!ctrl && !e.altKey && e.key === "Escape") {
+                action = "select-parent";
+            } else if (!ctrl && !e.altKey && !e.shiftKey && key === "v") {
+                action = "tool-select";
+            } else if (!ctrl && !e.altKey && !e.shiftKey && key === "h") {
+                action = "tool-hand";
+            }
+            if (action) {
+                e.preventDefault();
+                runShortcutAction(action);
+            }
+        };
+        const onKeyUp = (e: KeyboardEvent) => {
+            if (e.code === "Space") setSpacePanning(false);
+        };
+        const onBlur = () => setSpacePanning(false);
+        window.addEventListener("keydown", onKeyDown);
+        window.addEventListener("keyup", onKeyUp);
+        window.addEventListener("blur", onBlur);
+        return () => {
+            window.removeEventListener("keydown", onKeyDown);
+            window.removeEventListener("keyup", onKeyUp);
+            window.removeEventListener("blur", onBlur);
+        };
+    }, [runShortcutAction]);
+
+    useEffect(() => {
+        const el = stageScrollRef.current;
+        if (!el) return;
+        const onWheel = (e: WheelEvent) => {
+            if (!e.ctrlKey && !e.metaKey) return;
+            e.preventDefault();
+            stepZoom(e.deltaY < 0 ? ZOOM_STEP_PERCENT : -ZOOM_STEP_PERCENT);
+        };
+        el.addEventListener("wheel", onWheel, { passive: false });
+        return () => el.removeEventListener("wheel", onWheel);
+    }, [stepZoom]);
+
     useEffect(() => {
         const onMessage = (event: MessageEvent) => {
             if (event.source !== iframeRef.current?.contentWindow) return;
@@ -615,6 +829,14 @@ export function VisualInspectorEditor({
                 const pos = (payload.position as DropPosition) || "after";
                 const scrollY = typeof payload.scrollY === "number" ? payload.scrollY : lastScrollYRef.current;
                 if (sourceVeId && targetVeId) handleDropMove(sourceVeId, targetVeId, pos, scrollY);
+            } else if (msg.type === "shortcut") {
+                const action = String(payload.action || "");
+                const veId = String(payload.veId || "");
+                const scrollY = typeof payload.scrollY === "number" ? payload.scrollY : lastScrollYRef.current;
+                if (action) runShortcutAction(action, veId, scrollY);
+            } else if (msg.type === "wheel-zoom") {
+                const deltaY = Number(payload.deltaY || 0);
+                stepZoom(deltaY < 0 ? ZOOM_STEP_PERCENT : -ZOOM_STEP_PERCENT);
             }
         };
 
@@ -631,7 +853,9 @@ export function VisualInspectorEditor({
         previewMode,
         pushUndoSnapshot,
         reloadIframeFromSource,
+        runShortcutAction,
         showOutlines,
+        stepZoom,
         syncDerivedMeta,
     ]);
 
@@ -751,6 +975,8 @@ export function VisualInspectorEditor({
         return "";
     };
 
+    const filteredLayers = useMemo(() => filterLayerTree(layers, layerSearch), [layers, layerSearch]);
+
     const totalRules =
         (constraints?.required_fields.length ?? 0) +
         (constraints?.required_actions.length ?? 0) +
@@ -763,7 +989,7 @@ export function VisualInspectorEditor({
         if (!el) return;
         const measure = () => {
             if (compareV1) {
-                const availH = Math.max(280, el.clientHeight - 20 - COMPARE_COL_HEADER_HEIGHT);
+                const availH = Math.max(280, el.clientHeight - 20 - COMPARE_COL_HEADER_HEIGHT - DOCK_RESERVED_HEIGHT);
                 const availW = Math.max(240, el.clientWidth - 28 - COMPARE_COL_GAP);
                 const targetH = Math.max(frameHeight, v1Height);
                 const nextScale = Math.max(
@@ -772,7 +998,7 @@ export function VisualInspectorEditor({
                 );
                 setFitScale(Number(nextScale.toFixed(3)));
             } else {
-                const availH = Math.max(300, el.clientHeight - 20);
+                const availH = Math.max(300, el.clientHeight - 20 - DOCK_RESERVED_HEIGHT);
                 const availW = Math.max(240, el.clientWidth - 28);
                 const nextScale = Math.max(
                     MIN_FIT_SCALE_SINGLE,
@@ -791,7 +1017,8 @@ export function VisualInspectorEditor({
         };
     }, [frameHeight, v1Height, frameWidth, leftPanelOpen, loading, compareV1]);
 
-    const effectiveScale = zoomMode === "fit" ? fitScale : Number(zoomMode) / 100;
+    const effectiveScale = customZoomPct === null ? fitScale : customZoomPct / 100;
+    const isHandActive = canvasTool === "hand" || spacePanning;
 
     return (
         <section className="vi-editor-shell" aria-label="Trình chỉnh sửa trực quan Visual Inspector">
@@ -848,39 +1075,12 @@ export function VisualInspectorEditor({
                     </button>
                     <button
                         type="button"
-                        className={`canvas-tool ${showOutlines ? "active" : ""}`}
-                        title="Hiện/ẩn viền khung thành phần"
-                        onClick={() => setShowOutlines((v) => !v)}
-                    >
-                        <SquareDashedMousePointer size={14} /> Viền khung
-                    </button>
-                    <button
-                        type="button"
-                        className={`canvas-tool ${previewMode ? "active" : ""}`}
-                        title="Xem thử tương tác thật (tạm ẩn khung chọn)"
-                        onClick={() => setPreviewMode((v) => !v)}
-                    >
-                        <Eye size={14} /> {previewMode ? "Thoát xem thử" : "Xem thử"}
-                    </button>
-                    <button
-                        type="button"
                         className={`canvas-tool ${compareV1 ? "active" : ""}`}
                         title="So sánh song song với bản gốc đầu tiên (v1)"
                         onClick={() => setCompareV1((v) => !v)}
                     >
                         <GitCompareArrows size={14} /> So sánh v{v1Version}
                     </button>
-                    <select
-                        className="vi-zoom-select"
-                        aria-label="Tỷ lệ hiển thị màn hình"
-                        value={zoomMode}
-                        onChange={(e) => setZoomMode(e.target.value as "fit" | "100" | "85" | "75")}
-                    >
-                        <option value="fit">Vừa khung ({Math.round(fitScale * 100)}%)</option>
-                        <option value="100">100%</option>
-                        <option value="85">85%</option>
-                        <option value="75">75%</option>
-                    </select>
                 </div>
 
                 <div className="vi-editor-bar-group">
@@ -943,19 +1143,48 @@ export function VisualInspectorEditor({
 
                         {leftTab === "layers" && (
                             <div className="vi-inspector-body">
-                                <p className="vi-blocks-hint">
-                                    Nhấp để chọn hoặc kéo-thả lớp để sắp xếp thứ tự DOM.
-                                </p>
-                                {layers.map((node) => (
-                                    <LayerTreeItem
-                                        key={node.veId}
-                                        node={node}
-                                        depth={0}
-                                        selectedVeId={selected?.veId || ""}
-                                        onSelect={(veId) => postToIframe("select-ve", { veId, scrollIntoView: true })}
-                                        onDropMove={(sourceId, targetId, pos) => handleDropMove(sourceId, targetId, pos)}
+                                <div className="vi-layer-search-wrap">
+                                    <Search size={12} className="vi-layer-search-icon" />
+                                    <input
+                                        type="text"
+                                        className="vi-layer-search-input"
+                                        placeholder="Tìm lớp theo thẻ, chữ, id…"
+                                        aria-label="Tìm lớp"
+                                        value={layerSearch}
+                                        onChange={(e) => setLayerSearch(e.target.value)}
                                     />
-                                ))}
+                                    {layerSearch && (
+                                        <button
+                                            type="button"
+                                            className="vi-layer-search-clear"
+                                            aria-label="Xóa tìm kiếm lớp"
+                                            onClick={() => setLayerSearch("")}
+                                        >
+                                            <X size={11} />
+                                        </button>
+                                    )}
+                                </div>
+                                <p className="vi-blocks-hint">
+                                    Nhấp chọn, bấm mắt để ẩn/hiện hoặc kéo-thả sắp xếp thứ tự DOM.
+                                </p>
+                                {filteredLayers.length === 0 ? (
+                                    <div className="vi-empty-selection" style={{ padding: "12px 10px" }}>
+                                        Không tìm thấy lớp phù hợp.
+                                    </div>
+                                ) : (
+                                    filteredLayers.map((node) => (
+                                        <LayerTreeItem
+                                            key={node.veId}
+                                            node={node}
+                                            depth={0}
+                                            selectedVeId={selected?.veId || ""}
+                                            forceExpand={Boolean(layerSearch.trim())}
+                                            onSelect={(veId) => postToIframe("select-ve", { veId, scrollIntoView: true })}
+                                            onToggleVisibility={handleToggleLayerVisibility}
+                                            onDropMove={(sourceId, targetId, pos) => handleDropMove(sourceId, targetId, pos)}
+                                        />
+                                    ))
+                                )}
                             </div>
                         )}
 
@@ -1019,7 +1248,34 @@ export function VisualInspectorEditor({
                             Đang nạp trình chỉnh sửa trực quan…
                         </div>
                     )}
-                    <div className="vi-canvas-scroll" ref={stageScrollRef}>
+                    <div
+                        className={`vi-canvas-scroll ${isHandActive ? "vi-hand-active" : ""} ${isPanningDrag ? "grabbing" : ""}`}
+                        ref={stageScrollRef}
+                        onMouseDown={(e) => {
+                            if (!isHandActive || e.button !== 0 || !stageScrollRef.current) return;
+                            e.preventDefault();
+                            panDragRef.current = {
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                scrollLeft: stageScrollRef.current.scrollLeft,
+                                scrollTop: stageScrollRef.current.scrollTop,
+                            };
+                            setIsPanningDrag(true);
+                        }}
+                        onMouseMove={(e) => {
+                            if (!panDragRef.current || !stageScrollRef.current) return;
+                            stageScrollRef.current.scrollLeft = panDragRef.current.scrollLeft - (e.clientX - panDragRef.current.startX);
+                            stageScrollRef.current.scrollTop = panDragRef.current.scrollTop - (e.clientY - panDragRef.current.startY);
+                        }}
+                        onMouseUp={() => {
+                            panDragRef.current = null;
+                            setIsPanningDrag(false);
+                        }}
+                        onMouseLeave={() => {
+                            panDragRef.current = null;
+                            setIsPanningDrag(false);
+                        }}
+                    >
                         {!loading && srcDoc && (
                             <div className={`vi-compare-row ${compareV1 ? "comparing" : ""}`}>
                                 {compareV1 && (
@@ -1098,6 +1354,77 @@ export function VisualInspectorEditor({
                                 </div>
                             </div>
                         )}
+                    </div>
+                    <div className="vi-floating-dock" role="toolbar" aria-label="Công cụ canvas kiểu Figma">
+                        <button
+                            type="button"
+                            className={`vi-dock-btn ${canvasTool === "select" && !spacePanning ? "active" : ""}`}
+                            title="Chọn & sửa phần tử (V)"
+                            onClick={() => setCanvasTool("select")}
+                        >
+                            <MousePointer2 size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            className={`vi-dock-btn ${isHandActive ? "active" : ""}`}
+                            title="Kéo trượt vùng nhìn (H hoặc giữ Space)"
+                            onClick={() => setCanvasTool("hand")}
+                        >
+                            <Hand size={14} />
+                        </button>
+                        <span className="vi-dock-divider" aria-hidden />
+                        <button
+                            type="button"
+                            className={`vi-dock-btn ${showOutlines ? "active" : ""}`}
+                            title="Hiện/ẩn viền khung thành phần"
+                            onClick={() => setShowOutlines((v) => !v)}
+                        >
+                            <SquareDashedMousePointer size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            className={`vi-dock-btn ${previewMode ? "active" : ""}`}
+                            title="Xem thử tương tác thật"
+                            onClick={() => setPreviewMode((v) => !v)}
+                        >
+                            <Eye size={14} />
+                        </button>
+                        <span className="vi-dock-divider" aria-hidden />
+                        <button
+                            type="button"
+                            className="vi-dock-btn"
+                            title="Thu nhỏ (Ctrl + Cuộn xuống)"
+                            onClick={() => stepZoom(-ZOOM_STEP_PERCENT)}
+                        >
+                            <Minus size={13} />
+                        </button>
+                        <select
+                            className="vi-dock-zoom"
+                            aria-label="Tỷ lệ zoom canvas"
+                            value={customZoomPct === null ? "fit" : String(customZoomPct)}
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomZoomPct(val === "fit" ? null : Number(val));
+                            }}
+                        >
+                            <option value="fit">Vừa ({Math.round(fitScale * 100)}%)</option>
+                            {customZoomPct !== null && !ZOOM_PRESETS.includes(customZoomPct as (typeof ZOOM_PRESETS)[number]) && (
+                                <option value={String(customZoomPct)}>{customZoomPct}%</option>
+                            )}
+                            {ZOOM_PRESETS.map((pct) => (
+                                <option key={pct} value={String(pct)}>
+                                    {pct}%
+                                </option>
+                            ))}
+                        </select>
+                        <button
+                            type="button"
+                            className="vi-dock-btn"
+                            title="Phóng to (Ctrl + Cuộn lên)"
+                            onClick={() => stepZoom(ZOOM_STEP_PERCENT)}
+                        >
+                            <Plus size={13} />
+                        </button>
                     </div>
                     {breadcrumb.length > 0 && (
                         <nav className="vi-breadcrumb-bar" aria-label="Cấu trúc phần tử đang chọn">
@@ -1290,7 +1617,7 @@ export function VisualInspectorEditor({
                                         </div>
                                     </CollapsibleCard>
 
-                                    <CollapsibleCard title="Bố cục (Layout)" defaultOpen={false}>
+                                    <CollapsibleCard title="Bố cục (Auto Layout)" defaultOpen>
                                         <div className="vi-field">
                                             <div className="vi-label-row">
                                                 <span className="vi-label">Kiểu hiển thị (Display)</span>
@@ -1339,45 +1666,100 @@ export function VisualInspectorEditor({
                                             </div>
                                             <div className="vi-field">
                                                 <span className="vi-label">Khoảng cách (Gap)</span>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
-                                                    placeholder={selected.computedStyles.gap || "8px"}
-                                                    value={selected.inlineStyles.gap || ""}
-                                                    onChange={(e) => updateStyleProp("gap", e.target.value)}
-                                                />
+                                                <div className="vi-prefix-input">
+                                                    <span className="vi-prefix-label">G</span>
+                                                    <input
+                                                        type="text"
+                                                        className="vi-input"
+                                                        placeholder={selected.computedStyles.gap || "8px"}
+                                                        value={selected.inlineStyles.gap || ""}
+                                                        onChange={(e) => updateStyleProp("gap", e.target.value)}
+                                                    />
+                                                </div>
                                             </div>
                                         </div>
 
-                                        <div className="vi-field-row">
-                                            <div className="vi-field">
-                                                <span className="vi-label">Căn trục chính (Justify)</span>
-                                                <select
-                                                    className="vi-select"
-                                                    value={styleVal("justify-content", "justifyContent")}
-                                                    onChange={(e) => updateStyleProp("justify-content", e.target.value)}
+                                        <div className="vi-field">
+                                            <div className="vi-label-row">
+                                                <span className="vi-label">Căn chỉnh 3×3 (Align / Justify)</span>
+                                                <button
+                                                    type="button"
+                                                    className={`vi-reset-btn ${styleVal("justify-content", "justifyContent") === "space-between" ? "active" : ""}`}
+                                                    onClick={() => {
+                                                        if (!selected.inlineStyles.display && selected.computedStyles.display !== "flex") {
+                                                            updateStyleProp("display", "flex");
+                                                        }
+                                                        updateStyleProp(
+                                                            "justify-content",
+                                                            styleVal("justify-content", "justifyContent") === "space-between"
+                                                                ? "flex-start"
+                                                                : "space-between",
+                                                        );
+                                                    }}
                                                 >
-                                                    <option value="">Mặc định</option>
-                                                    <option value="flex-start">Đầu (flex-start)</option>
-                                                    <option value="center">Giữa (center)</option>
-                                                    <option value="flex-end">Cuối (flex-end)</option>
-                                                    <option value="space-between">Đều hai bên (between)</option>
-                                                    <option value="space-around">Đều xung quanh</option>
-                                                </select>
+                                                    Space Between
+                                                </button>
                                             </div>
-                                            <div className="vi-field">
-                                                <span className="vi-label">Căn trục phụ (Align)</span>
-                                                <select
-                                                    className="vi-select"
-                                                    value={styleVal("align-items", "alignItems")}
-                                                    onChange={(e) => updateStyleProp("align-items", e.target.value)}
-                                                >
-                                                    <option value="">Mặc định</option>
-                                                    <option value="flex-start">Đầu (flex-start)</option>
-                                                    <option value="center">Giữa (center)</option>
-                                                    <option value="flex-end">Cuối (flex-end)</option>
-                                                    <option value="stretch">Kéo đầy (stretch)</option>
-                                                </select>
+                                            <div className="vi-align-row">
+                                                <div className="vi-align-matrix" role="grid" aria-label="Ma trận căn chỉnh 3x3">
+                                                    {ALIGN_STEPS.map((rowVal) =>
+                                                        ALIGN_STEPS.map((colVal) => {
+                                                            const isColDir = styleVal("flex-direction", "flexDirection") === "column";
+                                                            const targetJustify = isColDir ? rowVal : colVal;
+                                                            const targetAlign = isColDir ? colVal : rowVal;
+                                                            const curJustify = styleVal("justify-content", "justifyContent");
+                                                            const curAlign = styleVal("align-items", "alignItems");
+                                                            const isActive = curJustify === targetJustify && curAlign === targetAlign;
+                                                            return (
+                                                                <button
+                                                                    key={`${rowVal}-${colVal}`}
+                                                                    type="button"
+                                                                    className={`vi-align-cell ${isActive ? "active" : ""}`}
+                                                                    title={`justify: ${targetJustify}, align: ${targetAlign}`}
+                                                                    onClick={() => {
+                                                                        if (
+                                                                            !selected.inlineStyles.display &&
+                                                                            selected.computedStyles.display !== "flex"
+                                                                        ) {
+                                                                            updateStyleProp("display", "flex");
+                                                                        }
+                                                                        updateStyleProp("justify-content", targetJustify);
+                                                                        updateStyleProp("align-items", targetAlign);
+                                                                    }}
+                                                                >
+                                                                    <span className="vi-align-dot" />
+                                                                </button>
+                                                            );
+                                                        }),
+                                                    )}
+                                                </div>
+                                                <div className="vi-align-selects">
+                                                    <select
+                                                        className="vi-select"
+                                                        aria-label="Justify content"
+                                                        value={styleVal("justify-content", "justifyContent")}
+                                                        onChange={(e) => updateStyleProp("justify-content", e.target.value)}
+                                                    >
+                                                        <option value="">Justify: Mặc định</option>
+                                                        <option value="flex-start">Justify: Đầu</option>
+                                                        <option value="center">Justify: Giữa</option>
+                                                        <option value="flex-end">Justify: Cuối</option>
+                                                        <option value="space-between">Space Between</option>
+                                                        <option value="space-around">Space Around</option>
+                                                    </select>
+                                                    <select
+                                                        className="vi-select"
+                                                        aria-label="Align items"
+                                                        value={styleVal("align-items", "alignItems")}
+                                                        onChange={(e) => updateStyleProp("align-items", e.target.value)}
+                                                    >
+                                                        <option value="">Align: Mặc định</option>
+                                                        <option value="flex-start">Align: Đầu</option>
+                                                        <option value="center">Align: Giữa</option>
+                                                        <option value="flex-end">Align: Cuối</option>
+                                                        <option value="stretch">Align: Stretch</option>
+                                                    </select>
+                                                </div>
                                             </div>
                                         </div>
                                     </CollapsibleCard>
@@ -1501,72 +1883,104 @@ export function VisualInspectorEditor({
                                     <CollapsibleCard title="Kích thước & Khoảng cách" defaultOpen={false}>
                                         <div className="vi-field-row">
                                             <div className="vi-field">
-                                                <span className="vi-label">Rộng (Width)</span>
-                                                <input
-                                                    type="text"
-                                                    className="vi-input"
-                                                    placeholder={selected.computedStyles.width || "auto"}
-                                                    value={selected.inlineStyles.width || ""}
-                                                    onChange={(e) => updateStyleProp("width", e.target.value)}
-                                                />
+                                                <span className="vi-label">Rộng</span>
+                                                <div className="vi-prefix-input">
+                                                    <span className="vi-prefix-label">W</span>
+                                                    <input
+                                                        type="text"
+                                                        className="vi-input"
+                                                        placeholder={selected.computedStyles.width || "auto"}
+                                                        value={selected.inlineStyles.width || ""}
+                                                        onChange={(e) => updateStyleProp("width", e.target.value)}
+                                                    />
+                                                </div>
                                             </div>
                                             <div className="vi-field">
-                                                <span className="vi-label">Cao (Height)</span>
+                                                <span className="vi-label">Cao</span>
+                                                <div className="vi-prefix-input">
+                                                    <span className="vi-prefix-label">H</span>
+                                                    <input
+                                                        type="text"
+                                                        className="vi-input"
+                                                        placeholder={selected.computedStyles.height || "auto"}
+                                                        value={selected.inlineStyles.height || ""}
+                                                        onChange={(e) => updateStyleProp("height", e.target.value)}
+                                                    />
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="vi-box-model">
+                                            <div className="vi-box-margin">
+                                                <span className="vi-box-tag">MARGIN</span>
                                                 <input
                                                     type="text"
-                                                    className="vi-input"
-                                                    placeholder={selected.computedStyles.height || "auto"}
-                                                    value={selected.inlineStyles.height || ""}
-                                                    onChange={(e) => updateStyleProp("height", e.target.value)}
+                                                    className="vi-box-input top"
+                                                    title="margin-top"
+                                                    placeholder={selected.computedStyles.marginTop || "0"}
+                                                    value={selected.inlineStyles["margin-top"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-top", e.target.value)}
                                                 />
-                                            </div>
-                                        </div>
-
-                                        <div className="vi-field">
-                                            <span className="vi-label">Padding (Trên / Phải / Dưới / Trái)</span>
-                                            <div className="vi-field-row-4">
-                                                {(
-                                                    [
-                                                        ["padding-top", "paddingTop", "T"],
-                                                        ["padding-right", "paddingRight", "R"],
-                                                        ["padding-bottom", "paddingBottom", "B"],
-                                                        ["padding-left", "paddingLeft", "L"],
-                                                    ] as const
-                                                ).map(([prop, cKey, hint]) => (
+                                                <input
+                                                    type="text"
+                                                    className="vi-box-input right"
+                                                    title="margin-right"
+                                                    placeholder={selected.computedStyles.marginRight || "0"}
+                                                    value={selected.inlineStyles["margin-right"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-right", e.target.value)}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-box-input bottom"
+                                                    title="margin-bottom"
+                                                    placeholder={selected.computedStyles.marginBottom || "0"}
+                                                    value={selected.inlineStyles["margin-bottom"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-bottom", e.target.value)}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    className="vi-box-input left"
+                                                    title="margin-left"
+                                                    placeholder={selected.computedStyles.marginLeft || "0"}
+                                                    value={selected.inlineStyles["margin-left"] || ""}
+                                                    onChange={(e) => updateStyleProp("margin-left", e.target.value)}
+                                                />
+                                                <div className="vi-box-padding">
+                                                    <span className="vi-box-tag">PADDING</span>
                                                     <input
-                                                        key={prop}
                                                         type="text"
-                                                        className="vi-input"
-                                                        title={prop}
-                                                        placeholder={selected.computedStyles[cKey] || hint}
-                                                        value={selected.inlineStyles[prop] || ""}
-                                                        onChange={(e) => updateStyleProp(prop, e.target.value)}
+                                                        className="vi-box-input top"
+                                                        title="padding-top"
+                                                        placeholder={selected.computedStyles.paddingTop || "0"}
+                                                        value={selected.inlineStyles["padding-top"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-top", e.target.value)}
                                                     />
-                                                ))}
-                                            </div>
-                                        </div>
-
-                                        <div className="vi-field">
-                                            <span className="vi-label">Margin (Trên / Phải / Dưới / Trái)</span>
-                                            <div className="vi-field-row-4">
-                                                {(
-                                                    [
-                                                        ["margin-top", "marginTop", "T"],
-                                                        ["margin-right", "marginRight", "R"],
-                                                        ["margin-bottom", "marginBottom", "B"],
-                                                        ["margin-left", "marginLeft", "L"],
-                                                    ] as const
-                                                ).map(([prop, cKey, hint]) => (
                                                     <input
-                                                        key={prop}
                                                         type="text"
-                                                        className="vi-input"
-                                                        title={prop}
-                                                        placeholder={selected.computedStyles[cKey] || hint}
-                                                        value={selected.inlineStyles[prop] || ""}
-                                                        onChange={(e) => updateStyleProp(prop, e.target.value)}
+                                                        className="vi-box-input right"
+                                                        title="padding-right"
+                                                        placeholder={selected.computedStyles.paddingRight || "0"}
+                                                        value={selected.inlineStyles["padding-right"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-right", e.target.value)}
                                                     />
-                                                ))}
+                                                    <input
+                                                        type="text"
+                                                        className="vi-box-input bottom"
+                                                        title="padding-bottom"
+                                                        placeholder={selected.computedStyles.paddingBottom || "0"}
+                                                        value={selected.inlineStyles["padding-bottom"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-bottom", e.target.value)}
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        className="vi-box-input left"
+                                                        title="padding-left"
+                                                        placeholder={selected.computedStyles.paddingLeft || "0"}
+                                                        value={selected.inlineStyles["padding-left"] || ""}
+                                                        onChange={(e) => updateStyleProp("padding-left", e.target.value)}
+                                                    />
+                                                    <div className="vi-box-core">Nội dung</div>
+                                                </div>
                                             </div>
                                         </div>
                                     </CollapsibleCard>
