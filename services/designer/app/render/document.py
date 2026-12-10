@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, unquote_plus, urlsplit
 
 HERE = Path(__file__).resolve().parent
 VENDOR_DIR = HERE / "vendor"
@@ -21,6 +21,46 @@ DEFAULT_FONTS = (FONTS_URL,)
 _BODY = re.compile(r"<body[^>]*>(.*?)</body>", re.S | re.I)
 _HEAD_STYLES = re.compile(r"<head[^>]*>.*?</head>", re.S | re.I)
 _STYLE = re.compile(r"<style[^>]*>.*?</style>", re.S | re.I)
+_INLINE_FONT_RE = re.compile(r"font-family\s*:\s*([^;}<>\n]+)", re.I)
+_FONT_PARAM_RE = re.compile(r"family=([^&:]+)", re.I)
+_VALID_FONT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 \-]{0,60}$")
+_SYSTEM_FONTS = {
+    "system-ui",
+    "sans-serif",
+    "serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "georgia",
+    "arial",
+    "helvetica",
+    "times new roman",
+    "courier new",
+    "verdana",
+    "tahoma",
+    "trebuchet ms",
+}
+
+
+def _extract_extra_font_urls(fragment: str, existing_urls: list[str] | tuple[str, ...]) -> list[str]:
+    """Return Google Fonts stylesheet URLs for inline font-family values not yet loaded."""
+    if not fragment:
+        return []
+    known: set[str] = set()
+    for url in existing_urls:
+        for fam in _FONT_PARAM_RE.findall(url or ""):
+            known.add(unquote_plus(fam).strip().lower())
+    extra: list[str] = []
+    for match in _INLINE_FONT_RE.finditer(fragment):
+        primary = match.group(1).split(",")[0].strip(" '\"\t\r\n")
+        if not primary or primary.lower().startswith("var("):
+            continue
+        key = primary.lower()
+        if key in _SYSTEM_FONTS or key in known or not _VALID_FONT_NAME_RE.match(primary):
+            continue
+        known.add(key)
+        extra.append(f"https://fonts.googleapis.com/css2?family={quote_plus(primary)}:wght@400;500;600;700&display=swap")
+    return extra
 
 
 def fragment_of(markup: str) -> str:
@@ -59,7 +99,9 @@ def build_document(
     scripts = [f'<script src="{vendor_base}tailwindcss-browser.js"></script>']
     if axe:
         scripts.append(f'<script src="{vendor_base}axe.min.js"></script>')
-    links = "".join(f'<link rel="stylesheet" href="{html.escape(url)}">' for url in fonts or ())
+    base_fonts = list(fonts or ())
+    all_fonts = base_fonts + _extract_extra_font_urls(fragment, base_fonts)
+    links = "".join(f'<link rel="stylesheet" href="{html.escape(url)}">' for url in all_fonts)
     return f"""<!doctype html>
 <html lang="vi">
 <head>

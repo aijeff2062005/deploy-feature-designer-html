@@ -2,8 +2,8 @@ export const BRIDGE_STYLE_CSS = `
 *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
 * { scrollbar-width: none !important; -ms-overflow-style: none !important; }
 
-html[data-ve-outlines="1"]:not([data-ve-preview-clean="1"]) [data-ve-id] {
-  outline: 1px dashed rgba(99, 102, 241, 0.32) !important;
+html[data-ve-outlines="1"]:not([data-ve-preview-clean="1"]) [data-ve-id]:not([style*="outline"]) {
+  outline: 1px dashed rgba(13, 153, 255, 0.28);
   outline-offset: -1px;
 }
 
@@ -22,34 +22,34 @@ html[data-ve-preview-clean="1"] #ve-overlay-root {
 #ve-hover-box {
   position: fixed;
   display: none;
-  border: 1.5px dashed #6366f1;
-  background: rgba(99, 102, 241, 0.04);
+  border: 1.5px solid rgba(13, 153, 255, 0.72);
+  background: rgba(13, 153, 255, 0.04);
   pointer-events: none;
   box-sizing: border-box;
-  border-radius: 3px;
+  border-radius: 1px;
 }
 
 #ve-select-box {
   position: fixed;
   display: none;
-  border: 2px solid #4f46e5;
+  border: 1.5px solid #0d99ff;
   pointer-events: none;
   box-sizing: border-box;
-  border-radius: 3px;
+  border-radius: 1px;
 }
 
 #ve-select-tag {
   position: absolute;
-  top: -21px;
-  left: -2px;
-  height: 19px;
-  padding: 0 7px;
-  border-radius: 4px 4px 0 0;
-  background: #4f46e5;
+  top: -20px;
+  left: -1.5px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 3px 3px 0 0;
+  background: #0d99ff;
   color: #ffffff;
   font-size: 10px;
-  font-weight: 700;
-  line-height: 19px;
+  font-weight: 600;
+  line-height: 18px;
   letter-spacing: 0.02em;
   white-space: nowrap;
   pointer-events: none;
@@ -59,54 +59,116 @@ html[data-ve-preview-clean="1"] #ve-overlay-root {
   position: absolute;
   pointer-events: auto;
   background: #ffffff;
-  border: 1.5px solid #4f46e5;
+  border: 1.5px solid #0d99ff;
   box-sizing: border-box;
   z-index: 2;
 }
 
+.ve-resize-handle[data-ve-resize="nw"] {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  left: -4.5px;
+  top: -4.5px;
+  cursor: nwse-resize;
+}
+
+.ve-resize-handle[data-ve-resize="ne"] {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  right: -4.5px;
+  top: -4.5px;
+  cursor: nesw-resize;
+}
+
+.ve-resize-handle[data-ve-resize="sw"] {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  left: -4.5px;
+  bottom: -4.5px;
+  cursor: nesw-resize;
+}
+
+.ve-resize-handle[data-ve-resize="se"] {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  right: -4.5px;
+  bottom: -4.5px;
+  cursor: nwse-resize;
+}
+
 .ve-resize-handle[data-ve-resize="e"] {
-  width: 6px;
-  height: 18px;
+  width: 5px;
+  height: 16px;
   border-radius: 999px;
-  right: -4px;
+  right: -3.5px;
   top: 50%;
   transform: translateY(-50%);
   cursor: ew-resize;
 }
 
 .ve-resize-handle[data-ve-resize="s"] {
-  width: 18px;
-  height: 6px;
+  width: 16px;
+  height: 5px;
   border-radius: 999px;
-  bottom: -4px;
+  bottom: -3.5px;
   left: 50%;
   transform: translateX(-50%);
   cursor: ns-resize;
 }
 
-.ve-resize-handle[data-ve-resize="se"] {
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
-  right: -5px;
-  bottom: -5px;
-  cursor: nwse-resize;
+.ve-rotate-handle {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  pointer-events: auto;
+  z-index: 1;
+  background: transparent;
+}
+
+.ve-rotate-handle[data-ve-rotate="nw"] {
+  left: -18px;
+  top: -18px;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg transform='rotate(180 12 12)' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23ffffff' stroke-width='3.5'/%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23111111' stroke-width='1.5'/%3E%3C/g%3E%3C/svg%3E") 12 12, grab;
+}
+
+.ve-rotate-handle[data-ve-rotate="ne"] {
+  right: -18px;
+  top: -18px;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg transform='rotate(270 12 12)' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23ffffff' stroke-width='3.5'/%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23111111' stroke-width='1.5'/%3E%3C/g%3E%3C/svg%3E") 12 12, grab;
+}
+
+.ve-rotate-handle[data-ve-rotate="sw"] {
+  left: -18px;
+  bottom: -18px;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg transform='rotate(90 12 12)' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23ffffff' stroke-width='3.5'/%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23111111' stroke-width='1.5'/%3E%3C/g%3E%3C/svg%3E") 12 12, grab;
+}
+
+.ve-rotate-handle[data-ve-rotate="se"] {
+  right: -18px;
+  bottom: -18px;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23ffffff' stroke-width='3.5'/%3E%3Cpath d='M7 16 A10 10 0 0 0 16 7 M9.5 13.5 L6.5 16 L9.5 18.5 M13.5 9.5 L16 6.5 L18.5 9.5' stroke='%23111111' stroke-width='1.5'/%3E%3C/g%3E%3C/svg%3E") 12 12, grab;
 }
 
 #ve-size-badge {
   position: absolute;
-  bottom: -24px;
-  right: 0;
+  bottom: -22px;
+  left: 50%;
+  transform: translateX(-50%);
   display: none;
   padding: 2px 6px;
-  border-radius: 4px;
-  background: #4f46e5;
+  border-radius: 3px;
+  background: #0d99ff;
   color: #ffffff;
   font-size: 10px;
-  font-weight: 700;
-  line-height: 1.3;
+  font-weight: 600;
+  line-height: 1.25;
   white-space: nowrap;
   pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
 #ve-measure-root {
@@ -167,7 +229,7 @@ html[data-ve-preview-clean="1"] #ve-overlay-root {
 }
 
 #ve-quick-bar button:hover {
-  background: rgba(99, 102, 241, 0.35);
+  background: rgba(13, 153, 255, 0.32);
   color: #ffffff;
 }
 
@@ -189,14 +251,14 @@ html[data-ve-preview-clean="1"] #ve-overlay-root {
 
 #ve-drop-indicator.line {
   height: 3px;
-  background: #4f46e5;
+  background: #0d99ff;
   border-radius: 999px;
-  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.25);
+  box-shadow: 0 0 0 2px rgba(13, 153, 255, 0.25);
 }
 
 #ve-drop-indicator.box {
-  border: 2px dashed #4f46e5;
-  background: rgba(79, 70, 229, 0.12);
+  border: 2px dashed #0d99ff;
+  background: rgba(13, 153, 255, 0.12);
   border-radius: 6px;
 }
 
@@ -223,6 +285,7 @@ export const BRIDGE_SCRIPT_JS = `
   var draggingVeId = "";
   var lastDrop = null;
   var resizing = null;
+  var rotating = null;
   var justResized = false;
 
   var overlayRoot = document.createElement("div");
@@ -231,9 +294,16 @@ export const BRIDGE_SCRIPT_JS = `
     '<div id="ve-hover-box"></div>' +
     '<div id="ve-select-box">' +
       '<span id="ve-select-tag"></span>' +
+      '<span class="ve-rotate-handle" data-ve-rotate="nw" title="Kéo để xoay (giữ Shift = bước 15°)"></span>' +
+      '<span class="ve-rotate-handle" data-ve-rotate="ne" title="Kéo để xoay (giữ Shift = bước 15°)"></span>' +
+      '<span class="ve-rotate-handle" data-ve-rotate="sw" title="Kéo để xoay (giữ Shift = bước 15°)"></span>' +
+      '<span class="ve-rotate-handle" data-ve-rotate="se" title="Kéo để xoay (giữ Shift = bước 15°)"></span>' +
+      '<span class="ve-resize-handle" data-ve-resize="nw" title="Kéo đổi kích thước"></span>' +
+      '<span class="ve-resize-handle" data-ve-resize="ne" title="Kéo đổi kích thước"></span>' +
+      '<span class="ve-resize-handle" data-ve-resize="sw" title="Kéo đổi kích thước"></span>' +
+      '<span class="ve-resize-handle" data-ve-resize="se" title="Kéo đổi rộng & cao"></span>' +
       '<span class="ve-resize-handle" data-ve-resize="e" title="Kéo đổi chiều rộng"></span>' +
       '<span class="ve-resize-handle" data-ve-resize="s" title="Kéo đổi chiều cao"></span>' +
-      '<span class="ve-resize-handle" data-ve-resize="se" title="Kéo đổi rộng & cao"></span>' +
       '<span id="ve-size-badge"></span>' +
     '</div>' +
     '<div id="ve-quick-bar">' +
@@ -353,6 +423,7 @@ export const BRIDGE_SCRIPT_JS = `
     if (!selectedEl || !document.contains(selectedEl) || isPreviewClean()) {
       selectBox.style.display = "none";
       quickBar.style.display = "none";
+      if (sizeBadge) sizeBadge.style.display = "none";
       return;
     }
     var rect = selectedEl.getBoundingClientRect();
@@ -365,8 +436,13 @@ export const BRIDGE_SCRIPT_JS = `
       selectTag.style.top = "2px";
       selectTag.style.borderRadius = "3px";
     } else {
-      selectTag.style.top = "-21px";
-      selectTag.style.borderRadius = "4px 4px 0 0";
+      selectTag.style.top = "-20px";
+      selectTag.style.borderRadius = "3px 3px 0 0";
+    }
+
+    if (sizeBadge) {
+      sizeBadge.style.display = "inline-block";
+      sizeBadge.textContent = Math.round(rect.width) + " × " + Math.round(rect.height);
     }
 
     quickBar.style.display = "inline-flex";
@@ -383,6 +459,21 @@ export const BRIDGE_SCRIPT_JS = `
     for (var i = 0; i < el.style.length; i++) {
       var prop = el.style[i];
       inlineStyles[prop] = el.style.getPropertyValue(prop);
+    }
+    var bSides = ["Top", "Right", "Bottom", "Left"];
+    var activeBWidth = cs.borderTopWidth;
+    var activeBColor = cs.borderTopColor;
+    var activeBStyle = cs.borderTopStyle;
+    for (var bIdx = 0; bIdx < bSides.length; bIdx++) {
+      var sName = bSides[bIdx];
+      var sW = cs["border" + sName + "Width"];
+      var sSt = cs["border" + sName + "Style"];
+      if (parseFloat(sW) > 0 && sSt && sSt !== "none") {
+        activeBWidth = sW;
+        activeBColor = cs["border" + sName + "Color"];
+        activeBStyle = sSt;
+        break;
+      }
     }
     var computedStyles = {
       display: cs.display,
@@ -401,17 +492,37 @@ export const BRIDGE_SCRIPT_JS = `
       marginBottom: cs.marginBottom,
       marginLeft: cs.marginLeft,
       color: cs.color,
+      fontFamily: cs.fontFamily,
       fontSize: cs.fontSize,
       fontWeight: cs.fontWeight,
       lineHeight: cs.lineHeight,
+      letterSpacing: cs.letterSpacing,
       textAlign: cs.textAlign,
+      textTransform: cs.textTransform,
+      textDecorationLine: cs.textDecorationLine,
       backgroundColor: cs.backgroundColor,
       borderRadius: cs.borderRadius,
-      borderWidth: cs.borderTopWidth,
-      borderColor: cs.borderTopColor,
-      borderStyle: cs.borderTopStyle,
+      borderTopLeftRadius: cs.borderTopLeftRadius,
+      borderTopRightRadius: cs.borderTopRightRadius,
+      borderBottomRightRadius: cs.borderBottomRightRadius,
+      borderBottomLeftRadius: cs.borderBottomLeftRadius,
+      borderWidth: activeBWidth,
+      borderColor: activeBColor,
+      borderStyle: activeBStyle,
+      outline: cs.outline,
+      boxSizing: cs.boxSizing,
+      position: cs.position,
+      left: cs.left,
+      top: cs.top,
+      transform: cs.transform,
       opacity: cs.opacity,
-      boxShadow: cs.boxShadow
+      boxShadow: cs.boxShadow,
+      filter: cs.filter,
+      backdropFilter: cs.backdropFilter,
+      rectWidth: String(Math.round(el.getBoundingClientRect().width)),
+      rectHeight: String(Math.round(el.getBoundingClientRect().height)),
+      rectX: String(Math.round(el.getBoundingClientRect().left)),
+      rectY: String(Math.round(el.getBoundingClientRect().top))
     };
     var hasTextNode = false;
     for (var j = 0; j < el.childNodes.length; j++) {
@@ -457,28 +568,89 @@ export const BRIDGE_SCRIPT_JS = `
     }
   }
 
+  function parseTransform(str) {
+    if (!str || str === "none") return { deg: 0, flipX: false, flipY: false };
+    var m = str.match(/rotate\(\s*(-?\d+(?:\.\d+)?)deg\s*\)/i);
+    return {
+      deg: m ? Math.round(parseFloat(m[1])) : 0,
+      flipX: /scaleX\(\s*-1\s*\)/i.test(str),
+      flipY: /scaleY\(\s*-1\s*\)/i.test(str)
+    };
+  }
+
+  function buildTransform(deg, flipX, flipY) {
+    var parts = [];
+    var norm = ((Math.round(deg) % 360) + 360) % 360;
+    if (norm !== 0) parts.push("rotate(" + norm + "deg)");
+    if (flipX) parts.push("scaleX(-1)");
+    if (flipY) parts.push("scaleY(-1)");
+    return parts.join(" ");
+  }
+
   overlayRoot.addEventListener("mousedown", function (e) {
     if (isPreviewClean() || !selectedEl || !selectedVeId) return;
     var handle = e.target && e.target.closest ? e.target.closest(".ve-resize-handle") : null;
-    if (!handle) return;
-    e.preventDefault();
-    e.stopPropagation();
-    var rect = selectedEl.getBoundingClientRect();
-    selectedEl.removeAttribute("draggable");
-    resizing = {
-      axis: handle.getAttribute("data-ve-resize") || "se",
-      startX: e.clientX,
-      startY: e.clientY,
-      startW: rect.width,
-      startH: rect.height,
-      width: "",
-      height: ""
-    };
-    hoverBox.style.display = "none";
-    clearMeasureGuides();
+    if (handle) {
+      e.preventDefault();
+      e.stopPropagation();
+      var rect = selectedEl.getBoundingClientRect();
+      selectedEl.removeAttribute("draggable");
+      resizing = {
+        axis: handle.getAttribute("data-ve-resize") || "se",
+        startX: e.clientX,
+        startY: e.clientY,
+        startW: rect.width,
+        startH: rect.height,
+        width: "",
+        height: ""
+      };
+      hoverBox.style.display = "none";
+      clearMeasureGuides();
+      return;
+    }
+    var rotHandle = e.target && e.target.closest ? e.target.closest(".ve-rotate-handle") : null;
+    if (rotHandle) {
+      e.preventDefault();
+      e.stopPropagation();
+      var rRect = selectedEl.getBoundingClientRect();
+      var cx = rRect.left + rRect.width / 2;
+      var cy = rRect.top + rRect.height / 2;
+      var parsedT = parseTransform(selectedEl.style.transform);
+      selectedEl.removeAttribute("draggable");
+      rotating = {
+        cx: cx,
+        cy: cy,
+        startAngle: Math.atan2(e.clientY - cy, e.clientX - cx) * (180 / Math.PI),
+        startDeg: parsedT.deg,
+        lastDeg: parsedT.deg,
+        flipX: parsedT.flipX,
+        flipY: parsedT.flipY,
+        transform: selectedEl.style.transform || ""
+      };
+      hoverBox.style.display = "none";
+      clearMeasureGuides();
+    }
   }, true);
 
   document.addEventListener("mousemove", function (e) {
+    if (rotating && selectedEl) {
+      var curAngle = Math.atan2(e.clientY - rotating.cy, e.clientX - rotating.cx) * (180 / Math.PI);
+      var rawDeg = rotating.startDeg + (curAngle - rotating.startAngle);
+      if (e.shiftKey) rawDeg = Math.round(rawDeg / 15) * 15;
+      var normDeg = ((Math.round(rawDeg) % 360) + 360) % 360;
+      rotating.transform = buildTransform(normDeg, rotating.flipX, rotating.flipY);
+      selectedEl.style.transform = rotating.transform;
+      updateSelectedOverlay();
+      if (sizeBadge) {
+        sizeBadge.style.display = "inline-block";
+        sizeBadge.textContent = normDeg + "°";
+      }
+      if (normDeg !== rotating.lastDeg) {
+        rotating.lastDeg = normDeg;
+        post("rotate-preview", { veId: selectedVeId, transform: rotating.transform });
+      }
+      return;
+    }
     if (resizing && selectedEl) {
       var dx = e.clientX - resizing.startX;
       var dy = e.clientY - resizing.startY;
@@ -488,9 +660,17 @@ export const BRIDGE_SCRIPT_JS = `
         nextW = Math.max(16, Math.round(resizing.startW + dx));
         resizing.width = nextW + "px";
         selectedEl.style.width = resizing.width;
+      } else if (resizing.axis.indexOf("w") !== -1) {
+        nextW = Math.max(16, Math.round(resizing.startW - dx));
+        resizing.width = nextW + "px";
+        selectedEl.style.width = resizing.width;
       }
       if (resizing.axis.indexOf("s") !== -1) {
         nextH = Math.max(16, Math.round(resizing.startH + dy));
+        resizing.height = nextH + "px";
+        selectedEl.style.height = resizing.height;
+      } else if (resizing.axis.indexOf("n") !== -1) {
+        nextH = Math.max(16, Math.round(resizing.startH - dy));
         resizing.height = nextH + "px";
         selectedEl.style.height = resizing.height;
       }
@@ -521,12 +701,31 @@ export const BRIDGE_SCRIPT_JS = `
   }, true);
 
   window.addEventListener("mouseup", function () {
+    if (rotating && selectedEl) {
+      var finishedRot = rotating;
+      rotating = null;
+      justResized = true;
+      setTimeout(function () { justResized = false; }, 0);
+      selectedEl.setAttribute("draggable", "true");
+      updateSelectedOverlay();
+      post("rotate-commit", {
+        veId: selectedVeId,
+        transform: finishedRot.transform,
+        scrollY: window.scrollY || 0
+      });
+      post("select", buildSnapshot(selectedEl));
+      return;
+    }
     if (!resizing || !selectedEl) return;
     var finished = resizing;
     resizing = null;
     justResized = true;
     setTimeout(function () { justResized = false; }, 0);
-    if (sizeBadge) sizeBadge.style.display = "none";
+    if (sizeBadge && selectedEl) {
+      var r = selectedEl.getBoundingClientRect();
+      sizeBadge.style.display = "inline-block";
+      sizeBadge.textContent = Math.round(r.width) + " × " + Math.round(r.height);
+    }
     selectedEl.setAttribute("draggable", "true");
     updateSelectedOverlay();
     if (finished.width || finished.height) {
@@ -640,7 +839,7 @@ export const BRIDGE_SCRIPT_JS = `
 
   // Drag & Drop (reordering existing nodes & dropping blocks from parent panel)
   document.addEventListener("dragstart", function (e) {
-    if (isPreviewClean() || resizing) {
+    if (isPreviewClean() || resizing || rotating) {
       e.preventDefault();
       return;
     }
@@ -826,6 +1025,19 @@ export const BRIDGE_SCRIPT_JS = `
       if (payload.veId) {
         var found = document.querySelector('[data-ve-id="' + CSS.escape(payload.veId) + '"]');
         if (found) selectElement(found, true);
+      }
+    } else if (msg.type === "load-font") {
+      var fontFamily = String(payload.family || "").trim().toLowerCase();
+      var fontUrl = String(payload.url || "").trim();
+      if (fontFamily && fontUrl.indexOf("https://fonts.googleapis.com/") === 0 && document.head) {
+        var existingFontLink = document.head.querySelector('link[data-vi-font="' + CSS.escape(fontFamily) + '"]');
+        if (!existingFontLink) {
+          var fontLink = document.createElement("link");
+          fontLink.rel = "stylesheet";
+          fontLink.href = fontUrl;
+          fontLink.setAttribute("data-vi-font", fontFamily);
+          document.head.appendChild(fontLink);
+        }
       }
     }
   });

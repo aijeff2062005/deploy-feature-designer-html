@@ -231,15 +231,19 @@ export function PrototypeApp() {
         return data.edges.filter((e) => e.from_key === activeScreen.key);
     }, [data, activeScreen]);
 
-    const { hoveredTargets, hoveredSources } = useMemo(() => {
+    const { hoveredTargets, hoveredBackTargets, hoveredSources } = useMemo(() => {
         const targets = new Set<string>();
+        const backTargets = new Set<string>();
         const sources = new Set<string>();
-        if (!data || !hoveredKey) return { hoveredTargets: targets, hoveredSources: sources };
+        if (!data || !hoveredKey) return { hoveredTargets: targets, hoveredBackTargets: backTargets, hoveredSources: sources };
         for (const e of data.edges) {
-            if (e.from_key === hoveredKey && e.direction !== "back") targets.add(e.to_key);
+            if (e.from_key === hoveredKey) {
+                if (e.direction === "back") backTargets.add(e.to_key);
+                else targets.add(e.to_key);
+            }
             if (e.to_key === hoveredKey && e.direction !== "back") sources.add(e.from_key);
         }
-        return { hoveredTargets: targets, hoveredSources: sources };
+        return { hoveredTargets: targets, hoveredBackTargets: backTargets, hoveredSources: sources };
     }, [data, hoveredKey]);
 
     const outgoingCountByKey = useMemo(() => {
@@ -610,12 +614,14 @@ export function PrototypeApp() {
                                         {outgoingEdges.map((edge, idx) => {
                                             const target = screenByKey.get(edge.to_key);
                                             if (!target) return null;
-                                            const cls =
-                                                edge.kind === "handoff"
-                                                    ? "is-handoff"
-                                                    : edge.kind === "cross_feature"
-                                                      ? "is-cross"
-                                                      : "";
+                                            const isBack = edge.direction === "back";
+                                            const cls = isBack
+                                                ? "is-back"
+                                                : edge.kind === "handoff"
+                                                  ? "is-handoff"
+                                                  : edge.kind === "cross_feature"
+                                                    ? "is-cross"
+                                                    : "";
                                             return (
                                                 <button
                                                     type="button"
@@ -623,7 +629,7 @@ export function PrototypeApp() {
                                                     className={`proto-next-pill ${cls}`}
                                                     onClick={() => navigateTo(target.key, true)}
                                                 >
-                                                    <ArrowRight size={12} />
+                                                    {isBack ? <ArrowLeft size={12} /> : <ArrowRight size={12} />}
                                                     {edge.kind === "handoff"
                                                         ? `Feature ${target.feature_index}: ${target.name}`
                                                         : target.name}
@@ -694,14 +700,15 @@ export function PrototypeApp() {
                                                                     if (!sc) return null;
                                                                     const isHovered = hoveredKey === key;
                                                                     const isTarget = hoveredTargets.has(key);
+                                                                    const isBackTarget = hoveredBackTargets.has(key);
                                                                     const isSource = hoveredSources.has(key);
                                                                     const isHubCard = hubKeySet.has(key);
-                                                                    const isDimmed = Boolean(hoveredKey && !isHovered && !isTarget && !isSource);
+                                                                    const isDimmed = Boolean(hoveredKey && !isHovered && !isTarget && !isBackTarget && !isSource);
                                                                     const outCount = outgoingCountByKey.get(key) || 0;
                                                                     return (
                                                                         <div className="proto-step-slot" key={key}>
                                                                             <div
-                                                                                className={`proto-map-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isHovered ? "is-hovered" : ""} ${isTarget ? "is-target" : ""} ${isDimmed ? "is-dimmed" : ""}`}
+                                                                                className={`proto-map-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isHovered ? "is-hovered" : ""} ${isTarget ? "is-target" : ""} ${isBackTarget ? "is-back-target" : ""} ${isDimmed ? "is-dimmed" : ""}`}
                                                                                 onMouseEnter={() => setHoveredKey(key)}
                                                                                 onMouseLeave={() => setHoveredKey(null)}
                                                                                 onClick={() => {
@@ -712,8 +719,9 @@ export function PrototypeApp() {
                                                                                 <div className="proto-card-badges">
                                                                                     <span className="proto-card-step">Màn {sIdx + 1}</span>
                                                                                     {isHubCard && <span className="proto-hub-badge">Hub</span>}
-                                                                                    {isTarget && <span className="proto-target-badge">Đích đến</span>}
-                                                                                    {!isTarget && outCount > 0 && (
+                                                                                    {isBackTarget && <span className="proto-back-badge">Quay lại</span>}
+                                                                                    {isTarget && !isBackTarget && <span className="proto-target-badge">Đích đến</span>}
+                                                                                    {!isTarget && !isBackTarget && outCount > 0 && (
                                                                                         <span className="proto-link-badge">{outCount} lối đi →</span>
                                                                                     )}
                                                                                 </div>
@@ -764,6 +772,9 @@ export function PrototypeApp() {
                                     <div className="proto-legend">
                                         <span className="proto-legend-item">
                                             <ArrowRight size={13} color="#818cf8" /> Điều hướng màn hình
+                                        </span>
+                                        <span className="proto-legend-item">
+                                            <ArrowLeft size={13} color="#ef4444" /> Màn quay lại
                                         </span>
                                         {hasHandoffEdges && (
                                             <span className="proto-legend-item">
@@ -821,7 +832,7 @@ export function PrototypeApp() {
                                                     <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
                                                 </marker>
                                                 <marker id="arrow-return" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+                                                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444" />
                                                 </marker>
                                                 <marker id="arrow-handoff" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
                                                     <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
@@ -837,15 +848,15 @@ export function PrototypeApp() {
                                                 const stroke =
                                                     e.kind === "handoff"
                                                         ? "#fbbf24"
-                                                        : isCrossReturn
-                                                          ? "#38bdf8"
+                                                        : e.isBack
+                                                          ? "#ef4444"
                                                           : e.kind === "cross_feature"
                                                             ? "#34d399"
                                                             : "#818cf8";
                                                 const marker =
                                                     e.kind === "handoff"
                                                         ? "url(#arrow-handoff)"
-                                                        : isCrossReturn
+                                                        : e.isBack
                                                           ? "url(#arrow-return)"
                                                           : e.kind === "cross_feature"
                                                             ? "url(#arrow-cross)"
@@ -858,7 +869,7 @@ export function PrototypeApp() {
                                                         stroke={stroke}
                                                         strokeWidth={related && hoveredKey ? 2.5 : 1.75}
                                                         strokeDasharray={
-                                                            e.kind === "handoff" ? "6 4" : isCrossReturn ? "4 4" : undefined
+                                                            e.kind === "handoff" ? "6 4" : e.isBack ? "4 4" : undefined
                                                         }
                                                         opacity={related ? (isCrossReturn && !hoveredKey ? 0.55 : 0.92) : 0.14}
                                                         markerEnd={marker}
@@ -873,13 +884,14 @@ export function PrototypeApp() {
                                                 if (!sc) return null;
                                                 const isHubCard = hubKeySet.has(key);
                                                 const isTarget = hoveredTargets.has(key);
+                                                const isBackTarget = hoveredBackTargets.has(key);
                                                 return (
                                                     <div
                                                         key={key}
                                                         ref={(el) => {
                                                             boardCardRefs.current[key] = el;
                                                         }}
-                                                        className={`proto-map-card proto-board-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isTarget ? "is-target" : ""}`}
+                                                        className={`proto-map-card proto-board-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isTarget ? "is-target" : ""} ${isBackTarget ? "is-back-target" : ""}`}
                                                         onMouseEnter={() => setHoveredKey(key)}
                                                         onMouseLeave={() => setHoveredKey(null)}
                                                         onClick={() => {
@@ -890,6 +902,8 @@ export function PrototypeApp() {
                                                         <div className="proto-card-badges">
                                                             <span className="proto-card-step">Màn {sIdx + 1}</span>
                                                             {isHubCard && <span className="proto-hub-badge">Hub</span>}
+                                                            {isBackTarget && <span className="proto-back-badge">Quay lại</span>}
+                                                            {isTarget && !isBackTarget && <span className="proto-target-badge">Đích đến</span>}
                                                         </div>
                                                         <img
                                                             className="proto-map-thumb"
@@ -970,11 +984,10 @@ export function PrototypeApp() {
                                             <span className="proto-legend-line" style={{ background: "#34d399" }} />{" "}
                                             {isHubAndSpoke ? "Từ Hub / Liên kết chéo" : "Liên kết chéo"}
                                         </span>
-                                        {isHubAndSpoke && (
-                                            <span className="proto-legend-item">
-                                                <span className="proto-legend-line" style={{ borderTop: "2px dashed #38bdf8" }} /> Quay về Hub
-                                            </span>
-                                        )}
+                                        <span className="proto-legend-item">
+                                            <span className="proto-legend-line" style={{ borderTop: "2px dashed #ef4444" }} />{" "}
+                                            {isHubAndSpoke ? "Quay lại / Về Hub" : "Quay lại"}
+                                        </span>
                                         {hasHandoffEdges && (
                                             <span className="proto-legend-item">
                                                 <span className="proto-legend-line" style={{ borderTop: "2px dashed #fbbf24" }} /> Nối tiếp Feature
