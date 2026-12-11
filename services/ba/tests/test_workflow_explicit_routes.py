@@ -240,3 +240,233 @@ def test_single_outgoing_xor_gateway_on_final_step_is_collapsed():
     assert workflow_connection_issues(md) == []
     graph = assemble_flow_graph(feature_title="Single Outgoing Gateway", workflow_md=md)
     assert not any(node.get("kind") == "gateway" for node in graph["nodes"])
+
+
+def test_parenthetical_business_numbers_do_not_trigger_wf_f7():
+    md = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-USER | Nhập mã OTP (6) chữ số với hạn mức (30) giây. | BR-01 | None |
+| Step 2 | ACT-SYS | Kiểm tra trạng thái HTTP (200) từ dịch vụ xác thực. | BR-01 | None |
+| Step 3 | ACT-SYS | Hoàn tất xác thực và mở màn hình chính. | BR-01 | None -> ES-01 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 3 | Xác thực thành công | Vào trang chủ |
+"""
+    assert workflow_connection_issues(md) == []
+
+
+def test_mid_flow_xor_mentioning_end_state_preserves_sequential_step():
+    md = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-USER | Gửi yêu cầu thanh toán. | BR-01 | None |
+| Step 2 | ACT-SYS | Kiểm tra số dư; nếu không đủ thì kết thúc tại ES-02. | BR-01 | XOR |
+| Step 3 | ACT-SYS | Ghi nhận giao dịch thành công. | BR-02 | None -> ES-01 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 3 | Thanh toán thành công | Hoàn tất |
+| ES-02 | Step 2 | Số dư không đủ | Thất bại |
+"""
+    assert workflow_connection_issues(md) == []
+
+
+def test_multisource_vietnamese_and_bare_end_state_sources_pass_wf_f7():
+    md = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-USER | Nhập thông tin. | BR-01 | None |
+| Step 2 | ACT-SYS | Kiểm tra điều kiện sơ bộ. | BR-01 | XOR |
+| Step 3 | ACT-SYS | Xác thực chi tiết. | BR-01 | XOR |
+| Step 4 | ACT-SYS | Lưu hồ sơ và hoàn tất. | BR-01 | None |
+
+## Alternative Flows
+| ID | Source Step | Branch Condition | Target |
+|---|---|---|---|
+| AF-01 | Step 2, Step 3 | Bổ sung giấy tờ | Step 1 |
+
+## Exception Flows
+| ID | Source Step | Branch Condition | Handling | Destination | BR |
+|---|---|---|---|---|---|
+| E-01 | Bước 2 (Xác thực) | Quá thời gian | Thông báo thử lại | Step 1 | BR-01 |
+| EX-SYS-01 | Step 3 | Lỗi hệ thống | Khôi phục và báo lỗi | ES-02 | BR-01 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | 4 | Hoàn tất | Đã lưu hồ sơ |
+| ES-02 | EX-SYS-01 | Lỗi hệ thống | Hủy giao dịch |
+"""
+    assert workflow_connection_issues(md) == []
+
+
+def test_exception_destination_column_and_zero_padding_canonical_match():
+    md = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 01 | ACT-USER | Mở biểu mẫu và nhập dữ liệu. | BR-01 | None |
+| Step 02 | ACT-SYS | Kiểm tra hợp lệ (lỗi chuyển E-1). | BR-01 | XOR |
+| Step 03 | ACT-SYS | Lưu và hoàn tất. | BR-01 | None -> ES-1 |
+
+## Exception Flows
+| ID | Source Step | Branch Condition | Handling | Next Step | BR |
+|---|---|---|---|---|---|
+| E-01 | Step 02 | Dữ liệu không hợp lệ | Báo lỗi nhập lại | Step 01 | BR-01 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 03 | Lưu thành công | Hoàn tất |
+"""
+    assert workflow_connection_issues(md) == []
+
+
+def test_header_driven_main_flow_parses_custom_columns_and_skips_non_steps():
+    md = """## Main Flow
+| Step | Actor | Action | Type |
+|---|---|---|---|
+| Bước 1 | ACT-USER | Mở form | userTask |
+| S-02 | ACT-SYS | Xử lý | serviceTask |
+| 3. | ACT-SYS | Kết thúc | serviceTask |
+| EX-01 | ACT-SYS | Lỗi hệ thống | serviceTask |
+| BR-X | ACT-SYS | Quy tắc | |
+"""
+    parsed = parse_workflow_steps(md)
+    assert [s["step"] for s in parsed["steps"]] == ["Bước 1", "S-02", "3."]
+    assert [s["task_type"] for s in parsed["steps"]] == ["userTask", "serviceTask", "serviceTask"]
+
+
+def test_normalize_workflow_markdown_cleans_steps_arrows_and_id_padding():
+    from managers.control.bpmn import normalize_workflow_markdown
+
+    raw = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Bước 1 | ACT-USER | Mở màn hình | BR-01 | None |
+| Bước 2 | ACT-SYS | Kiểm tra (lỗi E-1) | BR-01 | XOR |
+| Bước 3 | ACT-SYS | Hoàn tất -> ES-1 | BR-01 | None -> ES-1 |
+
+## Exception Flows
+| ID | Source Step | Branch Condition | Handling | Target | BR |
+|---|---|---|---|---|---|
+| E-01 | 2 | Sai dữ liệu | Báo lỗi | Step 1 | BR-01 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | 3 | Thành công | Xong |
+"""
+    normalized = normalize_workflow_markdown(raw)
+    assert "|---|---|---|---|---|" in normalized
+    assert "| Step 1 |" in normalized
+    assert "| Step 2 |" in normalized
+    assert "E-01" in normalized
+    assert "→ ES-01" in normalized
+    assert "| E-01 | Step 2 |" in normalized
+    assert "| ES-01 | Step 3 |" in normalized
+    assert workflow_connection_issues(normalized) == []
+
+
+def test_multi_workflow_blocks_isolated_parse_and_structured_findings():
+    from managers.control.bpmn import workflow_connection_findings
+
+    valid_multi = """## WF-AUTH-001 — Đăng nhập
+### Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-USER | Mở màn hình đăng nhập. | BR-01 | None |
+| Step 2 | ACT-SYS | Xác thực thông tin (lỗi E-01). | BR-01 | XOR |
+| Step 3 | ACT-SYS | Tạo phiên đăng nhập. | BR-01 | None -> ES-01 |
+
+### Exception Flows
+| ID | Source Step | Branch Condition | Handling | Target | BR |
+|---|---|---|---|---|---|
+| E-01 | Step 2 | Sai mật khẩu | Báo lỗi | Step 1 | BR-01 |
+
+### End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 3 | Thành công | Trang chủ |
+
+## WF-AUTH-002 — Đăng xuất
+### Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-USER | Nhấn Đăng xuất. | BR-02 | None |
+| Step 2 | ACT-SYS | Hủy phiên hiện tại. | BR-02 | None |
+| Step 3 | ACT-SYS | Chuyển về màn hình đăng nhập. | BR-02 | None -> ES-01 |
+
+### End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 3 | Đăng xuất xong | Màn hình đăng nhập |
+"""
+    assert workflow_connection_issues(valid_multi) == []
+    parsed = parse_workflow_steps(valid_multi)
+    assert len(parsed["steps"]) == 6
+    assert {s["workflow_id"] for s in parsed["steps"]} == {"WF-AUTH-001", "WF-AUTH-002"}
+    assert parsed["end_state_ids"] == ["ES-01", "ES-01"]
+
+    broken_multi = valid_multi.replace(
+        "### Main Flow\n| Step | Actor | Action | BR | Gateway |\n|---|---|---|---|---|\n| Step 1 | ACT-USER | Nhấn Đăng xuất.",
+        "### Main Flow\n| Step | Actor | Action | BR | Gateway |\n|---|---|---|---|---|\n| Step 1 | ACT-USER | Nhấn Đăng xuất.",
+    ).replace(
+        "| ES-01 | Step 3 | Đăng xuất xong | Màn hình đăng nhập |",
+        "| ES-01 | | Đăng xuất xong | Màn hình đăng nhập |",
+    )
+    # Also add an Alternative Flow with missing Source Step in WF-AUTH-002
+    broken_multi += "\n### Alternative Flows\n| ID | Source Step | Branch Condition | Target |\n|---|---|---|---|\n| AF-01 | | Đổi tài khoản | Step 1 |\n"
+    findings = workflow_connection_findings(broken_multi)
+    assert findings
+    assert all(f["workflow_id"] == "WF-AUTH-002" for f in findings)
+    assert any(f["code"] == "WF_MISSING_SOURCE" and "[WF-AUTH-002]" in f["message_vi"] for f in findings)
+
+
+def test_structured_workflow_connection_findings_cover_codes_and_vietnamese():
+    from managers.control.bpmn import workflow_connection_findings
+
+    broken = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 1 | ACT-USER | Mở form. | BR-01 | None |
+| Step 1 | ACT-SYS | Kiểm tra (trỏ tới Step 99) rồi sang Step 4. | BR-01 | None |
+| Step 3 | ACT-SYS | Bước bị bỏ qua. | BR-01 | None |
+| Step 4 | ACT-SYS | Hoàn tất. | BR-01 | None -> ES-01 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 4 | Xong | Hoàn tất |
+"""
+    findings = workflow_connection_findings(broken)
+    codes = {f["code"] for f in findings}
+    assert "WF_DUP_STEP" in codes
+    assert "WF_MISSING_TARGET" in codes
+    assert "WF_UNREACHABLE_TASK" in codes
+    assert all(f["message_vi"] != f["message"] for f in findings)
+
+    broken_seq = """## Main Flow
+| Step | Actor | Action | BR | Gateway |
+|---|---|---|---|---|
+| Step 01 | ACT-U | Submit | BR-01 | None |
+| Step 02 | ACT-S | Decide | BR-01 | XOR |
+| Step 03 | ACT-S | Done | BR-01 | None |
+
+## Sequence Flows
+| Source Step | Target |
+|---|---|
+| Step 01 | Step 02 |
+| Step 02 | Step 03 |
+
+## End States
+| ID | Source Step | Branch Condition | End State |
+|---|---|---|---|
+| ES-01 | Step 03 | Done | Done |
+"""
+    seq_findings = workflow_connection_findings(broken_seq)
+    assert any(f["code"] == "WF_GATEWAY_OUTGOING" for f in seq_findings)
+    assert all(f["message_vi"] != f["message"] for f in seq_findings)

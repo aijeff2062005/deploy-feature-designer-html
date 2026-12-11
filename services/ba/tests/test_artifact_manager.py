@@ -126,3 +126,92 @@ def test_artifact_manager_in_memory_session_isolation() -> None:
 
     assert manager.get_feature_definition(session_1).goal == "Feature Session 1"
     assert manager.get_feature_definition(session_2).goal == "Feature Session 2"
+
+
+def test_canonicalize_actor_strips_vietnamese_diacritics_in_act_id() -> None:
+    from managers.artifact.artifact_manager import canonicalize_actor, resolve_canonical_actor_id
+
+    assert (
+        canonicalize_actor("ACT-HE-THỐNG-EMAIL-SMS: Hệ thống Email/SMS")
+        == "ACT-HE-THONG-EMAIL-SMS: Hệ thống Email/SMS"
+    )
+    assert (
+        canonicalize_actor("ACT-NGƯỜI-DÙNG (Người dùng cuối)")
+        == "ACT-NGUOI-DUNG: Người dùng cuối"
+    )
+    fd_actors = [
+        "ACT-NGUOI-DUNG-CUOI: Người dùng cuối",
+        "ACT-HE-THONG-EMAIL-SMS: Hệ thống Email/SMS",
+    ]
+    assert (
+        resolve_canonical_actor_id("ACT-HE-THỐNG-EMAIL-SMS", fd_actors)
+        == "ACT-HE-THONG-EMAIL-SMS"
+    )
+    assert (
+        resolve_canonical_actor_id("Hệ thống Email/SMS", fd_actors)
+        == "ACT-HE-THONG-EMAIL-SMS"
+    )
+    assert resolve_canonical_actor_id("ACT-STRANGER", fd_actors) == "ACT-STRANGER"
+
+
+def test_uc_merge_and_flags_self_heal_diacritic_actor_id() -> None:
+    from types import SimpleNamespace
+    from agents.sub_graph.use_cases.merge import check_uc_flags_logic, merge_use_cases
+    from agents.sub_graph.use_cases.schemas import AcceptanceCriterion, UseCaseItem, UseCasesData
+
+    fd_actors = [
+        "ACT-NGUOI-DUNG: Người dùng",
+        "ACT-HE-THONG-EMAIL-SMS: Hệ thống Email/SMS",
+    ]
+    delta = UseCasesData(
+        use_cases=[
+            UseCaseItem(
+                id="UC-01",
+                actor_id="ACT-HE-THỐNG-EMAIL-SMS",
+                statement="Là Hệ thống Email/SMS, tôi muốn gửi OTP để xác thực tài khoản.",
+                rule_ids=["BR-01"],
+                acceptance_criteria=[
+                    AcceptanceCriterion(given="Có yêu cầu OTP", when="Gửi OTP", then="Gửi thành công")
+                ],
+            )
+        ]
+    )
+    merged, _ = merge_use_cases([], delta, fd_actors=fd_actors)
+    assert merged[0]["actor_id"] == "ACT-HE-THONG-EMAIL-SMS"
+
+    # Also verify check_uc_flags_logic self-heals a legacy typo already stored in state.
+    ctx = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {"actors": fd_actors},
+                "business_rules": [{"id": "BR-01"}],
+                "use_cases": [
+                    {
+                        "id": "UC-01",
+                        "actor_id": "ACT-NGUOI-DUNG",
+                        "statement": "Là người dùng, tôi muốn đăng nhập để dùng hệ thống.",
+                        "rule_ids": ["BR-01"],
+                        "acceptance_criteria": [
+                            {"id": "AC-01", "given": "Có tài khoản", "when": "Đăng nhập", "then": "Thành công"}
+                        ],
+                    },
+                    {
+                        "id": "UC-02",
+                        "actor_id": "ACT-HE-THỐNG-EMAIL-SMS",
+                        "statement": "Là hệ thống, tôi muốn gửi OTP để xác thực.",
+                        "rule_ids": ["BR-01"],
+                        "acceptance_criteria": [
+                            {"id": "AC-02", "given": "Có yêu cầu", "when": "Gửi", "then": "Đã gửi"}
+                        ],
+                    },
+                ],
+            },
+            "flags": {},
+            "sections_status": {},
+            "active_section": "use_cases",
+        }
+    )
+    flags = check_uc_flags_logic(ctx)
+    assert flags["UC-F3"]["status"] == "PASS"
+    assert flags["UC-F6"]["status"] == "PASS"
+    assert ctx.state["artifacts"]["use_cases"][1]["actor_id"] == "ACT-HE-THONG-EMAIL-SMS"

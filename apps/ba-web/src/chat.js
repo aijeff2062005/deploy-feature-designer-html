@@ -1954,7 +1954,19 @@ function renderAgentChoiceCard() {
     !hasConfirmUpdateBatch &&
     /(?:\bOQ-\d+\b|Open\s+Questions\s*\(OQ\)|câu\s+hỏi\s+tồn\s+đọng)/i.test(lastMsg.text)
   );
-  if (!batch || isProceduralChoicePrompt(batch, lastMsg.text)) {
+  const hasUnresolvedSecFail = !isTier1Completed && (sec.flags || []).some((f) => {
+    const st = flagStatusOf(sectionStates[sec.id]?.flagValues?.[f.id]);
+    return st === 'FAIL' || st === 'NOT_YET_REASONABLE';
+  });
+  if (
+    !batch ||
+    isProceduralChoicePrompt(batch, lastMsg.text) ||
+    (
+      hasUnresolvedSecFail &&
+      !String(batch?.signature || '').startsWith('fix:') &&
+      lastAnsweredQuestionBySec[sec.id] === batch.signature
+    )
+  ) {
     batch = extractFeedbackFixChoices(
       lastMsg.text,
       isTier1Completed ? [] : sec.flags,
@@ -1963,10 +1975,6 @@ function renderAgentChoiceCard() {
     );
   }
   const isFixFallback = String(batch?.signature || '').startsWith('fix:');
-  const hasUnresolvedSecFail = !isTier1Completed && (sec.flags || []).some((f) => {
-    const st = flagStatusOf(sectionStates[sec.id]?.flagValues?.[f.id]);
-    return st === 'FAIL' || st === 'NOT_YET_REASONABLE';
-  });
   const prevUserMsg = messages.length >= 2 ? messages[messages.length - 2] : null;
   const justSubmittedSameFix = Boolean(
     isFixFallback &&

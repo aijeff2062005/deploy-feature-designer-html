@@ -55,8 +55,12 @@ async def uc_merge(
     artifacts = dict(callback_context.state.get("artifacts", {}))
     current = artifacts.get("use_cases", [])
     active = callback_context.state.get("active_user_story_id")
+    fd_actors = (artifacts.get("feature_definition") or {}).get("actors") or []
     merged, new_active = merge_use_cases(
-        current, parsed, active_user_story_id=active
+        current,
+        parsed,
+        active_user_story_id=active,
+        fd_actors=fd_actors,
     )
     artifacts["use_cases"] = merged
     callback_context.state["artifacts"] = artifacts
@@ -177,6 +181,14 @@ async def uc_discussion_inject(
         for i, (fid, info) in enumerate(flags.items())
         if str(info.get("status", "")).upper() in actionable
     ]
+    completion_note = ""
+    if not checklist and (callback_context.state.get("sections_status") or {}).get("use_cases") == "completed":
+        completion_note = (
+            "\n\n=== SECTION STATUS ===\n"
+            "SEC-04 (User Stories) đã đạt toàn bộ tiêu chí (tất cả flags đều PASS). "
+            "TUYỆT ĐỐI KHÔNG lặp lại các cảnh báo cũ (UC-F3, UC-F6, thiếu actor...) hay câu hỏi cũ từ lịch sử chat; "
+            "hãy xác nhận hoàn tất ngắn gọn và hướng dẫn người dùng xem SEC-05 (BPMN) hoặc bấm Validate trên thanh công cụ."
+        )
     wiki_block = format_approved_wiki_context(callback_context.state)
     insert_context(
         llm_request,
@@ -187,7 +199,8 @@ async def uc_discussion_inject(
         f"=== ACTIVE USER STORY ===\n{json.dumps({'id': active, 'complete': is_user_story_row_complete(active_row), 'row': active_row}, ensure_ascii=False, indent=2)}\n\n"
         f"=== CHECKLIST ===\n{json.dumps(checklist, ensure_ascii=False, indent=2)}\n\n"
         f"=== OPEN QUESTIONS ===\n{json.dumps(callback_context.state.get('open_questions', []), ensure_ascii=False)}\n\n"
-        f"=== ASSUMPTIONS ===\n{json.dumps(callback_context.state.get('assumptions', []), ensure_ascii=False)}",
+        f"=== ASSUMPTIONS ===\n{json.dumps(callback_context.state.get('assumptions', []), ensure_ascii=False)}"
+        f"{completion_note}",
     )
     from agents.sub_graph.shared.loop_guard import inject_reconcile_context_if_needed
 
@@ -235,6 +248,67 @@ _uc_flags = LlmAgent(
     after_model_callback=uc_flags_after,
 )
 
+async def uc_discussion_after(
+    callback_context: CallbackContext, llm_response: LlmResponse
+) -> None:
+    """Guard against stale-error echo when SEC-04 is already completed, then ensure choice card."""
+    if llm_response.content and llm_response.content.parts:
+        raw_text = llm_response.content.parts[0].text or ""
+        state = getattr(callback_context, "state", None) or {}
+        uc_flags = (state.get("flags") or {}).get("uc") or {}
+        sections_status = state.get("sections_status") or {}
+        has_open_uc_issue = any(
+            str((info or {}).get("status") or "").upper()
+            in {"FAIL", "MISSING_VALUE", "NOT_YET_REASONABLE", "PENDING_SEMANTIC", "WARNING"}
+            for info in uc_flags.values()
+            if isinstance(info, dict)
+        )
+        uc_completed = (
+            str(sections_status.get("use_cases") or "").lower() == "completed"
+            and not has_open_uc_issue
+        )
+        prev_prose = str(state.get("_last_uc_discussion_prose") or "").strip()
+        cur_prose = re.sub(
+            r"\s*<!--\s*AGENT[\s_-]+CHOICES[\s_-]+JSON\s*:[\s\S]*?-->",
+            "",
+            raw_text,
+            flags=re.IGNORECASE,
+        ).strip() if raw_text else ""
+        is_stale_echo = bool(
+            uc_completed
+            and cur_prose
+            and (
+                (prev_prose and cur_prose == prev_prose)
+                or any(
+                    marker in raw_text
+                    for marker in (
+                        "UC-F6 (WARNING)",
+                        "UC-F3",
+                        "chưa được gán cho bất kỳ User Story nào",
+                        "Actor không hợp lệ",
+                    )
+                )
+            )
+        )
+        if is_stale_echo:
+            cases = (state.get("artifacts") or {}).get("use_cases") or []
+            uc_ids = [
+                str(c.get("id"))
+                for c in cases
+                if isinstance(c, dict) and str(c.get("id") or "").strip()
+            ]
+            summary_list = ", ".join(uc_ids) if uc_ids else f"{len(cases)} User Story"
+            llm_response.content.parts[0].text = (
+                f"**SEC-04 (User Stories)** hiện đã hoàn thành toàn bộ kiểm tra với **{len(cases)} User Story** ({summary_list}).\n\n"
+                "- Tất cả Actor và Acceptance Criteria đều đã hợp lệ và khớp với Feature Definition / Business Rules.\n"
+                "- Bạn có thể xem sơ đồ **SEC-05 (BPMN Reference)** hoặc bấm **Validate** trên thanh công cụ để kiểm tra chéo toàn bộ gói tài liệu."
+            )
+        else:
+            state["_last_uc_discussion_prose"] = cur_prose
+
+    await ensure_choice_card_after_model(callback_context, llm_response)
+
+
 _uc_discussion = LlmAgent(
     name="uc_discussion",
     model=base_model,
@@ -256,10 +330,10 @@ _uc_discussion = LlmAgent(
     ),
     tools=discussion_tools(include_preview_bpmn=False),
     before_model_callback=[
-        create_history_filter(visible_authors=["uc_discussion"], max_turns=5),
+        create_history_filter(visible_authors=["uc_discussion"], max_turns=3),
         uc_discussion_inject,
     ],
-    after_model_callback=ensure_choice_card_after_model,
+    after_model_callback=uc_discussion_after,
 )
 
 uc_subgraph = Workflow(

@@ -74,6 +74,6 @@ class WorkflowData(BaseModel):
         None,
         description=(
             "Incremental delta patches to apply on top of CURRENT WORKFLOW. "
-            "Prefer this over rewriting full workflow_md_content when modifying/adding a few steps, BR refs, exceptions, or end states."
+            "Use only for small single-row edits; prefer returning full workflow_md_content when creating, restructuring, or fixing WF-F7."
         ),
     )

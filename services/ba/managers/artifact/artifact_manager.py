@@ -37,23 +37,34 @@ def _slug_actor_id(text: str, max_words: int = 4, max_len: int = 24) -> str:
     return slug or f"X{abs(hash(text)) % 10000}"
 
 
+def _normalize_actor_id_token(token: str) -> str:
+    """Normalize an actor ID token to ASCII uppercase form without diacritics."""
+    text = str(token or "").strip().replace("Đ", "D").replace("đ", "d")
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Z0-9_]+", "-", ascii_text.upper()).strip("-")
+
+
+def _normalize_actor_compare_key(token: str) -> str:
+    return _normalize_actor_id_token(token).replace("_", "-")
+
+
 def canonicalize_actor(actor: str) -> str:
     """Normalize to `ACT-ID: description` for UC-F3 matching."""
     raw = (actor or "").strip()
     if not raw:
         return ""
 
-    parenthesized = re.fullmatch(r"(ACT-[A-Z0-9_-]+)\s*\((.+)\)", raw, re.I)
+    parenthesized = re.fullmatch(r"(ACT-[^\s:()]+)\s*\((.+)\)", raw, re.I)
     if parenthesized:
-        return f"{parenthesized.group(1).upper()}: {parenthesized.group(2).strip()}"
+        return f"{_normalize_actor_id_token(parenthesized.group(1))}: {parenthesized.group(2).strip()}"
 
-    dashed = re.fullmatch(r"(ACT-[A-Z0-9_-]+)\s+-\s+(.+)", raw, re.I)
+    dashed = re.fullmatch(r"(ACT-[^\s:]+)\s+-\s+(.+)", raw, re.I)
     if dashed:
-        return f"{dashed.group(1).upper()}: {dashed.group(2).strip()}"
+        return f"{_normalize_actor_id_token(dashed.group(1))}: {dashed.group(2).strip()}"
 
     if ":" in raw:
         id_part, desc = raw.split(":", 1)
-        id_part = id_part.strip().upper()
+        id_part = _normalize_actor_id_token(id_part)
         desc = desc.strip()
         # Repair legacy values such as "ACT-ACT-KHACH-...: ACT-KHACH (...)".
         if id_part.startswith("ACT-ACT-") and desc.upper().startswith("ACT-"):
@@ -61,19 +72,75 @@ def canonicalize_actor(actor: str) -> str:
         if not id_part.startswith("ACT-"):
             embedded = re.search(r"\b(ACT-[A-Z0-9_-]+)\b", raw, re.I)
             if embedded:
-                id_part = embedded.group(1).upper()
+                id_part = _normalize_actor_id_token(embedded.group(1))
                 desc = re.sub(r"\(\s*\)|[-:]\s*$", "", raw.replace(embedded.group(0), "")).strip(" :-")
             else:
-                id_part = f"ACT-{_slug_actor_id(id_part)}"
+                id_part = f"ACT-{_slug_actor_id(raw.split(':', 1)[0])}"
         return f"{id_part}: {desc}" if desc else id_part
-    if re.fullmatch(r"ACT-[A-Z0-9_-]+", raw, re.I):
-        return raw.upper()
+    if re.fullmatch(r"ACT-[^\s:()]+", raw, re.I):
+        return _normalize_actor_id_token(raw)
     embedded = re.search(r"\b(ACT-[A-Z0-9_-]+)\b", raw, re.I)
     if embedded:
-        id_part = embedded.group(1).upper()
+        id_part = _normalize_actor_id_token(embedded.group(1))
         desc = re.sub(r"\(\s*\)", "", raw.replace(embedded.group(0), "")).strip(" :-–—")
         return f"{id_part}: {desc}" if desc else id_part
     return f"ACT-{_slug_actor_id(raw)}: {raw}"
+
+
+def resolve_canonical_actor_id(raw_actor_id: str, fd_actors: list[str] | None) -> str:
+    """Map an actor_id (including Vietnamese diacritic typos) to its unique FD ACT-ID."""
+    raw = str(raw_actor_id or "").strip()
+    if not raw or not fd_actors:
+        return raw
+
+    entries: list[tuple[str, str]] = []
+    for item in fd_actors:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if ":" in text:
+            cid, desc = text.split(":", 1)
+            cid = cid.strip()
+            desc = desc.strip()
+        else:
+            cid = actor_identity(text)
+            desc = ""
+        if cid:
+            entries.append((cid, desc))
+
+    if not entries:
+        return raw
+    if raw in {cid for cid, _ in entries}:
+        return raw
+
+    raw_key = _normalize_actor_compare_key(raw)
+    if not raw_key:
+        return raw
+
+    id_matches = list(dict.fromkeys(
+        cid for cid, _ in entries if _normalize_actor_compare_key(cid) == raw_key
+    ))
+    if len(id_matches) == 1:
+        return id_matches[0]
+
+    short_key = raw_key.removeprefix("ACT-")
+    desc_matches = list(dict.fromkeys(
+        cid
+        for cid, desc in entries
+        if desc and _normalize_actor_compare_key(desc) in {raw_key, short_key}
+    ))
+    if len(desc_matches) == 1:
+        return desc_matches[0]
+
+    short_id_matches = list(dict.fromkeys(
+        cid
+        for cid, _ in entries
+        if _normalize_actor_compare_key(cid).removeprefix("ACT-") == raw_key
+    ))
+    if len(short_id_matches) == 1:
+        return short_id_matches[0]
+
+    return raw
 
 
 def actor_identity(actor: str) -> str:

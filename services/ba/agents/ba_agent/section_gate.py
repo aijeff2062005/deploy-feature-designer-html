@@ -159,8 +159,15 @@ def record_package_change_review(state: dict[str, Any], edited_section: str) -> 
         failed = list(schema_blocked.get("failed_checks") or []) + failed
     flag_key = SECTION_FLAG_KEYS.get(edited_section)
     if flag_key:
+        existing_failed_ids = {
+            str(item.get("check_id") or "").strip().upper()
+            for item in failed
+            if isinstance(item, dict) and str(item.get("check_id") or "").strip()
+        }
         section_flags = (review_state.get("flags") or {}).get(flag_key) or {}
         for flag_id in sorted(required_blockers_for_state(review_state, flag_key)):
+            if flag_id.upper() in existing_failed_ids:
+                continue
             info = section_flags.get(flag_id) or {}
             status = str(info.get("status") or "MISSING").upper()
             if status != PASS:

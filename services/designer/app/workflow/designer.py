@@ -1264,7 +1264,11 @@ class HtmlDesigner:
         try:
             source_session = await self.store.get_session(UUID(str(source_id)))
             if not source_session or source_session.project_id != session.project_id:
-                raise ValueError("The Project Wiki source session is missing or belongs to another project")
+                logger.warning(
+                    "Project Design Wiki source session %s is missing or belongs to another project; skipping visual reference",
+                    source_id,
+                )
+                return None
             saved_visual_system = baseline.get("visual_system") or {}
             saved_platform = (saved_visual_system.get("platforms") or {}).get(platform) or {}
             source_screen_id = saved_platform.get("source_screen_id")
@@ -1275,13 +1279,23 @@ class HtmlDesigner:
                     source_session.id, str(source_screen_id), int(source_screen_version),
                 )
                 if source_screen and source_screen.platform != platform:
-                    raise ValueError("The pinned Project Wiki source screen platform does not match the requested platform")
+                    logger.warning(
+                        "Pinned Project Wiki source screen %s platform %s != %s; falling back to available screens",
+                        source_screen_id,
+                        source_screen.platform,
+                        platform,
+                    )
+                    source_screen = None
             if source_screen is None:
                 # Compatibility path for pre-snapshot Wiki entries.
                 source_screens = await self.store.list_screens(source_session.id, with_html=True)
                 candidates = [item for item in source_screens if item.html]
                 if not candidates:
-                    raise ValueError("The Project Wiki source session has no saved screen HTML")
+                    logger.warning(
+                        "Project Design Wiki source session %s has no saved screen HTML; continuing without reference image",
+                        source_id,
+                    )
+                    return None
                 source_screen = next((item for item in candidates if item.platform == platform), candidates[0])
             source_design = await design_context(self.store, source_session)
             html = await inline_assets(source_screen.html or "", session.project_id)

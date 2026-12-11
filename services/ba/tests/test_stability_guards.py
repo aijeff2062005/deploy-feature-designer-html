@@ -1339,3 +1339,264 @@ def test_loop_guard_detects_loop_reconciles_stale_flags_and_isolates_history() -
     assert "AUTO-RECONCILE MODE (LOOP BREAKER)" in joined
     assert "đồng bộ lại giúp tôi" in joined
     assert "Lỗi kỹ thuật cũ lặp lại" not in joined
+
+
+def test_wf_merge_keeps_wf_f7_fixing_rewrite_even_if_br_dropped() -> None:
+    import asyncio
+    import json
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import wf_merge_callback
+
+    broken_prev_md = (
+        "## Main Flow\n\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+        "| Step 1 | ACT-GUEST | Open login | BR-01 | None |\n"
+        "| Step 2 | ACT-GUEST | Submit | BR-02 | None |\n"
+        "| Step 3 | ACT-SYS | Complete | BR-01 | None -> ES-01 |\n\n"
+        "## Alternative Flows\n\n"
+        "| ID | Source Step | Branch Condition | Target |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| AF-01 | | Forgot password | Step 1 |\n\n"
+        "## End States\n\n"
+        "| ID | Source Step | Branch Condition | End State |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| ES-01 | Step 3 | Success | Logged in |\n"
+    )
+    fixed_md = broken_prev_md.replace("| AF-01 | | Forgot password | Step 1 |", "| AF-01 | Step 1 | Forgot password | Step 1 |").replace("| BR-02 |", "| BR-01 |")
+    payload = json.dumps({"workflow_md_content": fixed_md})
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 7,
+            "artifacts": {
+                "business_rules": [{"id": "BR-01"}, {"id": "BR-02"}],
+                "workflow": {"workflow_md_content": broken_prev_md},
+            },
+            "sections_status": {"workflow": "in_progress"},
+        }
+    )
+    resp = SimpleNamespace(content=types.Content(role="model", parts=[types.Part(text=payload)]))
+    asyncio.run(wf_merge_callback(ctx, resp))
+    saved = ctx.state["artifacts"]["workflow"]["workflow_md_content"]
+    assert "| AF-01 | Step 1 | Forgot password | Step 1 |" in saved
+    assert ctx.state["_ba_wf_dropped_brs"] == ["BR-02"]
+
+
+def test_wf_post_extract_router_runs_single_repair_pass_per_turn() -> None:
+    from google.genai import types
+    from agents.sub_graph.workflow.agent import (
+        ROUTE_WF_FLAGS,
+        ROUTE_WF_REPAIR,
+        route_wf_post_extract,
+    )
+
+    broken_md = (
+        "## Main Flow\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "|---|---|---|---|---|\n"
+        "| Step 1 | ACT-U | Start | BR-01 | None |\n"
+        "| Step 2 | ACT-S | Check | BR-01 | XOR |\n"
+        "| Step 3 | ACT-S | End | BR-01 | None -> ES-01 |\n\n"
+        "## Alternative Flows\n"
+        "| ID | Source Step | Branch Condition | Target |\n"
+        "|---|---|---|---|\n"
+        "| AF-01 | | Branch | Step 1 |\n\n"
+        "## End States\n"
+        "| ID | Source Step | Branch Condition | End State |\n"
+        "|---|---|---|---|\n"
+        "| ES-01 | Step 3 | Done | Done |\n"
+    )
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 9,
+            "_ba_workflow_changed_turn": 9,
+            "artifacts": {"workflow": {"workflow_md_content": broken_md}},
+        },
+        user_content=types.Content(role="user", parts=[types.Part(text="lưu workflow")]),
+        route=None,
+    )
+    route_wf_post_extract(ctx)
+    assert ctx.route == ROUTE_WF_REPAIR
+    assert ctx.state["_ba_wf_repair_turn"] == 9
+    assert ctx.state["_ba_wf_repair_issues"]
+
+    # Second call in the same turn must not loop; it routes to flags.
+    ctx.route = None
+    route_wf_post_extract(ctx)
+    assert ctx.route == ROUTE_WF_FLAGS
+
+
+def test_record_package_change_review_deduplicates_wf_f7() -> None:
+    from agents.ba_agent.section_gate import record_package_change_review
+
+    broken_md = (
+        "## Main Flow\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "|---|---|---|---|---|\n"
+        "| Step 1 | ACT-U | Start | | None |\n"
+        "| Step 2 | ACT-S | Mid | | None |\n"
+        "| Step 3 | ACT-S | End | | None -> ES-01 |\n\n"
+        "## Alternative Flows\n"
+        "| ID | Source Step | Branch Condition | Target |\n"
+        "|---|---|---|---|\n"
+        "| AF-01 | | Branch | Step 1 |\n\n"
+        "## End States\n"
+        "| ID | Source Step | Branch Condition | End State |\n"
+        "|---|---|---|---|\n"
+        "| ES-01 | Step 3 | Done | Done |\n"
+    )
+    state = {
+        "current_turn": 4,
+        "ticket_type": "NEW_FEATURE",
+        "artifacts": {
+            "feature_definition": {"goal": "g", "actors": ["ACT-U", "ACT-S"], "scope_in": ["x"]},
+            "business_rules": [],
+            "workflow": {"workflow_md_content": broken_md},
+        },
+        "flags": {
+            "wf": {
+                "WF-F1": {"status": "PASS"},
+                "WF-F2": {"status": "PASS"},
+                "WF-F4": {"status": "PASS"},
+                "WF-F5": {"status": "PASS"},
+                "WF-F6": {"status": "PASS"},
+                "WF-F7": {"status": "FAIL", "detail": "AF-01 has no explicit source Step."},
+            }
+        },
+        "sections_status": {"workflow": "in_progress"},
+        "open_questions": [],
+    }
+    record_package_change_review(state, "workflow")
+    failed = state["_ba_change_review"]["failed_checks"]
+    wf_f7_entries = [item for item in failed if item.get("check_id") == "WF-F7"]
+    assert len(wf_f7_entries) == 1
+
+
+def test_uc_discussion_after_replaces_stale_echo_when_sec04_completed() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.use_cases.agent import uc_discussion_after
+
+    stale_text = (
+        "Tôi cần xử lý cảnh báo trong CHECKLIST:\n"
+        "* UC-F6 (WARNING): Actor chưa được gán cho bất kỳ User Story nào.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"use_cases","question":"Chọn?","multi":false,"options":[{"label":"Phương án 1: A","value":"A"},{"label":"Phương án 2: B","value":"B"}]} -->'
+    )
+    ctx = SimpleNamespace(
+        state={
+            "active_section": "use_cases",
+            "sections_status": {"use_cases": "completed"},
+            "flags": {
+                "uc": {
+                    "UC-F1": {"status": "PASS"},
+                    "UC-F3": {"status": "PASS"},
+                    "UC-F6": {"status": "PASS"},
+                }
+            },
+            "artifacts": {
+                "use_cases": [{"id": "UC-01"}, {"id": "UC-02"}],
+            },
+        }
+    )
+    resp = SimpleNamespace(
+        content=types.Content(role="model", parts=[types.Part(text=stale_text)])
+    )
+    asyncio.run(uc_discussion_after(ctx, resp))
+    out = resp.content.parts[0].text
+    assert "UC-F6 (WARNING)" not in out
+    assert "SEC-04 (User Stories)" in out
+    assert "SEC-05 (BPMN Reference)" in out
+    assert "AGENT_CHOICES_JSON" not in out
+
+    # Clean workflow in a new turn routes straight to flags.
+    ctx.state["current_turn"] = 10
+    ctx.state["_ba_workflow_changed_turn"] = 10
+    ctx.state["artifacts"]["workflow"]["workflow_md_content"] = broken_md.replace(
+        "| AF-01 | | Branch | Step 1 |", "| AF-01 | Step 2 | Branch | Step 1 |"
+    )
+    ctx.route = None
+    route_wf_post_extract(ctx)
+    assert ctx.route == ROUTE_WF_FLAGS
+
+
+def test_record_package_change_review_deduplicates_wf_f7() -> None:
+    from agents.ba_agent.section_gate import record_package_change_review
+
+    broken_md = (
+        "## Main Flow\n"
+        "| Step | Actor | Action | BR | Gateway |\n"
+        "|---|---|---|---|---|\n"
+        "| Step 1 | ACT-U | Start | | None |\n"
+        "| Step 2 | ACT-S | Mid | | None |\n"
+        "| Step 3 | ACT-S | End | | None -> ES-01 |\n\n"
+        "## Alternative Flows\n"
+        "| ID | Source Step | Branch Condition | Target |\n"
+        "|---|---|---|---|\n"
+        "| AF-01 | | Branch | Step 1 |\n\n"
+        "## End States\n"
+        "| ID | Source Step | Branch Condition | End State |\n"
+        "|---|---|---|---|\n"
+        "| ES-01 | Step 3 | Done | Done |\n"
+    )
+    state = {
+        "current_turn": 4,
+        "ticket_type": "NEW_FEATURE",
+        "artifacts": {
+            "feature_definition": {"goal": "g", "actors": ["ACT-U", "ACT-S"], "scope_in": ["x"]},
+            "business_rules": [],
+            "workflow": {"workflow_md_content": broken_md},
+        },
+        "flags": {
+            "wf": {
+                "WF-F1": {"status": "PASS"},
+                "WF-F2": {"status": "PASS"},
+                "WF-F4": {"status": "PASS"},
+                "WF-F5": {"status": "PASS"},
+                "WF-F6": {"status": "PASS"},
+                "WF-F7": {"status": "FAIL", "detail": "AF-01 has no explicit source Step."},
+            }
+        },
+        "sections_status": {"workflow": "in_progress"},
+        "open_questions": [],
+    }
+    record_package_change_review(state, "workflow")
+    failed = state["_ba_change_review"]["failed_checks"]
+    wf_f7_entries = [item for item in failed if item.get("check_id") == "WF-F7"]
+    assert len(wf_f7_entries) == 1
+
+
+def test_uc_discussion_after_replaces_stale_echo_when_sec04_completed() -> None:
+    import asyncio
+    from google.genai import types
+    from agents.sub_graph.use_cases.agent import uc_discussion_after
+
+    stale_text = (
+        "Tôi cần xử lý cảnh báo trong CHECKLIST:\n"
+        "* UC-F6 (WARNING): Actor chưa được gán cho bất kỳ User Story nào.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"use_cases","question":"Chọn?","multi":false,"options":[{"label":"Phương án 1: A","value":"A"},{"label":"Phương án 2: B","value":"B"}]} -->'
+    )
+    ctx = SimpleNamespace(
+        state={
+            "active_section": "use_cases",
+            "sections_status": {"use_cases": "completed"},
+            "flags": {
+                "uc": {
+                    "UC-F1": {"status": "PASS"},
+                    "UC-F3": {"status": "PASS"},
+                    "UC-F6": {"status": "PASS"},
+                }
+            },
+            "artifacts": {
+                "use_cases": [{"id": "UC-01"}, {"id": "UC-02"}],
+            },
+        }
+    )
+    resp = SimpleNamespace(
+        content=types.Content(role="model", parts=[types.Part(text=stale_text)])
+    )
+    asyncio.run(uc_discussion_after(ctx, resp))
+    out = resp.content.parts[0].text
+    assert "UC-F6 (WARNING)" not in out
+    assert "SEC-04 (User Stories)" in out
+    assert "SEC-05 (BPMN Reference)" in out
+    assert "AGENT_CHOICES_JSON" not in out
