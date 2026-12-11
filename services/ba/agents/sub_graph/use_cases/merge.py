@@ -20,6 +20,7 @@ from agents.sub_graph.shared.flag_helpers import (
     was_passed,
 )
 from agents.sub_graph.use_cases.schemas import UseCasesData
+from managers.artifact.artifact_manager import resolve_canonical_actor_id
 
 
 def is_user_story_row_complete(uc: dict[str, Any] | None) -> bool:
@@ -75,6 +76,7 @@ def merge_use_cases(
     delta: UseCasesData,
     *,
     active_user_story_id: str | None = None,
+    fd_actors: list[str] | None = None,
 ) -> tuple[list[dict], str | None]:
     """Merge UC delta with one-active-story lock.
 
@@ -84,6 +86,10 @@ def merge_use_cases(
       (or there are no stories yet).
     """
     cases = [dict(c) for c in current]
+    if fd_actors:
+        for c in cases:
+            if isinstance(c, dict) and c.get("actor_id"):
+                c["actor_id"] = resolve_canonical_actor_id(str(c["actor_id"]), fd_actors)
     active = resolve_active_user_story_id(cases, active_user_story_id)
     if not delta.use_cases:
         return cases, active
@@ -92,12 +98,17 @@ def merge_use_cases(
 
     for item in delta.use_cases:
         proposed_id = (item.id or "").strip() or None
+        resolved_actor = (
+            resolve_canonical_actor_id(item.actor_id, fd_actors)
+            if fd_actors
+            else str(item.actor_id or "").strip()
+        )
         is_new = not proposed_id or proposed_id not in by_id
         if is_new:
             new_id = proposed_id or _next_id(cases)
             uc = {
                 "id": new_id,
-                "actor_id": item.actor_id,
+                "actor_id": resolved_actor,
                 "statement": item.statement.strip(),
                 "rule_ids": item.rule_ids or [],
                 "bpmn_node_ids": item.bpmn_node_ids or [],
@@ -111,7 +122,7 @@ def merge_use_cases(
         # Update existing row.
         uc = {
             "id": proposed_id,
-            "actor_id": item.actor_id,
+            "actor_id": resolved_actor,
             "statement": item.statement.strip(),
             "rule_ids": item.rule_ids or [],
             "bpmn_node_ids": item.bpmn_node_ids or [],
@@ -157,6 +168,21 @@ def check_uc_flags_logic(ctx) -> dict[str, Any]:
     fd_actors = ctx.state.get("artifacts", {}).get("feature_definition", {}).get(
         "actors", []
     )
+    if fd_actors and cases:
+        repaired_cases = []
+        repaired = False
+        for c in cases:
+            if isinstance(c, dict) and c.get("actor_id"):
+                resolved = resolve_canonical_actor_id(str(c["actor_id"]), fd_actors)
+                if resolved != c.get("actor_id"):
+                    c = {**c, "actor_id": resolved}
+                    repaired = True
+            repaired_cases.append(c)
+        if repaired:
+            cases = repaired_cases
+            artifacts = dict(ctx.state.get("artifacts", {}))
+            artifacts["use_cases"] = cases
+            ctx.state["artifacts"] = artifacts
     actor_ids = {_parse_actor_id(a) for a in fd_actors if a}
     br_ids = {
         str(r.get("id"))

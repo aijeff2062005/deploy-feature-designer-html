@@ -12,6 +12,7 @@ from agents.sub_graph.shared.constants import (
     PASS,
     PENDING_SEMANTIC,
     WARNING,
+    WF_F7_MAX_ISSUES_DETAIL,
 )
 from agents.sub_graph.shared.flag_helpers import (
     apply_not_yet_reset,
@@ -206,15 +207,14 @@ def check_wf_flags_logic(ctx) -> dict[str, Any]:
     else:
         flags["WF-F6"] = flag_dict(6, "End states defined", WARNING)
 
-    # WF-F7: deterministic BPMN links — warning-only for compatibility with
-    # existing workflows; new/edited workflows should resolve every route.
+    # WF-F7: deterministic BPMN connectivity blocker; every route must resolve before BPMN generation.
     connection_issues = workflow_connection_issues(content) if has_content else []
     if connection_issues:
         flags["WF-F7"] = flag_dict(
             7,
             "Workflow BPMN connections",
             FAIL,
-            " ".join(connection_issues[:8]),
+            " ".join(connection_issues[:WF_F7_MAX_ISSUES_DETAIL]),
         )
     else:
         flags["WF-F7"] = flag_dict(7, "Workflow BPMN connections", PASS)

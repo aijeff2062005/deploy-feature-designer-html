@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
+from typing import Any
 
+from google.adk import Context
 from google.adk.agents import LlmAgent
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
-from agents.sub_graph.shared.constants import PENDING_SEMANTIC
+from agents.sub_graph.shared.constants import (
+    PENDING_SEMANTIC,
+    WF_DISCUSSION_HISTORY_TURNS,
+    WF_EXTRACTOR_HISTORY_TURNS,
+    WF_F7_MAX_ISSUES_DETAIL,
+)
 from agents.sub_graph.shared.context_trim import (
+    WORKFLOW_FULL_MAX_CHARS,
     empty_extractor_response,
     extract_latest_user_text,
     should_skip_extractor_for_question,
@@ -40,13 +49,22 @@ from callbacks.inject_context import insert_context
 from config.model_config import base_model, fast_model
 from utils.utils import parse_str_to_dict
 
-from google.adk.workflow import Workflow
+from google.adk.workflow import Workflow, node
 
 from agents.sub_graph.workflow.nodes.flags_checker.logic import check_wf_flags_logic
 from agents.ba_agent.section_gate import (
+    REQUIRED_BLOCKERS,
     mark_downstream_needs_review,
     record_package_change_review,
 )
+from managers.control.bpmn import (
+    format_workflow_connection_issue_vi,
+    normalize_workflow_markdown,
+    parse_workflow_steps,
+    workflow_connection_issues,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def _preserve_omitted_workflows(previous: str, updated: str) -> tuple[str, list[str]]:
@@ -140,6 +158,31 @@ def _append_rows_to_section(updated: str, section_name: str, addition: str) -> t
     return next_text, next_text != updated
 
 
+def _replace_normalized_block(text: str, target: str, replacement: str) -> tuple[str, bool]:
+    """Fallback find/replace using line-level whitespace normalization when exact match misses."""
+    target_lines = [" ".join(ln.split()) for ln in target.splitlines() if ln.strip()]
+    if not target_lines:
+        return text, False
+    lines = text.splitlines(keepends=True)
+    non_empty_indices = [i for i, ln in enumerate(lines) if ln.strip()]
+    norm_non_empty = [" ".join(lines[i].split()) for i in non_empty_indices]
+    span = len(target_lines)
+    matches = [
+        pos
+        for pos in range(0, len(norm_non_empty) - span + 1)
+        if norm_non_empty[pos : pos + span] == target_lines
+    ]
+    if len(matches) != 1:
+        return text, False
+    start_line = non_empty_indices[matches[0]]
+    end_line = non_empty_indices[matches[0] + span - 1]
+    rep = replacement
+    if rep and not rep.endswith("\n") and lines[end_line].endswith("\n"):
+        rep = rep + "\n"
+    updated = "".join(lines[:start_line]) + rep + "".join(lines[end_line + 1 :])
+    return updated, updated != text
+
+
 def _apply_workflow_patches(
     previous: str, patches: list[WorkflowPatch]
 ) -> tuple[str, bool]:
@@ -157,6 +200,14 @@ def _apply_workflow_patches(
                     updated = next_text
                     changed = True
                 matched_find = True
+            else:
+                next_text, block_changed = _replace_normalized_block(updated, target, replacement)
+                if block_changed:
+                    updated = next_text
+                    changed = True
+                    matched_find = True
+                else:
+                    logger.warning("wf_merge_callback: patch.find did not match current workflow")
         if patch.append_to_section:
             raw_append = patch.append_to_section.strip()
             # Handle malformed patches where the model put a heading + table rows inside append_to_section.
@@ -184,20 +235,32 @@ _BR_ID_RE = re.compile(r"\bBR-[A-Z0-9-]+\b", re.IGNORECASE)
 
 def _preserve_dropped_active_br_rows(
     previous: str, updated: str, active_br_ids: set[str]
-) -> str:
-    """Keep rows referencing active Business Rules if a full rewrite accidentally drops them."""
+) -> tuple[str, list[str]]:
+    """Guard against accidental BR drops, but never revert a rewrite that fixes WF-F7."""
     if not previous.strip() or not updated.strip() or not active_br_ids:
-        return updated
+        return updated, []
     old_refs = {m.upper() for m in _BR_ID_RE.findall(previous)} & active_br_ids
     new_refs = {m.upper() for m in _BR_ID_RE.findall(updated)}
-    dropped = old_refs - new_refs
+    dropped = sorted(old_refs - new_refs)
     if not dropped:
-        return updated
+        return updated, []
 
-    # Row formats can differ across versions. Copying old EX/traceability rows
-    # into a new five-column Main Flow corrupts both the document and the graph.
-    # Keep the previous complete document until the model supplies all active BRs.
-    return previous
+    old_issues = workflow_connection_issues(previous)
+    new_issues = workflow_connection_issues(updated)
+    if old_issues and not new_issues:
+        logger.warning(
+            "wf_merge_callback: keeping WF-F7-fixing rewrite despite dropped BRs %s",
+            dropped,
+        )
+        return updated, dropped
+
+    # Keep the previous complete document when a rewrite dropped active BRs
+    # without improving BPMN connectivity.
+    logger.warning(
+        "wf_merge_callback: reverted rewrite that dropped active BRs %s without fixing WF-F7",
+        dropped,
+    )
+    return previous, dropped
 
 
 async def wf_merge_callback(
@@ -210,23 +273,29 @@ async def wf_merge_callback(
     )
     parsed_dict = parse_str_to_dict(response_text)
     if not parsed_dict:
+        if response_text.strip():
+            logger.warning("wf_merge_callback: could not parse JSON from extractor output")
         return
     try:
         parsed = WorkflowData.model_validate(parsed_dict)
-    except Exception:
+    except Exception as exc:
+        logger.warning("wf_merge_callback: WorkflowData validation failed: %s", exc)
         return
     state = callback_context.state
     artifacts = dict(state.get("artifacts", {}))
     wf = dict(artifacts.get("workflow", {}))
     previous_content = str(wf.get("workflow_md_content") or "")
     preserved: list[str] = []
+    dropped_brs: list[str] = []
     content_changed = False
     full_candidate = ""
     full_changed = False
     if parsed.workflow_md_content and parsed.workflow_md_content.strip():
-        from managers.control.bpmn import _heading_section, parse_workflow_steps
+        from managers.control.bpmn import _heading_section
 
-        sanitized_md = _sanitize_workflow_markdown(parsed.workflow_md_content.strip())
+        sanitized_md = normalize_workflow_markdown(
+            _sanitize_workflow_markdown(parsed.workflow_md_content.strip())
+        )
         updated_content, preserved = _preserve_omitted_workflows(
             previous_content, sanitized_md
         )
@@ -253,7 +322,7 @@ async def wf_merge_callback(
             for item in (artifacts.get("business_rules") or [])
             if isinstance(item, dict) and str(item.get("id") or "").strip()
         }
-        updated_content = _preserve_dropped_active_br_rows(
+        updated_content, dropped_brs = _preserve_dropped_active_br_rows(
             previous_content, updated_content, active_br_ids
         )
         full_candidate = updated_content
@@ -265,6 +334,8 @@ async def wf_merge_callback(
         patched_content, patch_changed = _apply_workflow_patches(
             previous_content, parsed.workflow_patches
         )
+        if patch_changed:
+            patched_content = normalize_workflow_markdown(patched_content)
 
     if full_changed and patch_changed:
         full_rows = full_candidate.count("\n|")
@@ -281,6 +352,10 @@ async def wf_merge_callback(
     elif patch_changed:
         wf["workflow_md_content"] = patched_content
         content_changed = True
+    if content_changed and dropped_brs:
+        state["_ba_wf_dropped_brs"] = dropped_brs
+    elif content_changed:
+        state.pop("_ba_wf_dropped_brs", None)
     if parsed.artifact_id:
         aid = parsed.artifact_id.strip()
         if 1 <= len(aid) <= 64 and "{" not in aid and "}" not in aid and "\n" not in aid:
@@ -296,8 +371,6 @@ async def wf_merge_callback(
     artifacts["workflow"] = wf
     mapping_changed = False
     if parsed.handoff_mappings:
-        from managers.control.bpmn import parse_workflow_steps
-
         fd = dict(artifacts.get("feature_definition") or {})
         continuity = dict(fd.get("continuity") or {})
         handoffs = [dict(item) for item in continuity.get("handoffs") or []]
@@ -357,9 +430,7 @@ async def wf_extractor_inject(
         return empty_extractor_response(WorkflowData().model_dump_json())
     # Fast-path direct ingest when user pastes a complete structured Markdown workflow table.
     if user_text and re.search(r"(?im)^\|\s*Step\s*\|\s*Actor\s*\|", user_text):
-        from managers.control.bpmn import parse_workflow_steps
-
-        sanitized = _sanitize_workflow_markdown(user_text)
+        sanitized = normalize_workflow_markdown(_sanitize_workflow_markdown(user_text))
         parsed_steps = parse_workflow_steps(sanitized)
         if len(parsed_steps.get("steps") or []) >= 3:
             id_match = re.search(
@@ -409,7 +480,7 @@ async def wf_extractor_inject(
         if isinstance(info, dict) and str(info.get("status") or "").upper() != "PASS"
     }
     wf_f7_failed = str((wf_flags.get("WF-F7") or {}).get("status") or "").upper() == "FAIL"
-    wf = raw_wf if wf_f7_failed else trim_workflow(raw_wf)
+    wf = trim_workflow(raw_wf, max_md_chars=WORKFLOW_FULL_MAX_CHARS)
     br = trim_business_rules(state.get("artifacts", {}).get("business_rules", []))
     fd = trim_feature_definition(state.get("artifacts", {}).get("feature_definition", {}))
     change_review = state.get("_ba_change_review") or {}
@@ -423,16 +494,39 @@ async def wf_extractor_inject(
             or str(item.get("section") or "").lower() in {"workflow", "sec-03", ""}
         )
     ]
+    has_wf_f7_review = any(
+        str(item.get("check_id") or "").upper() == "WF-F7" for item in review_checks
+    )
     valid_main_flow_steps: list[str] = []
-    if wf_f7_failed and isinstance(raw_wf.get("workflow_md_content"), str) and raw_wf["workflow_md_content"].strip():
-        from managers.control.bpmn import parse_workflow_steps
-
+    valid_af_ids: list[str] = []
+    valid_exception_ids: list[str] = []
+    valid_end_state_ids: list[str] = []
+    if (
+        (wf_f7_failed or has_wf_f7_review)
+        and isinstance(raw_wf.get("workflow_md_content"), str)
+        and raw_wf["workflow_md_content"].strip()
+    ):
         parsed_wf = parse_workflow_steps(raw_wf["workflow_md_content"])
         valid_main_flow_steps = [
             str(s.get("step") or "").strip()
             for s in (parsed_wf.get("steps") or [])
             if str(s.get("step") or "").strip()
         ]
+        valid_af_ids = list(dict.fromkeys(
+            str(a.get("id") or "").strip()
+            for a in (parsed_wf.get("alternatives") or [])
+            if str(a.get("id") or "").strip()
+        ))
+        valid_exception_ids = list(dict.fromkeys(
+            str(e.get("id") or "").strip()
+            for e in (parsed_wf.get("exceptions") or [])
+            if str(e.get("id") or "").strip()
+        ))
+        valid_end_state_ids = list(dict.fromkeys(
+            str(es or "").strip()
+            for es in (parsed_wf.get("end_state_ids") or [])
+            if str(es or "").strip()
+        ))
     failed_block = ""
     if wf_flags or review_checks:
         failed_payload: dict[str, Any] = {
@@ -441,6 +535,12 @@ async def wf_extractor_inject(
         }
         if valid_main_flow_steps:
             failed_payload["valid_main_flow_steps"] = valid_main_flow_steps
+        if valid_af_ids:
+            failed_payload["valid_af_ids"] = valid_af_ids
+        if valid_exception_ids:
+            failed_payload["valid_exception_ids"] = valid_exception_ids
+        if valid_end_state_ids:
+            failed_payload["valid_end_state_ids"] = valid_end_state_ids
         failed_block = (
             "\n\n=== FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS ===\n"
             + json.dumps(failed_payload, ensure_ascii=False)
@@ -462,7 +562,10 @@ async def wf_flags_before(
     pending = {k: v for k, v in flags.items() if v.get("status") == PENDING_SEMANTIC}
     if not pending:
         return empty_evaluation_response()
-    wf = trim_workflow(callback_context.state.get("artifacts", {}).get("workflow", {}))
+    wf = trim_workflow(
+        callback_context.state.get("artifacts", {}).get("workflow", {}),
+        max_md_chars=WORKFLOW_FULL_MAX_CHARS,
+    )
     fd = trim_feature_definition(
         callback_context.state.get("artifacts", {}).get("feature_definition", {})
     )
@@ -500,7 +603,10 @@ async def wf_discussion_inject(
     )
 
 
-    wf = trim_workflow(callback_context.state.get("artifacts", {}).get("workflow", {}))
+    wf = trim_workflow(
+        callback_context.state.get("artifacts", {}).get("workflow", {}),
+        max_md_chars=WORKFLOW_FULL_MAX_CHARS,
+    )
     fd = trim_feature_definition(
         callback_context.state.get("artifacts", {}).get("feature_definition", {})
     )
@@ -525,7 +631,7 @@ async def wf_discussion_inject(
             "priority": i + 1,
             "flag_id": fid,
             "status": info.get("status"),
-            "required": fid in {"WF-F1", "WF-F2", "WF-F4", "WF-F5", "WF-F6", "WF-F7"},
+            "required": fid in REQUIRED_BLOCKERS["wf"],
             "message": info.get("detail") or info.get("name"),
         }
         for i, (fid, info) in enumerate(flags.items())
@@ -559,29 +665,10 @@ async def wf_discussion_inject(
     inject_reconcile_context_if_needed(callback_context, llm_request)
 
 
-_WF_CONN_TRANSLATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"^(.+?) starts from missing Step (.+?)\.?$"), r"\1 bắt đầu từ Step \2 không tồn tại"),
-    (re.compile(r"^(.+?) starts from missing (.+?)\.?$"), r"\1 bắt đầu từ \2 không tồn tại"),
-    (re.compile(r"^(.+?) references missing Step (.+?)\.?$"), r"\1 đang trỏ tới Step \2 không tồn tại"),
-    (re.compile(r"^(.+?) references missing (.+?)\.?$"), r"\1 đang trỏ tới \2 không tồn tại"),
-    (re.compile(r"^(.+?) has no explicit source Step\.?$"), r"\1 chưa có Source Step (bước nguồn) rõ ràng"),
-    (re.compile(r"^The last (.+?) action has no explicit Step/AF/EX/ES destination\.?$"), r"Bước cuối của \1 chưa có điểm đích (Step/AF/EX/ES) rõ ràng"),
-    (re.compile(r"^(.+?) has no explicit return Step or terminal destination\.?$"), r"\1 chưa có bước quay lại hoặc End State đích rõ ràng"),
-    (re.compile(r"^(.+?) has no explicit terminal branch condition\.?$"), r"\1 chưa có điều kiện nhánh kết thúc rõ ràng"),
-    (re.compile(r"^Duplicate Workflow ID:\s*(.+?)\.?$"), r"Trùng mã Workflow ID: \1"),
-    (re.compile(r"^Unresolved connection:\s*(.+?)\.?$"), r"Kết nối chưa hợp lệ: \1"),
-)
+_format_wf_connection_issue_vi = format_workflow_connection_issue_vi
 
 
-def _format_wf_connection_issue_vi(raw: str) -> str:
-    text = raw.strip().rstrip(".")
-    for pattern, repl in _WF_CONN_TRANSLATIONS:
-        if pattern.match(text):
-            return pattern.sub(repl, text)
-    return text
-
-
-def _format_wf_f7_detail_vi(detail: str, limit: int = 8) -> list[str]:
+def _format_wf_f7_detail_vi(detail: str, limit: int = WF_F7_MAX_ISSUES_DETAIL) -> list[str]:
     raw_detail = str(detail or "Cần sửa nguồn/đích của các nhánh.").strip()
     parts = [p.strip() for p in raw_detail.split(". ") if p.strip()]
     if not parts:
@@ -763,13 +850,13 @@ _wf_extractor = LlmAgent(
     model=fast_model,
     instruction=(
         "Trích xuất/cập nhật workflow markdown NGẮN GỌN cho **một** luồng/story tại một thời điểm. "
-        "Nếu user cung cấp bảng Sequence Flows và bảng nhánh có Source Step/Target, giữ nguyên cấu trúc kết nối tường minh đó, gồm System Exceptions và End States. Generator hỗ trợ trực tiếp; không đổi thành bảng 5 cột hoặc gom các nhánh thành văn xuôi. Khi chỉ xác nhận handoff, chỉ trả handoff_mappings, không viết lại workflow. "
+        "Nếu user chỉ xác nhận handoff, chỉ trả `handoff_mappings`, không viết lại workflow. "
         "CHỈ TRẢ PHẦN THAY ĐỔI (DELTA): Nếu tin nhắn user KHÔNG thêm/sửa bước, BR ref, exception hay end state nào (chỉ hỏi, xác nhận, hoặc yêu cầu xem preview), trả `{}` (để trống `workflow_md_content` và `workflow_patches`). "
         "Khi user yêu cầu sửa lỗi Validation/Review hoặc chọn phương án `Sửa ...` / `Bổ sung ...` (hoặc có mục trong `FAILED / ACTIONABLE FLAGS & PACKAGE CHECKS` như thiếu tham chiếu BR trong workflow `V-02` hoặc thiếu End State `WF-F6`), BẮT BUỘC phải tổng hợp và chèn đầy đủ các bước/nhánh/BR Ref/End State còn thiếu từ `BUSINESS RULES` và `FEATURE DEFINITION` vào workflow ngay trong lượt này. "
-        "Chỉ dùng MỘT trong hai cách: hoặc `workflow_patches`, hoặc `workflow_md_content` — KHÔNG trả đồng thời cả hai. Nếu dùng `workflow_patches`, `append_to_section` CHỈ chứa tên tiêu đề ngắn (vd `'Alternative Flows'`, `'End States'`), còn các dòng bảng mới đặt trong `replace`. Nếu thay đổi nhiều nơi hoặc thêm nhánh mới, ưu tiên trả toàn bộ `workflow_md_content` đầy đủ. "
+        "Chỉ dùng MỘT trong hai cách: hoặc `workflow_patches` (chỉ khi sửa 1-2 dòng đơn lẻ không đụng cấu trúc nhánh), hoặc `workflow_md_content` — KHÔNG trả đồng thời cả hai. Nếu dùng `workflow_patches`, `append_to_section` CHỈ chứa tên tiêu đề ngắn (vd `'Alternative Flows'`, `'End States'`), còn các dòng bảng mới đặt trong `replace`. Khi tạo mới, thay đổi nhiều nơi, thêm nhánh mới hoặc sửa lỗi `WF-F7`, BẮT BUỘC trả toàn bộ `workflow_md_content` đầy đủ. "
         "Artifact workflow có thể chứa NHIỀU workflow. Khi sửa một WF-ID bằng `workflow_md_content`, phải giữ nguyên đầy đủ mọi WF-ID khác và mọi bước/BR Ref hiện có; không được thay toàn bộ artifact bằng riêng luồng đang sửa. "
-        "Khi sửa lỗi kết nối `WF-F7` (đặc biệt các lỗi `missing Step`, `starts from missing`, `references missing`), BẮT BUỘC trả toàn bộ `workflow_md_content` đã cập nhật đầy đủ (KHÔNG trả `{}` và KHÔNG dùng `workflow_patches` rời rạc), đồng thời đối chiếu lại toàn bộ `Source Step` và `Target` trong `Alternative Flows`, `Exception Flows`, `End States` để khớp 100% với danh sách `valid_main_flow_steps` hiện có trong `Main Flow` (hoặc khôi phục các `Step` bị thiếu nếu luồng nghiệp vụ cần). "
-        "Khi sửa lỗi kết nối `WF-F7`, trích xuất workflow mới từ mô tả, hoặc người dùng yêu cầu bổ sung `Source Step` / `Target` / `End State`, BẮT BUỘC chuẩn hóa theo một chuẩn bảng kết nối tường minh thống nhất gồm: "
+        "Khi sửa lỗi kết nối `WF-F7` (đặc biệt các lỗi `missing Step`, `starts from missing`, `references missing`), BẮT BUỘC trả toàn bộ `workflow_md_content` đã cập nhật đầy đủ (KHÔNG trả `{}` và KHÔNG dùng `workflow_patches` rời rạc), đồng thời đối chiếu lại toàn bộ `Source Step` và `Target` trong `Alternative Flows`, `Exception Flows`, `End States` để khớp 100% với `valid_main_flow_steps`, `valid_af_ids`, `valid_exception_ids`, `valid_end_state_ids` (hoặc khôi phục các `Step` bị thiếu nếu luồng nghiệp vụ cần). "
+        "LUÔN chuẩn hóa workflow theo đúng 1 chuẩn 4 bảng kết nối tường minh thống nhất gồm: "
         "`## Main Flow` (`| Step | Actor | Action | BR | Gateway | Task Type |`, chỉ giữ bảng 5 cột `Step | Actor | Action | BR | Gateway` nếu chỉ vá một phần bảng 5 cột sẵn có; dùng `userTask` cho thao tác người dùng, `serviceTask` cho xử lý hệ thống, để trống nếu chưa rõ), "
         "`## Alternative Flows` (`| ID | Source Step | Branch Condition | Target |`), "
         "`## Exception Flows` (`| ID | Source Step | Branch Condition | Handling | Target | BR |`), "
@@ -784,16 +871,16 @@ _wf_extractor = LlmAgent(
         "Khi người dùng mô tả luồng tự nhiên mà chưa viết sẵn cột `Source Step`, `Target` hay `Task Type`, BẮT BUỘC bạn phải chủ động suy luận từ ngữ cảnh SEC-01 (`actors`, `continuity/handoffs`), SEC-02 (`business_rules`) và `Main Flow` của SEC-03 để điền đầy đủ ngay từ lượt trích xuất đầu tiên thay vì bỏ trống và bắt người dùng tự điền mã kỹ thuật. Chỉ để discussion hỏi lại phần nghiệp vụ nếu thực sự không thể xác định được nhánh đó rẽ từ bước nào hay kết thúc ra sao. "
         "LUÔN dùng ký tự mũi tên Unicode `→` trong văn bản thường; TUYỆT ĐỐI KHÔNG dùng LaTeX (`$\\rightarrow$`, `\\rightarrow`). "
         "Bao gồm đủ Exception Flows và End States. "
-        "Không lặp lại toàn bộ BR — chỉ tham chiếu BR-XX."
-        "For every confirmed Feature Definition handoff, return one handoff_mappings entry with its 1-based handoff_index and the exact Workflow End State ID. Mappings must be complete and one-to-one: no two handoffs may use the same Workflow End State ID. "
-        "When distinct confirmed branches currently share one broad End State, split that outcome into one branch-specific End State per handoff, assign each a unique unused Workflow End State ID, update the complete workflow markdown, and map each handoff to its matching ID. Do this from the existing branch conditions and destinations; do not ask the user to invent technical IDs. "
-        "Never copy exit_state_id into workflow_end_state_id unless that exact ID exists in Workflow End States. Never claim the mapping was saved unless the complete unique handoff_mappings list resolved against IDs in the saved workflow markdown and the deterministic WF-F6 result is PASS."
+        "Không lặp lại toàn bộ BR — chỉ tham chiếu BR-XX. "
+        "Với mỗi handoff đã xác nhận trong Feature Definition (`continuity.handoffs`), trả đúng 1 phần tử `handoff_mappings` gồm `handoff_index` (bắt đầu từ 1) và đúng mã End State trong Workflow (`workflow_end_state_id`). Ánh xạ phải đầy đủ và 1-1: không được để hai handoff dùng chung một End State ID. "
+        "Nếu nhiều nhánh đã xác nhận đang dùng chung một End State tổng quát, tự tách thành các dòng End State riêng theo từng nhánh với ID chưa dùng, cập nhật lại đầy đủ `workflow_md_content` và map 1-1 ngay mà không bắt người dùng tự đặt mã kỹ thuật. "
+        "Không bao giờ copy `exit_state_id` sang `workflow_end_state_id` nếu mã đó chưa tồn tại trong bảng End States của Workflow."
     ),
     output_schema=WorkflowData,
     before_model_callback=[
         create_history_filter(
             visible_authors=["wf_discussion"],
-            max_turns=2,
+            max_turns=WF_EXTRACTOR_HISTORY_TURNS,
         ),
         wf_extractor_inject,
     ],
@@ -841,18 +928,118 @@ _wf_discussion = LlmAgent(
     ),
     tools=discussion_tools(include_preview_bpmn=False),
     before_model_callback=[
-        create_history_filter(visible_authors=["wf_discussion"], max_turns=3),
+        create_history_filter(visible_authors=["wf_discussion"], max_turns=WF_DISCUSSION_HISTORY_TURNS),
         wf_discussion_inject,
     ],
     after_model_callback=wf_change_review_after,
 )
 
-# WF: skip OQ detector (already captured in FD) — 3 LLM calls not 4.
+ROUTE_WF_REPAIR = "wf_repair"
+ROUTE_WF_FLAGS = "wf_flags"
+
+
+def route_wf_post_extract(ctx: Context) -> str:
+    """Run at most one automatic WF-F7 repair pass per turn when newly saved workflow has connection issues."""
+    state = ctx.state
+    content = getattr(ctx, "user_content", None)
+    parts = getattr(content, "parts", None) or []
+    user_text = "\n".join(str(getattr(p, "text", "") or "") for p in parts if getattr(p, "text", None)).strip()
+    md = str(((state.get("artifacts") or {}).get("workflow") or {}).get("workflow_md_content") or "")
+    if (
+        md.strip()
+        and state.get("_ba_workflow_changed_turn") == state.get("current_turn")
+        and state.get("_ba_wf_repair_turn") != state.get("current_turn")
+    ):
+        issues = workflow_connection_issues(md)
+        if issues:
+            state["_ba_wf_repair_turn"] = state.get("current_turn")
+            state["_ba_wf_repair_issues"] = issues
+            logger.info("wf_post_extract_router: triggering single-pass auto-repair (%d issues)", len(issues))
+            ctx.route = ROUTE_WF_REPAIR
+            return user_text or "repair"
+    ctx.route = ROUTE_WF_FLAGS
+    return user_text or "continue"
+
+
+@node(name="wf_post_extract_router")
+def _wf_post_extract_router(ctx: Context) -> str:
+    return route_wf_post_extract(ctx)
+
+
+async def wf_repair_inject(
+    callback_context: CallbackContext, llm_request: LlmRequest
+) -> None:
+    state = callback_context.state
+    raw_wf = (state.get("artifacts") or {}).get("workflow") or {}
+    md = str(raw_wf.get("workflow_md_content") or "")
+    parsed_wf = parse_workflow_steps(md)
+    issues = state.get("_ba_wf_repair_issues") or workflow_connection_issues(md)
+    repair_payload = {
+        "wf_f7_issues": issues,
+        "valid_main_flow_steps": [
+            str(s.get("step") or "").strip()
+            for s in (parsed_wf.get("steps") or [])
+            if str(s.get("step") or "").strip()
+        ],
+        "valid_af_ids": list(dict.fromkeys(
+            str(a.get("id") or "").strip()
+            for a in (parsed_wf.get("alternatives") or [])
+            if str(a.get("id") or "").strip()
+        )),
+        "valid_exception_ids": list(dict.fromkeys(
+            str(e.get("id") or "").strip()
+            for e in (parsed_wf.get("exceptions") or [])
+            if str(e.get("id") or "").strip()
+        )),
+        "valid_end_state_ids": list(dict.fromkeys(
+            str(es or "").strip()
+            for es in (parsed_wf.get("end_state_ids") or [])
+            if str(es or "").strip()
+        )),
+    }
+    wf = trim_workflow(raw_wf, max_md_chars=WORKFLOW_FULL_MAX_CHARS)
+    br = trim_business_rules((state.get("artifacts") or {}).get("business_rules") or [])
+    fd = trim_feature_definition((state.get("artifacts") or {}).get("feature_definition") or {})
+    insert_context(
+        llm_request,
+        f"=== FEATURE DEFINITION ===\n{json.dumps(fd, ensure_ascii=False)}\n\n"
+        f"=== BUSINESS RULES ===\n{json.dumps(br, ensure_ascii=False)}\n\n"
+        f"=== CURRENT WORKFLOW ===\n{json.dumps(wf, ensure_ascii=False)}\n\n"
+        f"=== WF-F7 ISSUES TO REPAIR ===\n{json.dumps(repair_payload, ensure_ascii=False)}",
+    )
+
+
+_wf_repair_extractor = LlmAgent(
+    name="wf_repair_extractor",
+    model=base_model,
+    instruction=(
+        "Bạn là chuyên gia sửa lỗi kết nối Workflow (`WF-F7`). Nhiệm vụ DUY NHẤT: sửa toàn bộ các lỗi trong `WF-F7 ISSUES TO REPAIR` "
+        "và trả lại **toàn bộ** `workflow_md_content` hoàn chỉnh theo chuẩn 4 bảng (`## Main Flow`, `## Alternative Flows`, `## Exception Flows`, `## End States`). "
+        "KHÔNG trả `{}` và KHÔNG dùng `workflow_patches`. "
+        "Giữ nguyên toàn bộ bước nghiệp vụ, Actor, mã BR (`BR-xx`), prefix mã ngoại lệ (`E-xx`/`EX-xx`), và nội dung `End States` hiện có; "
+        "chỉ sửa hoặc bổ sung `Source Step`, `Target`, `Gateway`, hoặc `End State` bị thiếu/sai để mọi tham chiếu khớp 100% với `valid_main_flow_steps`, `valid_af_ids`, `valid_exception_ids`, `valid_end_state_ids`, "
+        "mỗi Gateway `XOR`/`AND` có ≥2 đường ra tường minh, và mọi bước đều nối thông từ Start tới End State. Dùng mũi tên Unicode `→`."
+    ),
+    output_schema=WorkflowData,
+    before_model_callback=[wf_repair_inject],
+    after_model_callback=wf_merge_callback,
+)
+
+
+# WF: skip OQ detector (already captured in FD) — with single-pass WF-F7 auto-repair when needed.
 wf_subgraph = Workflow(
     name="workflow_workflow",
     edges=[
         ("START", _wf_extractor),
-        (_wf_extractor, _wf_flags),
+        (_wf_extractor, _wf_post_extract_router),
+        (
+            _wf_post_extract_router,
+            {
+                ROUTE_WF_REPAIR: _wf_repair_extractor,
+                ROUTE_WF_FLAGS: _wf_flags,
+            },
+        ),
+        (_wf_repair_extractor, _wf_flags),
         (_wf_flags, _wf_discussion),
     ],
 )

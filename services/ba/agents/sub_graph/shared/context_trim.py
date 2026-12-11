@@ -8,6 +8,11 @@ from typing import Any
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
+from agents.sub_graph.shared.constants import (
+    WORKFLOW_DEFAULT_MAX_CHARS,
+    WORKFLOW_FULL_MAX_CHARS,
+)
+
 EXTRACTOR_SKIP_MAX_QUESTION_CHARS = 200
 _LEADING_EXPLAIN_QUESTION_RE = re.compile(
     r"^(?:tại sao|vì sao|giải thích|cho hỏi|cho mình hỏi|cho tôi hỏi|vì lý do gì|why|what is|explain)\b",
@@ -116,7 +121,7 @@ def trim_business_rules(rules: Any, *, max_rules: int = 20) -> list[dict[str, An
     return out
 
 
-def trim_workflow(wf: Any, *, max_md_chars: int = 2500) -> dict[str, Any]:
+def trim_workflow(wf: Any, *, max_md_chars: int = WORKFLOW_DEFAULT_MAX_CHARS) -> dict[str, Any]:
     """Shrink workflow artifact for inject; keep full md only when short."""
     if not isinstance(wf, dict):
         return {}
