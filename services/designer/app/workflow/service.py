@@ -328,7 +328,23 @@ class RunService:
         self._spawn(run_id, step(), f"{name}:{run_id}")
 
     def start(self, run_id: UUID, feedback: str = "None") -> None:
-        self._run(run_id, lambda: self.designer.analyze(run_id, feedback), "analyze")
+        self._run(run_id, lambda: self._start_request(run_id, feedback), "analyze")
+
+    async def _start_request(self, run_id: UUID, feedback: str) -> None:
+        """Supersede abandoned review checkpoints before processing a new request."""
+        run = await self._require_run(run_id)
+        for previous in await self.store.list_runs(run.session_id):
+            if (
+                previous.id == run_id
+                or previous.status != RunStatus.WAITING_REVIEW
+                or previous.stage not in {RunStage.REVIEW_SPEC, RunStage.REVIEW_FINAL}
+            ):
+                continue
+            await self.store.update_run(previous.id, status=RunStatus.CANCELLED)
+            await self.events.emit(previous.id, previous.revision, "run.cancelled", {
+                "stage": previous.stage.value,
+            })
+        await self.designer.analyze(run_id, feedback)
 
     async def review(self, run_id: UUID, request: ReviewCreate, *, approved_by: str | None = None) -> None:
         run = await self._require_run(run_id)

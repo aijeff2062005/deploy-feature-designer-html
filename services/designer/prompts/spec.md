@@ -21,6 +21,7 @@ Required screen design knowledge (follow these rules):
 For each `screens[]` item, create only the initial/default UI contract:
 - `id`, `name`, `platform`, `purpose`, `layout`, default-only `sections`, `data`, `must_show`, `navigation`, `source_ui_ids`, `visual_asset_role`, and a default-layout-only `ux_query`.
 - Treat `content_outline` as semantic descriptions of regions/components, not strings to print. Use only `visible_copy` as exact user-facing text; `must_show` contains only those exact strings. Use `default_actions` as the approved control/action inventory, translating its intent into concise user-facing labels where no exact text was supplied.
+- Copy the approved screen's structured `navigation` destination IDs exactly into `screens[].navigation`. This field is the contract for required prototype links; do not infer target IDs from button labels, action prose, or screen names. Keep it empty only when the approved source explicitly has no in-feature destinations.
 - Do not put state fields, conditional copy/actions, state rules, triggers, conditional regions, or state scenarios inside a `screens[]` item.
 
 `state_specs` is maintained separately by the BA workflow. Leave it empty in this response; do not infer or generate state data from the default brief. The backend preserves the BA's separate state references. The screen builder receives `screens[]` only and never receives `state_specs`.

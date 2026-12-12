@@ -12,7 +12,7 @@ Must show (exact texts): {{must_show}}
 Images: use only the supplied local illustration or user-provided assets. Do not fetch, search for, or add external images.
 Other screens and their canonical IDs (for `data-goto`):
 {{others}}
-For every internal screen-navigation control, set `data-goto` to the exact canonical screen ID above. Never derive an ID from the button label, action description, or screen name. If the approved action has no matching screen ID, leave it without `data-goto`; do not invent a destination.
+For every required destination in the approved `navigation` contract, attach `data-goto` with that exact canonical screen ID to the corresponding interactive control. Never derive an ID from the button label, action description, or screen name. If a required destination is missing from the contract, stop and report the missing contract field; do not invent a destination.
 
 Treat every screen in this flow as one shared transaction. Reuse the same fare difference, fixed fees, selected seat/add-on prices, tax, and grand total wherever they appear. The cost-review total and payment amount must match exactly; calculate the total from its displayed line items instead of inventing a separate payment amount. Keep the selected flight, seat, and add-ons consistent across the flow. Prefer explicit BA numbers; when BA supplied no numbers, choose one coherent sample calculation and repeat it unchanged on every relevant screen.
 

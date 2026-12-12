@@ -11,6 +11,7 @@ from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.adk.workflow import Workflow
+from google.genai import types
 
 from agents.sub_graph.shared.constants import PENDING_SEMANTIC
 from agents.sub_graph.shared.context_trim import (
@@ -123,15 +124,38 @@ async def uc_flags_before(
     pending = {k: v for k, v in flags.items() if v.get("status") == PENDING_SEMANTIC}
     if not pending:
         return empty_evaluation_response()
-    cases = callback_context.state.get("artifacts", {}).get("use_cases", [])
-    fd = callback_context.state.get("artifacts", {}).get("feature_definition", {})
-    br = callback_context.state.get("artifacts", {}).get("business_rules", [])
+    artifacts = callback_context.state.get("artifacts", {})
+    cases = artifacts.get("use_cases", [])
+    fd = artifacts.get("feature_definition", {}) or {}
+    scope_in = fd.get("scope_in", []) if isinstance(fd, dict) else []
+    continuity = fd.get("continuity", {}) if isinstance(fd, dict) else {}
+    compact_cases = []
+    for case in cases if isinstance(cases, list) else []:
+        if not isinstance(case, dict):
+            continue
+        compact = {key: case.get(key) for key in ("id", "actor_id", "statement")}
+        if "UC-F8" in pending:
+            compact["acceptance_criteria"] = [
+                {
+                    key: criterion.get(key)
+                    for key in ("id", "actor_ids", "given", "when", "then")
+                }
+                for criterion in case.get("acceptance_criteria", [])
+                if isinstance(criterion, dict)
+            ]
+        compact_cases.append(compact)
+    semantic_context = {
+        "pending_flags": list(pending),
+        "stories": compact_cases,
+    }
+    if "UC-F8" in pending:
+        semantic_context["scope_in"] = scope_in
+        if isinstance(continuity, dict) and continuity.get("incoming_handoffs"):
+            semantic_context["incoming_handoffs"] = continuity["incoming_handoffs"]
     insert_context(
         llm_request,
-        f"=== FEATURE DEFINITION ===\n{json.dumps(fd, ensure_ascii=False)}\n\n"
-        f"=== BUSINESS RULES ===\n{json.dumps(br, ensure_ascii=False)}\n\n"
-        f"=== USER STORIES ===\n{json.dumps(cases, ensure_ascii=False)}\n\n"
-        f"=== PENDING ===\n{json.dumps(pending, ensure_ascii=False)}",
+        f"=== SEMANTIC EVALUATION INPUT ===\n"
+        f"{json.dumps(semantic_context, ensure_ascii=False, separators=(',', ':'))}",
     )
     return None
 
@@ -214,7 +238,7 @@ _uc_flags_instruction = (
     else "Đánh giá UC-F5/UC-F8. Trả SemanticFlagsEvaluation JSON. KHÔNG gọi tool."
 )
 _uc_flags_instruction += (
-    "\n\nIf FEATURE DEFINITION.continuity.incoming_handoffs contains approved predecessor branches, verify that every applicable branch is represented by a happy-path AC Given. Each Given must match its recorded entry_state and cite its predecessor feature ID, approved version and End State ID. Return NOT_YET_REASONABLE for UC-F8 if any branch is missing, ambiguous or contradictory. Do not require incoming references when the feature has no predecessor."
+    "\n\nIf SEMANTIC EVALUATION INPUT.incoming_handoffs contains approved predecessor branches, verify that every applicable branch is represented by a happy-path AC Given. Each Given must match its recorded entry_state and cite its predecessor feature ID, approved version and End State ID. Return NOT_YET_REASONABLE for UC-F8 if any branch is missing, ambiguous or contradictory. Do not require incoming references when the feature has no predecessor."
 )
 
 _uc_extractor = LlmAgent(
@@ -229,6 +253,8 @@ _uc_extractor = LlmAgent(
         "BẮT BUỘC viết lại statement của TẤT CẢ các US trong bad_statement_ids theo đúng mẫu 'Là ..., tôi muốn ... để ...' và trả chúng trong `use_cases`. "
         "Một actor, một goal; AC cite BR-XX đã có. "
         "actor_id phải khớp ACT-ID từ Feature Definition. "
+        "Trong mỗi AC, actor_ids là danh sách ACT-ID của các tác nhân tham gia trực tiếp đã được người dùng hoặc yêu cầu nguồn xác định rõ; "
+        "không suy diễn actor_ids từ Given/When/Then và không tự thêm actor không có trong Feature Definition. "
         "KHÔNG tự bịa thêm US mà người dùng chưa nêu. Không ghi đè artifact từ wiki."
     ),
     output_schema=UseCasesData,
@@ -244,6 +270,7 @@ _uc_flags = LlmAgent(
     model=fast_model,
     instruction=_uc_flags_instruction,
     output_schema=SemanticFlagsEvaluation,
+    generate_content_config=types.GenerateContentConfig(max_output_tokens=512),
     before_model_callback=uc_flags_before,
     after_model_callback=uc_flags_after,
 )

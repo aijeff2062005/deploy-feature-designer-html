@@ -8,6 +8,7 @@ Routes:
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -130,6 +131,13 @@ async def _persist_latest_state(session_service, user_id: str, session_id: str) 
     from managers.control.touchpoints import ensure_touchpoints_artifact
 
     if state and not is_readonly(state.get("feature_status")):
+        if isinstance((state.get("artifacts") or {}).get("use_cases"), list):
+            try:
+                from agents.sub_graph.use_cases.merge import check_uc_flags_logic
+
+                check_uc_flags_logic(SimpleNamespace(state=state))
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Failed to reconcile use-case flags before persistence: {e}")
         artifacts = state.get("artifacts") or {}
         had_bpmn = bool((artifacts.get("bpmn_reference") or {}).get("bpmn_xml_content"))
         existing_tp = artifacts.get("ui_touchpoints")

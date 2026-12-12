@@ -3016,6 +3016,7 @@ function renderWorkspace() {
             <div class="ws-ac-row">
               <span class="ws-item-id">${escapeHtml(ac.id || `AC-${ai + 1}`)}</span>
               <div class="ws-ac-gwt">
+                ${(ac.actor_ids || []).length ? `<div><strong>Actors</strong> ${(ac.actor_ids || []).map(id => `<span class="tag-chip chip-cyan">${escapeHtml(id)}</span>`).join(' ')}</div>` : ''}
                 <div><strong>Given</strong> ${escapeHtml(ac.given || '')}</div>
                 <div><strong>When</strong> ${escapeHtml(ac.when || '')}</div>
                 <div><strong>Then</strong> ${escapeHtml(ac.then || '')}</div>

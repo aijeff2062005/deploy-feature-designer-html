@@ -19,6 +19,9 @@ export type ProjectSummary = {
 export type Member = { id: string; username: string; name: string; roles: string[] };
 export type ProjectDetail = ProjectSummary & { members: Member[] };
 export type HulyProjectMatch = { id: string; huly_id: string; identifier: string; name: string };
+export type HulyAccountLink =
+  | { linked: false; oauth_enabled?: boolean }
+  | { linked: true; oauth_enabled?: boolean; auth_method: "token" | "oauth"; huly_account_id: string; huly_identity: string; workspace: string; linked_at?: string };
 export type DesignerChatSession = { id: string; project_id: string; title: string };
 export type DesignerChatRun = { id: string; status: string; prompt?: string; assistant_message?: string | null; created_at?: string; error?: { message?: string } | null };
 export type ProjectStyleOption = {
@@ -198,8 +201,15 @@ export const api = {
   me: () => call<User>("/me"),
   mockUsers: () => call<MockUser[]>("/auth/mock-users"),
   authProviders: () => call<AuthProviders>("/auth/providers"),
+  hulyAccountLink: () => call<HulyAccountLink>("/account/huly"),
+  linkHulyAccount: (token: string) => call<Exclude<HulyAccountLink, { linked: false }>>("/account/huly", {
+    method: "PUT", body: JSON.stringify({ token }),
+  }),
+  unlinkHulyAccount: () => call<{ ok: boolean }>("/account/huly", { method: "DELETE" }),
   login: (username: string, password: string) =>
     call<{ user: User }>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  register: (username: string, name: string, email: string, password: string) =>
+    call<{ user: User }>("/auth/register", { method: "POST", body: JSON.stringify({ username, name, email, password }) }),
   logout: () => call<{ ok: boolean }>("/auth/logout", { method: "POST" }),
   projects: () => call<ProjectSummary[]>("/projects"),
   project: (id: string) => call<ProjectDetail>(`/projects/${encodeURIComponent(id)}`),

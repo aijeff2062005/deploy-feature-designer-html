@@ -132,7 +132,7 @@ p { margin: 0; }
 .crumb-sep { opacity: 0.45; }
 .topbar-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .topbar-divider { width: 1px; height: 22px; background: var(--border-strong); }
-.user-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; color: var(--text-secondary); }
+.user-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--text-primary); }
 .user-name { white-space: nowrap; }
 
 .brand { display: inline-flex; align-items: center; gap: 12px; }
@@ -294,6 +294,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--v
 .login-divider { display: flex; align-items: center; gap: 12px; margin: clamp(14px, 2.5vh, 20px) 0; color: var(--text-muted); font-size: 12px; font-weight: 600; }
 .login-divider::before, .login-divider::after { content: ""; flex: 1; height: 1px; background: var(--bg-surface-hover); }
 .login-form { gap: 12px; }
+.login-mode-toggle { display: block; margin: 14px auto 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; font: 13px var(--font-main); }
+.login-mode-toggle strong { color: var(--violet); margin-left: 4px; }
 .login-form input { height: 44px; border-radius: 12px; background: var(--bg-surface); }
 .btn.lg { height: 46px; border-radius: 12px; font-size: 14.5px; }
 .login-demo { margin-top: clamp(14px, 2.5vh, 22px); }
@@ -309,6 +311,34 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--v
 .login-demo-user .mono { overflow: hidden; text-overflow: ellipsis; }
 .demo-info { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .login-foot { color: var(--text-muted); font-size: 12px; text-align: center; }
+.account-page { max-width: 900px; }
+.account-page > h1 { margin: 12px 0 22px; }
+.account-card, .account-identity { padding: 22px; margin-bottom: 16px; }
+.account-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 22px; }
+.account-card h2, .account-identity h2 { margin: 0; font-size: 18px; }
+.account-card h3 { margin: 0 0 8px; }
+.account-status { border-radius: 999px; padding: 6px 12px; background: var(--amber-soft); color: var(--amber); font-size: 12px; font-weight: 700; }
+.account-status.linked { background: rgba(16,185,129,.14); color: #059669; }
+.account-success { color: #059669; font-size: 13px; margin: 12px 0; }
+.account-oauth-card { opacity: .82; }
+.account-token { display: block; max-width: 520px; margin: 18px 0; }
+.account-token input { display: block; width: 100%; margin-top: 6px; }
+.account-token input:disabled { opacity: .65; cursor: not-allowed; }
+.account-notice { max-width: 700px; margin: 14px 0; }
+.account-identity p { margin: 10px 0 2px; }
+.profile-menu { position: relative; }
+.profile-trigger { border: 0; background: transparent; padding: 6px 10px; border-radius: 12px; cursor: pointer; gap: 9px; }
+.profile-trigger:hover, .profile-trigger.active { background: var(--bg-surface-raised); }
+.profile-dropdown { position: absolute; z-index: 100; top: calc(100% + 8px); right: 0; width: 320px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 16px; background: var(--bg-surface); box-shadow: var(--shadow-lg); }
+.profile-identity { display: flex; gap: 12px; align-items: center; padding: 12px; margin-bottom: 8px; }
+.profile-identity > span { display: flex; flex-direction: column; min-width: 0; }
+.profile-identity strong { font-size: 14px; font-weight: 750; color: var(--text-primary); }
+.profile-identity small { color: var(--text-muted); font-size: 12px; }
+.profile-dropdown > button { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; font: 600 13.5px var(--font-main); }
+.profile-dropdown > button:hover { background: var(--bg-surface-raised); }
+.profile-dropdown > button small { margin-left: auto; color: var(--text-muted); white-space: nowrap; font-size: 11.5px; font-weight: 600; }
+.profile-menu-divider { height: 1px; margin: 6px 2px; background: var(--border-subtle); }
+.profile-dropdown > .profile-logout { color: var(--danger, #dc2626); }
 
 @media (max-width: 960px) {
   .login { grid-template-columns: 1fr; }

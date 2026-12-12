@@ -5,13 +5,21 @@ from __future__ import annotations
 import re
 import uuid
 import os
+import hashlib
+import base64
+import asyncio
+import json
+import secrets
+from urllib.request import Request as UrlRequest, urlopen
+from urllib.error import HTTPError
 from typing import Any
 
 import mimetypes
 import unicodedata
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import RedirectResponse
 from platform_core import artifacts
 from platform_core.auth import CurrentUser, get_auth_settings, issue_token
 from platform_core.fastapi import authenticate, get_current_user
@@ -20,7 +28,7 @@ from platform_core.projects import PROJECT_ROLES, clear_cache
 from pydantic import BaseModel, Field
 
 from .db import connection
-from .passwords import verify_password
+from .passwords import hash_password, verify_password
 from .seed import DEMO_PASSWORD, seed_users
 
 public = APIRouter(prefix="/api/core")
@@ -39,6 +47,13 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1)
 
 
+class RegisterIn(BaseModel):
+    username: str = Field(min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=256)
+
+
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=2000)
@@ -51,6 +66,10 @@ class ProjectUpdateIn(ProjectIn):
 
 class HulyResolveIn(BaseModel):
     huly_url: str = Field(min_length=1, max_length=1000)
+
+
+class HulyTokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=8192)
 
 
 class MemberIn(BaseModel):
@@ -158,6 +177,33 @@ def login(body: LoginIn, response: Response) -> dict[str, Any]:
     return {"user": _user_view(row), "token": token}
 
 
+@public.post("/auth/register", status_code=201)
+def register(body: RegisterIn, response: Response) -> dict[str, Any]:
+    _require_mock()
+    username = body.username.strip().lower()
+    name = body.name.strip()
+    email = body.email.strip().lower()
+    if not name or "@" not in email:
+        raise HTTPException(422, detail={"code": "REGISTRATION_INVALID", "message": "Nhập họ tên và email hợp lệ."})
+    user_id = str(uuid.uuid4())
+    try:
+        with connection() as conn:
+            row = conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, platform_roles) "
+                "VALUES (%s, %s, %s, %s, %s) RETURNING *",
+                (user_id, username, name, hash_password(body.password), ["BA", "DESIGNER"]),
+            ).fetchone()
+    except Exception as exc:
+        if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
+            raise HTTPException(409, detail={"code": "USERNAME_EXISTS", "message": "Tên đăng nhập này đã được sử dụng."}) from exc
+        raise
+    user = CurrentUser(row["id"], row["username"], row["display_name"], frozenset(row["platform_roles"]))
+    settings = get_auth_settings()
+    token = issue_token(user, settings)
+    response.set_cookie(settings.auth_cookie_name, token, max_age=settings.auth_jwt_ttl_minutes * 60, httponly=True, samesite="lax", path="/")
+    return {"user": _user_view(row), "token": token}
+
+
 @public.post("/auth/logout")
 def logout(response: Response) -> dict[str, bool]:
     response.delete_cookie(get_auth_settings().auth_cookie_name, path="/")
@@ -170,6 +216,213 @@ def logout(response: Response) -> dict[str, bool]:
 @private.get("/me")
 def me() -> dict[str, Any]:
     return _current_view(get_current_user())
+
+
+def _huly_fernet():
+    from cryptography.fernet import Fernet
+
+    secret = get_auth_settings().auth_jwt_secret
+    key = base64.urlsafe_b64encode(hashlib.sha256(b"platform-core/huly-link/v1\0" + secret.encode()).digest())
+    return Fernet(key)
+
+
+def _huly_oauth_config() -> dict[str, str]:
+    return {
+        "issuer": os.environ.get("HULY_OAUTH_ISSUER", "").strip().rstrip("/"),
+        "client_id": os.environ.get("HULY_OAUTH_CLIENT_ID", "").strip(),
+        "client_secret": os.environ.get("HULY_OAUTH_CLIENT_SECRET", "").strip(),
+        "scope": os.environ.get("HULY_OAUTH_SCOPE", "openid profile email").strip(),
+        "public_url": os.environ.get("PLATFORM_PUBLIC_URL", "http://localhost:8080").rstrip("/"),
+    }
+
+
+def _huly_oauth_enabled(config: dict[str, str] | None = None) -> bool:
+    config = config or _huly_oauth_config()
+    return bool(config["issuer"] and config["client_id"] and config["client_secret"])
+
+
+def _oauth_metadata(issuer: str) -> dict[str, Any]:
+    parsed = urlsplit(issuer)
+    if parsed.scheme not in {"https", "http"} or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError("Invalid OAuth issuer URL")
+    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("OAuth issuer must use HTTPS")
+    request = UrlRequest(f"{issuer}/.well-known/openid-configuration", headers={"Accept": "application/json"})
+    with urlopen(request, timeout=10) as response:
+        metadata = json.loads(response.read().decode())
+    if metadata.get("issuer", "").rstrip("/") != issuer:
+        raise ValueError("OAuth discovery issuer does not match configuration")
+    if not metadata.get("authorization_endpoint") or not metadata.get("token_endpoint"):
+        raise ValueError("OAuth discovery document is missing required endpoints")
+    return metadata
+
+
+def _oauth_redirect_uri(config: dict[str, str]) -> str:
+    return f"{config['public_url']}/api/core/auth/huly/callback"
+
+
+@private.get("/account/huly")
+def get_huly_link() -> dict[str, Any]:
+    user = get_current_user()
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT huly_account_id, huly_identity, workspace, auth_method, linked_at FROM huly_account_links WHERE user_id=%s",
+            (user.id,),
+        ).fetchone()
+    if not row:
+        return {"linked": False, "oauth_enabled": _huly_oauth_enabled()}
+    return {"linked": True, "oauth_enabled": _huly_oauth_enabled(), **row}
+
+
+@private.get("/account/huly/oauth/start")
+def start_huly_oauth() -> RedirectResponse:
+    user = get_current_user()
+    config = _huly_oauth_config()
+    if not _huly_oauth_enabled(config):
+        raise HTTPException(503, detail={"code": "HULY_OAUTH_NOT_CONFIGURED", "message": "Đăng nhập OAuth với Huly chưa được cấu hình trên máy chủ."})
+    try:
+        metadata = _oauth_metadata(config["issuer"])
+    except Exception as exc:
+        raise HTTPException(503, detail={"code": "HULY_OAUTH_PROVIDER_UNAVAILABLE", "message": "Không kết nối được nhà cung cấp OAuth của Huly."}) from exc
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    with connection() as conn:
+        conn.execute("DELETE FROM huly_oauth_states WHERE created_at < now() - interval '10 minutes'")
+        conn.execute(
+            "INSERT INTO huly_oauth_states (state_hash, user_id, code_verifier) VALUES (%s, %s, %s)",
+            (hashlib.sha256(state.encode()).hexdigest(), user.id, verifier),
+        )
+    params = urlencode({
+        "client_id": config["client_id"],
+        "response_type": "code",
+        "scope": config["scope"],
+        "redirect_uri": _oauth_redirect_uri(config),
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+    return RedirectResponse(f"{metadata['authorization_endpoint']}?{params}", status_code=302)
+
+
+@public.get("/auth/huly/callback")
+def huly_oauth_callback(code: str = "", state: str = "", error: str = "") -> RedirectResponse:
+    config = _huly_oauth_config()
+    return_url = f"{config['public_url']}/account"
+    if not state:
+        return RedirectResponse(f"{return_url}?huly_oauth=error", status_code=303)
+    with connection() as conn:
+        row = conn.execute(
+            "DELETE FROM huly_oauth_states WHERE state_hash=%s AND created_at >= now() - interval '10 minutes' "
+            "RETURNING user_id, code_verifier",
+            (hashlib.sha256(state.encode()).hexdigest(),),
+        ).fetchone()
+    if not row or error or not code:
+        result = "cancelled" if error == "access_denied" else "error"
+        return RedirectResponse(f"{return_url}?huly_oauth={result}", status_code=303)
+    try:
+        metadata = _oauth_metadata(config["issuer"])
+        credentials = base64.b64encode(f"{config['client_id']}:{config['client_secret']}".encode()).decode()
+        payload = urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": _oauth_redirect_uri(config),
+            "code_verifier": row["code_verifier"],
+        }).encode()
+        token_request = UrlRequest(
+            metadata["token_endpoint"], data=payload,
+            headers={"Authorization": f"Basic {credentials}", "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+            method="POST",
+        )
+        with urlopen(token_request, timeout=15) as response:
+            token_data = json.loads(response.read().decode())
+        access_token = str(token_data.get("access_token") or "").strip()
+        if not access_token or not get_auth_settings().auth_jwt_secret:
+            raise ValueError("OAuth token response is incomplete")
+        workspace = os.environ.get("HULY_WORKSPACE", "").strip()
+        verifier_url = os.environ.get("HULY_ACCOUNT_VERIFY_URL", "").strip()
+        verifier_secret = os.environ.get("MCP_AUTH_TOKEN", "").strip()
+        if not workspace or not verifier_url or not verifier_secret:
+            raise ValueError("Huly account verification is not configured")
+        account = _verify_huly_account(verifier_url, verifier_secret, access_token, workspace)
+        account_id = str(account.get("account_id") or "").strip()
+        identity = str(account.get("identity") or "").strip()
+        if not account_id:
+            raise ValueError("Huly did not return an account identity")
+        encrypted = _huly_fernet().encrypt(access_token.encode()).decode()
+        with connection() as conn:
+            conn.execute(
+                "INSERT INTO huly_account_links (user_id, huly_account_id, huly_identity, workspace, token_ciphertext, auth_method) "
+                "VALUES (%s, %s, %s, %s, %s, 'oauth') ON CONFLICT (user_id) DO UPDATE SET "
+                "huly_account_id=EXCLUDED.huly_account_id, huly_identity=EXCLUDED.huly_identity, "
+                "workspace=EXCLUDED.workspace, token_ciphertext=EXCLUDED.token_ciphertext, "
+                "auth_method='oauth', linked_at=now()",
+                (row["user_id"], account_id, identity, workspace, encrypted),
+            )
+        return RedirectResponse(f"{return_url}?huly_oauth=linked", status_code=303)
+    except Exception:
+        return RedirectResponse(f"{return_url}?huly_oauth=error", status_code=303)
+
+
+def _verify_huly_account(url: str, secret: str, token: str, workspace: str) -> dict[str, Any]:
+    request = UrlRequest(
+        url,
+        data=json.dumps({"token": token, "workspace": workspace}).encode(),
+        headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(request, timeout=25) as response:
+        return json.loads(response.read().decode())
+
+
+@private.put("/account/huly")
+async def link_huly_account(body: HulyTokenIn) -> dict[str, Any]:
+    user = get_current_user()
+    verifier_url = os.environ.get("HULY_ACCOUNT_VERIFY_URL", "").strip()
+    verifier_secret = os.environ.get("MCP_AUTH_TOKEN", "").strip()
+    workspace = os.environ.get("HULY_WORKSPACE", "").strip()
+    if not verifier_url or not verifier_secret or not workspace:
+        raise HTTPException(503, detail={"code": "HULY_LINK_NOT_CONFIGURED", "message": "Chức năng liên kết Huly chưa được cấu hình trên máy chủ."})
+    try:
+        account = await asyncio.to_thread(
+            _verify_huly_account, verifier_url, verifier_secret, body.token, workspace
+        )
+    except HTTPException:
+        raise
+    except HTTPError as exc:
+        if exc.code == 401:
+            raise HTTPException(422, detail={"code": "HULY_TOKEN_INVALID", "message": "Token Huly không hợp lệ hoặc không có quyền truy cập workspace này."}) from exc
+        raise HTTPException(502, detail={"code": "HULY_VERIFY_FAILED", "message": "Không xác minh được tài khoản Huly. Hãy thử lại sau."}) from exc
+    except Exception as exc:
+        raise HTTPException(502, detail={"code": "HULY_VERIFY_FAILED", "message": "Không xác minh được tài khoản Huly. Hãy thử lại sau."}) from exc
+    account_id = str(account.get("account_id") or "").strip()
+    identity = str(account.get("identity") or "").strip()
+    if not account_id:
+        raise HTTPException(502, detail={"code": "HULY_IDENTITY_MISSING", "message": "Huly chưa trả về mã tài khoản để xác minh liên kết."})
+    encrypted = _huly_fernet().encrypt(body.token.encode()).decode()
+    try:
+        with connection() as conn:
+            conn.execute(
+                "INSERT INTO huly_account_links (user_id, huly_account_id, huly_identity, workspace, token_ciphertext) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET "
+                "huly_account_id=EXCLUDED.huly_account_id, huly_identity=EXCLUDED.huly_identity, "
+                "workspace=EXCLUDED.workspace, token_ciphertext=EXCLUDED.token_ciphertext, "
+                "auth_method='token', linked_at=now()",
+                (user.id, account_id, identity, workspace, encrypted),
+            )
+    except Exception as exc:
+        if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
+            raise HTTPException(409, detail={"code": "HULY_ACCOUNT_ALREADY_LINKED", "message": "Tài khoản Huly này đã được liên kết với một tài khoản AI Factory khác."}) from exc
+        raise
+    return {"linked": True, "oauth_enabled": _huly_oauth_enabled(), "auth_method": "token", "huly_account_id": account_id, "huly_identity": identity, "workspace": workspace}
+
+
+@private.delete("/account/huly")
+def unlink_huly_account() -> dict[str, bool]:
+    user = get_current_user()
+    with connection() as conn:
+        conn.execute("DELETE FROM huly_account_links WHERE user_id=%s", (user.id,))
+    return {"ok": True}
 
 
 @private.get("/users")

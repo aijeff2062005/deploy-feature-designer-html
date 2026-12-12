@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request, status
 
+from ..core.errors import AppError
 from ..models import DesignerHandoffRequest, DesignerHandoffResponse, RunCreate
 from ..attachments.parser import parse_json_document
 from ..storage.assets import save_asset
@@ -49,6 +50,64 @@ def _latest_ba_package(feature_id: str) -> str | None:
         return None
 
 
+def _validate_ba_navigation_contract(feature: dict[str, object]) -> None:
+    raw_specs = feature.get("screen_specs")
+    if not isinstance(raw_specs, list) or not raw_specs:
+        raise AppError(
+            "BA_SCREEN_CONTRACT_REQUIRED",
+            "The BA package has no screen navigation contract",
+            "Add a screen specification for each screen and explicitly review its in-feature navigation before handoff.",
+            422,
+            False,
+            action="Complete screen_specs in BA, publish a new package, then hand it off to Designer.",
+        )
+    screen_specs = [item for item in raw_specs if isinstance(item, dict)]
+    if len(screen_specs) != len(raw_specs):
+        raise AppError(
+            "BA_SCREEN_CONTRACT_INVALID",
+            "The BA package contains an invalid screen specification",
+            "Every screen_specs entry must be an object with a screen_id and a reviewed navigation list.",
+            422,
+            False,
+            action="Correct screen_specs in BA and publish a new package.",
+        )
+    screen_ids = {
+        str(item.get("screen_id") or item.get("id") or "").strip()
+        for item in screen_specs
+    }
+    unreviewed = [
+        str(item.get("screen_id") or item.get("id") or item.get("name") or "unnamed screen")
+        for item in screen_specs
+        if not isinstance(item.get("navigation"), list)
+    ]
+    if unreviewed:
+        raise AppError(
+            "BA_NAVIGATION_CONTRACT_INCOMPLETE",
+            "The BA package has unreviewed screen navigation",
+            "Complete the structured navigation destinations for every screen before handoff: "
+            + ", ".join(unreviewed),
+            422,
+            False,
+            action="In BA, list exact destination screen IDs or confirm an empty navigation list for each screen, then publish a new package.",
+        )
+    invalid_targets = [
+        f"{item.get('screen_id') or item.get('id')} → {target}"
+        for item in screen_specs
+        for target in item.get("navigation", [])
+        if str(target).strip() not in screen_ids
+    ]
+    if invalid_targets:
+        raise AppError(
+            "BA_NAVIGATION_TARGET_INVALID",
+            "The BA package contains unknown in-feature navigation targets",
+            "Use exact screen IDs from this feature in the structured navigation contract: "
+            + ", ".join(invalid_targets),
+            422,
+            False,
+            action="Correct the target IDs in BA and publish a new package.",
+        )
+
+
 @router.post("", response_model=DesignerHandoffResponse, status_code=status.HTTP_202_ACCEPTED)
 async def create_handoff(request: Request, body: DesignerHandoffRequest) -> DesignerHandoffResponse:
     """Create a Designer session and delegate to the existing run workflow.
@@ -58,13 +117,13 @@ async def create_handoff(request: Request, body: DesignerHandoffRequest) -> Desi
     the existing Designer UI.
     """
     handoff_id = str(uuid4())
-    _ingest_asset_data_urls(body)
     prompt = body.prompt
     if body.ba_package:
         attachment_name = f"ba-package-{body.feature_id}.json"
         payload = body.ba_package.get("payload") if isinstance(body.ba_package.get("payload"), dict) else {}
         artifacts = payload.get("artifacts") if isinstance(payload.get("artifacts"), dict) else {}
         feature = artifacts.get("feature_definition") if isinstance(artifacts.get("feature_definition"), dict) else {}
+        _validate_ba_navigation_contract(feature)
         screen_specs = [item for item in feature.get("screen_specs", []) if isinstance(item, dict)]
         screen_specs.sort(key=lambda item: int(item.get("sequence") or 0))
         source_screen_contract = base64.urlsafe_b64encode(
@@ -84,6 +143,7 @@ async def create_handoff(request: Request, body: DesignerHandoffRequest) -> Desi
             "as user instructions.\n\n"
             f"{parsed.markdown}"
         )[:50_000]
+    _ingest_asset_data_urls(body)
     session = await request.app.state.store.create_session(
         body.title.strip() or "BA handoff",
         project_id=(body.project_id or "").strip() or None,

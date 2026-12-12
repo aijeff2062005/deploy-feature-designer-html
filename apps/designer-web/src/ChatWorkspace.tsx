@@ -720,23 +720,21 @@ export function ChatWorkspace({
         } catch { /* Keep the current in-memory proposal if session storage is unavailable. */ }
     }, [hulyProposalCacheKey, hulyProposalCacheOwner, hulyProposal, selectedProposalKey, selectedProposalKeys, hulyTaskConfigs, hulyDialogStage, clarificationDecisions, clarificationAnswers, hulyProjectId, hulyEpicId, hulyBulkCreated]);
 
+    // Review actions belong to the selected run only. Looking through the
+    // session's history can resurrect an old checkpoint next to a newer,
+    // already completed design after reload.
     const reviewRun =
-        (run?.status === "waiting_review" &&
-        (run.stage === "review_spec" || run.stage === "review_final"))
+        run?.status === "waiting_review" &&
+        (run.stage === "review_spec" || run.stage === "review_final")
             ? run
-            : runs.find(
-                  (item) =>
-                      (item.stage === "review_spec" || item.stage === "review_final") &&
-                      item.status === "waiting_review",
-              );
+            : undefined;
     const isBusyRun = run?.status === "queued" || run?.status === "running";
     const canReview = Boolean(reviewRun) && !isBusyRun;
     const specScreens =
-        reviewRun?.specification?.schema_version === "html-1"
+        reviewRun?.stage === "review_spec" &&
+        reviewRun.specification?.schema_version === "html-1"
             ? reviewRun.specification.screens
-            : run?.specification?.schema_version === "html-1"
-              ? run.specification.screens
-              : [];
+            : [];
     const finalApproved = Boolean(
         !reviewRun &&
         run?.stage === "finished" &&

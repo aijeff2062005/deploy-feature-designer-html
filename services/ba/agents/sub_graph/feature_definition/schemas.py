@@ -61,6 +61,14 @@ class FeatureScreenSpec(BaseModel):
     purpose: str | None = Field(None, description="What this screen lets the user accomplish.")
     sections: list[str] = Field(default_factory=list, description="Named UI blocks and required visible content.")
     actions: list[str] = Field(default_factory=list, description="Primary/secondary actions and destinations.")
+    navigation: list[str] | None = Field(
+        default=None,
+        description=(
+            "Exact screen_id values for every confirmed internal destination reachable from this screen. "
+            "Use an empty list only after confirming that the screen has no in-feature navigation; "
+            "leave null when navigation has not yet been reviewed or its destination is unresolved."
+        ),
+    )
     states: list[str] = Field(default_factory=list, description="Loading, empty, disabled, error, success, or other specified states.")
     rules: list[str] = Field(default_factory=list, description="Screen-specific business rules and validations.")
     data_contract: list[str] = Field(default_factory=list, description="Data passed in, calculated, or handed off by this screen.")

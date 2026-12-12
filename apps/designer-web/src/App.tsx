@@ -210,15 +210,10 @@ export default function App() {
     };
 
     const review = async (decision: "approved" | "changes_requested", feedback = "") => {
-        const pendingRun =
-            (activeRun?.status === "waiting_review" &&
-            (activeRun.stage === "review_spec" || activeRun.stage === "review_final"))
+        const pendingRun = activeRun?.status === "waiting_review" &&
+            (activeRun.stage === "review_spec" || activeRun.stage === "review_final")
                 ? activeRun
-                : runs.find(
-                      (item) =>
-                          (item.stage === "review_spec" || item.stage === "review_final") &&
-                          item.status === "waiting_review",
-                  ) ?? activeRun;
+                : undefined;
         if (!pendingRun) return;
         try {
             const checkpoint = pendingRun.stage === "review_final" ? "final" : "specification";

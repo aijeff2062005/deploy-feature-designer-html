@@ -5,9 +5,28 @@ CREATE TABLE IF NOT EXISTS users (
   id             TEXT PRIMARY KEY,          -- later: Keycloak `sub`
   username       TEXT UNIQUE NOT NULL,
   display_name   TEXT NOT NULL,
+  email          TEXT NOT NULL DEFAULT '',
   password_hash  TEXT,                      -- AUTH_MODE=mock only
   platform_roles TEXT[] NOT NULL DEFAULT '{}',
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS huly_account_links (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  huly_account_id TEXT NOT NULL UNIQUE,
+  huly_identity TEXT NOT NULL DEFAULT '',
+  workspace TEXT NOT NULL,
+  token_ciphertext TEXT,
+  auth_method TEXT NOT NULL DEFAULT 'token',
+  linked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE huly_account_links ALTER COLUMN token_ciphertext DROP NOT NULL;
+ALTER TABLE huly_account_links ADD COLUMN IF NOT EXISTS auth_method TEXT NOT NULL DEFAULT 'token';
+CREATE TABLE IF NOT EXISTS huly_oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_verifier TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS projects (
   id          TEXT PRIMARY KEY,

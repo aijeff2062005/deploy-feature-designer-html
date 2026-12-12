@@ -90,6 +90,12 @@ def merge_use_cases(
         for c in cases:
             if isinstance(c, dict) and c.get("actor_id"):
                 c["actor_id"] = resolve_canonical_actor_id(str(c["actor_id"]), fd_actors)
+            for ac in (c.get("acceptance_criteria") or []) if isinstance(c, dict) else []:
+                if isinstance(ac, dict) and isinstance(ac.get("actor_ids"), list):
+                    ac["actor_ids"] = [
+                        resolve_canonical_actor_id(str(actor_id), fd_actors)
+                        for actor_id in ac["actor_ids"]
+                    ]
     active = resolve_active_user_story_id(cases, active_user_story_id)
     if not delta.use_cases:
         return cases, active
@@ -112,7 +118,9 @@ def merge_use_cases(
                 "statement": item.statement.strip(),
                 "rule_ids": item.rule_ids or [],
                 "bpmn_node_ids": item.bpmn_node_ids or [],
-                "acceptance_criteria": [ac.model_dump() for ac in item.acceptance_criteria],
+                "acceptance_criteria": [
+                    _canonicalize_ac(ac.model_dump(), fd_actors) for ac in item.acceptance_criteria
+                ],
             }
             cases.append(uc)
             by_id[new_id] = uc
@@ -126,7 +134,9 @@ def merge_use_cases(
             "statement": item.statement.strip(),
             "rule_ids": item.rule_ids or [],
             "bpmn_node_ids": item.bpmn_node_ids or [],
-            "acceptance_criteria": [ac.model_dump() for ac in item.acceptance_criteria],
+            "acceptance_criteria": [
+                _canonicalize_ac(ac.model_dump(), fd_actors) for ac in item.acceptance_criteria
+            ],
         }
         by_id[proposed_id].update(uc)
 
@@ -155,6 +165,15 @@ def _next_id(cases: list[dict]) -> str:
     return f"US-{max(nums, default=0) + 1:02d}"
 
 
+def _canonicalize_ac(ac: dict[str, Any], fd_actors: list[str] | None) -> dict[str, Any]:
+    actor_ids = ac.get("actor_ids")
+    if fd_actors and isinstance(actor_ids, list):
+        ac["actor_ids"] = [
+            resolve_canonical_actor_id(str(actor_id), fd_actors) for actor_id in actor_ids
+        ]
+    return ac
+
+
 def check_uc_flags_logic(ctx) -> dict[str, Any]:
     cases = ctx.state.get("artifacts", {}).get("use_cases", [])
     if not isinstance(cases, list):
@@ -176,6 +195,23 @@ def check_uc_flags_logic(ctx) -> dict[str, Any]:
                 resolved = resolve_canonical_actor_id(str(c["actor_id"]), fd_actors)
                 if resolved != c.get("actor_id"):
                     c = {**c, "actor_id": resolved}
+                    repaired = True
+            if isinstance(c, dict):
+                criteria = []
+                for ac in c.get("acceptance_criteria") or []:
+                    if not isinstance(ac, dict):
+                        continue
+                    actor_values = ac.get("actor_ids") or []
+                    resolved_values = [
+                        resolve_canonical_actor_id(str(actor_id), fd_actors)
+                        for actor_id in actor_values
+                    ]
+                    if resolved_values != actor_values:
+                        ac = {**ac, "actor_ids": resolved_values}
+                        repaired = True
+                    criteria.append(ac)
+                if len(criteria) != len(c.get("acceptance_criteria") or []):
+                    c = {**c, "acceptance_criteria": criteria}
                     repaired = True
             repaired_cases.append(c)
         if repaired:
@@ -269,18 +305,16 @@ def check_uc_flags_logic(ctx) -> dict[str, Any]:
             content_hash_val=cases_hash,
         )
 
-    # UC-F6 actor coverage (warning, code)
+    # UC-F6 actor coverage uses only structured actor references from the contract.
     covered = {c.get("actor_id") for c in cases if c.get("actor_id")}
-    # Also count actors (e.g. system actors) explicitly referenced in AC Given/When/Then.
-    ac_text = "\n".join(
-        f"{ac.get('given', '')} {ac.get('when', '')} {ac.get('then', '')}"
+    covered.update(
+        str(actor_id).strip()
         for c in cases
         for ac in (c.get("acceptance_criteria") or [])
         if isinstance(ac, dict)
+        for actor_id in (ac.get("actor_ids") or [])
+        if str(actor_id).strip()
     )
-    for aid in actor_ids:
-        if aid and aid not in covered and aid in ac_text:
-            covered.add(aid)
     primary = {a for a in actor_ids if a}
     missing_actors = sorted(primary - covered) if primary else []
     if not cases:

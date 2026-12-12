@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+import re
 from typing import Any
 
 MAX_HANDOFF_ASSETS = 4
@@ -52,6 +54,77 @@ def _feature_definition(payload: dict[str, Any]) -> dict[str, Any]:
     return fd if isinstance(fd, dict) else {}
 
 
+def _normalize_internal_navigation(screen_specs: list[Any]) -> list[dict[str, Any]]:
+    """Project free-form legacy navigation values onto this feature's screen IDs.
+
+    ``navigation`` is an in-feature contract. Older/extractor-produced packages may
+    put a whole action sentence there; retain only exact IDs drawn from this same
+    screen inventory. Out-of-feature destinations remain in the screen actions and
+    continuity data, where they can be represented by their own contracts.
+    """
+    specs = [deepcopy(spec) for spec in screen_specs if isinstance(spec, dict)]
+    screen_ids = list(
+        dict.fromkeys(
+            str(spec.get("screen_id") or spec.get("id") or "").strip()
+            for spec in specs
+            if str(spec.get("screen_id") or spec.get("id") or "").strip()
+        )
+    )
+    patterns = [
+        (
+            screen_id,
+            re.compile(
+                rf"(?<![A-Za-z0-9_-]){re.escape(screen_id)}(?![A-Za-z0-9_-])",
+                re.IGNORECASE,
+            ),
+        )
+        for screen_id in screen_ids
+    ]
+
+    for spec in specs:
+        navigation = spec.get("navigation")
+        if not isinstance(navigation, list):
+            continue
+        destinations: list[str] = []
+        seen: set[str] = set()
+        raw_actions = spec.get("actions")
+        actions = [str(action) for action in raw_actions if action] if isinstance(raw_actions, list) else []
+        for value in navigation:
+            text = str(value or "").strip()
+            if text not in screen_ids and text not in actions:
+                actions.append(text)
+            for screen_id, pattern in patterns:
+                if pattern.search(text) and screen_id not in seen:
+                    destinations.append(screen_id)
+                    seen.add(screen_id)
+        spec["navigation"] = destinations
+        spec["actions"] = actions
+    return specs
+
+
+def _package_with_normalized_navigation(envelope: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Copy a package and normalize its screen contract without changing saved BA data."""
+    package = deepcopy(envelope)
+    payload = package.get("payload")
+    if not isinstance(payload, dict):
+        payload = {}
+        package["payload"] = payload
+    artifacts = payload.get("artifacts")
+    if not isinstance(artifacts, dict):
+        artifacts = {}
+        payload["artifacts"] = artifacts
+    feature = artifacts.get("feature_definition")
+    if not isinstance(feature, dict):
+        feature = payload.get("feature_definition")
+    if not isinstance(feature, dict):
+        feature = {}
+    artifacts["feature_definition"] = feature
+    raw_specs = feature.get("screen_specs")
+    specs = _normalize_internal_navigation(raw_specs if isinstance(raw_specs, list) else [])
+    feature["screen_specs"] = specs
+    return package, specs
+
+
 def _infer_platform(screen_specs: list[Any]) -> str:
     platforms = {
         str(spec.get("platform") or "").strip().lower()
@@ -79,8 +152,8 @@ def build_designer_handoff(envelope: dict[str, Any]) -> dict[str, Any]:
     handoff_correlation_id = f"{correlation_id or feature_id}:designer-v2"
     assets = _assets(payload)
     asset_ids = {item["id"] for item in assets}
+    ba_package, screen_specs = _package_with_normalized_navigation(envelope)
     fd = _feature_definition(payload)
-    screen_specs = [s for s in (fd.get("screen_specs") or []) if isinstance(s, dict)]
     raw_cont = fd.get("continuity") if isinstance(fd.get("continuity"), dict) else {}
     continuity = {
         "has_predecessor": raw_cont.get("has_predecessor"),
@@ -103,5 +176,5 @@ def build_designer_handoff(envelope: dict[str, Any]) -> dict[str, Any]:
         "continuity": continuity,
         "assets": assets,
         "asset_data_urls": _asset_data_urls(payload, allowed_ids=asset_ids),
-        "ba_package": envelope,
+        "ba_package": ba_package,
     }
