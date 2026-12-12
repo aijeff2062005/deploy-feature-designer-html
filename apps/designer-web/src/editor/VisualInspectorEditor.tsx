@@ -59,6 +59,7 @@ import {
 import { api, type BaConstraintsResponse, type BaViolation } from "../api";
 import type { Screen } from "../types";
 import { BRIDGE_SCRIPT_JS, BRIDGE_STYLE_CSS } from "./iframeBridge";
+import { getFrameAlignmentCoordinate, getPositionCoordinateStyleUpdates } from "./positionGeometry";
 import {
     FONT_CATALOG,
     buildGoogleFontUrl,
@@ -97,6 +98,7 @@ import {
     type ExtractedThemeTokens,
     type LayerKind,
     type LayerNode,
+    type PositionReferencePayload,
     type SourceDocumentState,
     type ThemeToken,
 } from "./visualDomEngine";
@@ -243,26 +245,224 @@ function formatColorWithAlpha(hex6: string, alphaPct: number): string {
     return `rgba(${r}, ${g}, ${b}, ${a})`;
 }
 
-function parseTransformProps(transformStr: string | undefined): {
+function parseTransformProps(transformStr: string | undefined, individualRotate: boolean): {
     rotateDeg: number;
     flipX: boolean;
     flipY: boolean;
+    operations: string[];
+    canEdit: boolean;
 } {
-    if (!transformStr || transformStr === "none") return { rotateDeg: 0, flipX: false, flipY: false };
-    const rotMatch = transformStr.match(/rotate\(\s*(-?\d+(?:\.\d+)?)deg\s*\)/i);
-    const rotateDeg = rotMatch ? Math.round(parseFloat(rotMatch[1])) : 0;
-    const flipX = /scaleX\(\s*-1\s*\)/i.test(transformStr);
-    const flipY = /scaleY\(\s*-1\s*\)/i.test(transformStr);
-    return { rotateDeg, flipX, flipY };
+    if (!transformStr || transformStr === "none") {
+        return { rotateDeg: 0, flipX: false, flipY: false, operations: [], canEdit: !individualRotate };
+    }
+    const parts = transformStr.match(/[a-zA-Z][a-zA-Z0-9]*\([^)]*\)/g) || [];
+    const rotation = parts.find((part) => /^rotate\(/i.test(part));
+    const scaleX = parts.find((part) => /^scaleX\(/i.test(part));
+    const scaleY = parts.find((part) => /^scaleY\(/i.test(part));
+    const rotationValue = rotation?.match(/^rotate\(\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*(deg|rad|grad|turn)\s*\)$/i);
+    const rawRotation = rotationValue ? Number.parseFloat(rotationValue[1]) : 0;
+    const rotationUnit = rotationValue?.[2].toLowerCase();
+    const rotateDeg = rotationUnit === "rad"
+        ? (rawRotation * 180) / Math.PI
+        : rotationUnit === "grad"
+            ? rawRotation * 0.9
+            : rotationUnit === "turn"
+                ? rawRotation * 360
+                : rawRotation;
+    const flipX = Boolean(scaleX && /-1/.test(scaleX));
+    const flipY = Boolean(scaleY && /-1/.test(scaleY));
+    const opaqueMatrixOnly = /^(matrix|matrix3d)\(/i.test(transformStr.trim()) && !rotation && !scaleX && !scaleY;
+    const unsupportedTransform = parts.some((part) => {
+        if (/^rotate(?:X|Y|Z|3d)\(/i.test(part)) return true;
+        const scaleAxis = part.match(/^scale[XY]\(\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*\)$/i);
+        if (/^scale[XY]\(/i.test(part) && !scaleAxis) return true;
+        if (scaleAxis && Number(scaleAxis[1]) < 0 && Number(scaleAxis[1]) !== -1) return true;
+        if (/^var\(/i.test(part)) return true;
+        return false;
+    });
+    const hasAmbiguousOperations = Boolean(rotation && !rotationValue) ||
+        parts.filter((part) => /^rotate\(/i.test(part)).length > 1 ||
+        parts.filter((part) => /^scaleX\(/i.test(part)).length > 1 ||
+        parts.filter((part) => /^scaleY\(/i.test(part)).length > 1;
+    return {
+        rotateDeg,
+        flipX,
+        flipY,
+        operations: parts,
+        canEdit: !opaqueMatrixOnly && !unsupportedTransform && !individualRotate && !hasAmbiguousOperations,
+    };
 }
 
-function buildTransformValue(rotateDeg: number, flipX: boolean, flipY: boolean): string {
+function buildTransformValue(rotateDeg: number, flipX: boolean, flipY: boolean, operations: string[] = []): string {
     const parts: string[] = [];
-    const normDeg = ((rotateDeg % 360) + 360) % 360;
-    if (normDeg !== 0) parts.push(`rotate(${normDeg}deg)`);
-    if (flipX) parts.push("scaleX(-1)");
-    if (flipY) parts.push("scaleY(-1)");
+    let rotationHandled = false;
+    let flipXHandled = false;
+    let flipYHandled = false;
+    for (const operation of operations) {
+        if (/^rotate\(/i.test(operation)) {
+            if (!rotationHandled && rotateDeg !== 0) parts.push(`rotate(${rotateDeg}deg)`);
+            rotationHandled = true;
+        } else if (/^scaleX\(\s*-1\s*\)$/i.test(operation)) {
+            if (!flipXHandled && flipX) parts.push("scaleX(-1)");
+            flipXHandled = true;
+        } else if (/^scaleY\(\s*-1\s*\)$/i.test(operation)) {
+            if (!flipYHandled && flipY) parts.push("scaleY(-1)");
+            flipYHandled = true;
+        } else {
+            parts.push(operation);
+        }
+    }
+    if (!rotationHandled && rotateDeg !== 0) parts.push(`rotate(${rotateDeg}deg)`);
+    if (!flipXHandled && flipX) parts.push("scaleX(-1)");
+    if (!flipYHandled && flipY) parts.push("scaleY(-1)");
     return parts.join(" ");
+}
+
+function normalizePixelOffset(raw: string): string | null {
+    return normalizeCssOffset("left", raw);
+}
+
+function normalizeCssOffset(property: "left" | "right" | "top" | "bottom", raw: string): string | null {
+    const value = raw.trim();
+    if (!value) return "";
+    const simpleValue = value.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(?:px)?$/i);
+    if (simpleValue) return `${Number(simpleValue[1])}px`;
+    return CSS.supports(property, value) ? value : null;
+}
+
+function normalizeRotation(raw: string): string | null {
+    const value = raw.trim().replace(/°|deg$/i, "").trim();
+    if (!value) return "";
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value)) return null;
+    return `${Number(value)}deg`;
+}
+
+function normalizeFrameCoordinate(raw: string): string | null {
+    const value = raw.trim();
+    if (!value) return "";
+    const match = value.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(?:px)?$/i);
+    return match ? `${Number(match[1])}px` : null;
+}
+
+function getScreenCoordinateStyleUpdates(
+    selected: ElementSelectionPayload,
+    prop: "left" | "top",
+    rawCoordinate: string,
+): Record<string, string> | null {
+    const normalized = normalizeFrameCoordinate(rawCoordinate);
+    if (!normalized) return null;
+    const targetCoordinate = Number.parseFloat(normalized);
+    const currentCoordinate = Number.parseFloat(prop === "left"
+        ? selected.computedStyles.rectX || "0"
+        : selected.computedStyles.rectY || "0");
+    if (!Number.isFinite(targetCoordinate) || !Number.isFinite(currentCoordinate)) return null;
+    const delta = Math.round((targetCoordinate - currentCoordinate) * 100) / 100;
+    if (delta === 0) return null;
+
+    const position = selected.inlineStyles.position || selected.computedStyles.position || "static";
+    if (position === "static") return { position: "relative", [prop]: `${delta}px` };
+
+    const currentOffset = selected.inlineStyles[prop] || selected.computedStyles[prop] || "";
+    if (!currentOffset || currentOffset === "auto") return { [prop]: `${delta}px` };
+    const simpleOffset = currentOffset.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(?:px)?$/i);
+    if (simpleOffset) return { [prop]: `${Math.round((Number(simpleOffset[1]) + delta) * 100) / 100}px` };
+    return { [prop]: `calc(${currentOffset} + ${delta}px)` };
+}
+
+type AlignmentMode = {
+    kind: "frame" | "grid" | "flex-row" | "flex-column" | "block" | "unsupported";
+    horizontal: boolean;
+    vertical: boolean;
+    description: string;
+    reverseHorizontal?: boolean;
+    reverseVertical?: boolean;
+};
+
+function getAlignmentMode(selected: ElementSelectionPayload): AlignmentMode {
+    const position = selected.inlineStyles.position || selected.computedStyles.position || "static";
+    if (position === "absolute" || position === "fixed") {
+        const reference = selected.positionReference;
+        const supported = Boolean(reference?.editable);
+        return {
+            kind: "frame",
+            horizontal: supported,
+            vertical: supported,
+            description: reference ? `Theo khung ${reference.label}` : "Chưa xác định được khung tham chiếu",
+        };
+    }
+    if (selected.computedStyles.parentWritingMode && selected.computedStyles.parentWritingMode !== "horizontal-tb") {
+        return { kind: "unsupported", horizontal: false, vertical: false, description: "Writing mode của phần tử cha cần căn chỉnh CSS nâng cao" };
+    }
+    const parentDisplay = selected.computedStyles.parentDisplay || "";
+    if (/^(grid|inline-grid)$/.test(parentDisplay)) {
+        return { kind: "grid", horizontal: true, vertical: true, description: "Theo Grid của phần tử cha" };
+    }
+    if (/^(flex|inline-flex)$/.test(parentDisplay)) {
+        const direction = selected.computedStyles.parentFlexDirection || "row";
+        const kind = direction.startsWith("column") ? "flex-column" : "flex-row";
+        const rowReversed = direction === "row-reverse";
+        const rightToLeft = selected.computedStyles.parentDirection === "rtl";
+        return {
+            kind,
+            horizontal: true,
+            vertical: true,
+            description: `Theo Flex ${direction} của phần tử cha`,
+            reverseHorizontal: kind === "flex-row" ? rowReversed !== rightToLeft : rightToLeft,
+            reverseVertical: kind === "flex-column" ? direction === "column-reverse" : false,
+        };
+    }
+    if (/^(block|flow-root|list-item)$/.test(parentDisplay) && /^(block|flex|grid|flow-root|list-item)$/.test(selected.computedStyles.display || "")) {
+        return { kind: "block", horizontal: true, vertical: false, description: "Theo lề ngang trong luồng bố cục" };
+    }
+    return { kind: "unsupported", horizontal: false, vertical: false, description: "Bố cục cha không hỗ trợ căn phần tử riêng lẻ" };
+}
+
+function alignmentIsActive(
+    selected: ElementSelectionPayload,
+    mode: AlignmentMode,
+    axis: "horizontal" | "vertical",
+    alignment: "start" | "center" | "end",
+): boolean {
+    const styles = selected.computedStyles;
+    if (mode.kind === "frame" && selected.positionReference) {
+        const reference = selected.positionReference;
+        const actual = axis === "horizontal" ? reference.coordinateX : reference.coordinateY;
+        const extent = axis === "horizontal" ? reference.width : reference.height;
+        const elementSize = axis === "horizontal" ? reference.elementWidth : reference.elementHeight;
+        const expected = alignment === "start" ? 0 : alignment === "center" ? (extent - elementSize) / 2 : extent - elementSize;
+        return Math.abs(actual - expected) < 1;
+    }
+    const usesSelfAlignment =
+        mode.kind === "grid" ||
+        (mode.kind === "flex-row" && axis === "vertical") ||
+        (mode.kind === "flex-column" && axis === "horizontal");
+    if (usesSelfAlignment) {
+        const propertyName = axis === "horizontal" && mode.kind === "grid" ? "justify-self" : "align-self";
+        const property = selected.inlineStyles[propertyName] || (propertyName === "justify-self" ? styles.justifySelf : styles.alignSelf);
+        const value = property === "auto" || property === "normal" ? "" : property;
+        const reverseAxis = propertyName === "justify-self" ? false : axis === "horizontal" ? mode.reverseHorizontal : mode.reverseVertical;
+        const effectiveAlignment = reverseAxis ? alignment === "start" ? "end" : alignment === "end" ? "start" : "center" : alignment;
+        const expected = propertyName === "justify-self"
+            ? effectiveAlignment === "start" ? ["left"] : effectiveAlignment === "center" ? ["center"] : ["right"]
+            : effectiveAlignment === "start" ? ["start", "flex-start", "self-start"] : effectiveAlignment === "center" ? ["center"] : ["end", "flex-end", "self-end"];
+        const parentValue = axis === "horizontal" ? styles.parentJustifyItems : styles.parentAlignItems;
+        const expectedParent = propertyName === "justify-self"
+            ? effectiveAlignment === "start" ? ["left", "start"] : effectiveAlignment === "center" ? ["center"] : ["right", "end"]
+            : effectiveAlignment === "start" ? ["start", "flex-start", "self-start"] : effectiveAlignment === "center" ? ["center"] : ["end", "flex-end", "self-end"];
+        return expected.includes(value || "") || (!value && expectedParent.includes(parentValue || ""));
+    }
+    const startProperty = axis === "horizontal" ? "margin-left" : "margin-top";
+    const endProperty = axis === "horizontal" ? "margin-right" : "margin-bottom";
+    const reverseAxis = axis === "horizontal" ? mode.reverseHorizontal : mode.reverseVertical;
+    const effectiveAlignment = reverseAxis ? alignment === "start" ? "end" : alignment === "end" ? "start" : "center" : alignment;
+    const startProp = selected.inlineStyles[startProperty] || (axis === "horizontal" ? styles.marginLeft : styles.marginTop);
+    const endProp = selected.inlineStyles[endProperty] || (axis === "horizontal" ? styles.marginRight : styles.marginBottom);
+    const startAuto = startProp === "auto";
+    const endAuto = endProp === "auto";
+    if (startAuto && endAuto) return effectiveAlignment === "center";
+    if (!startAuto && endAuto) return effectiveAlignment === "start";
+    if (startAuto && !endAuto) return effectiveAlignment === "end";
+    return false;
 }
 
 function getFigmaElementLabel(sel: ElementSelectionPayload): string {
@@ -286,6 +486,9 @@ function ScrubNumberInput({
     max,
     onChange,
     onScrubPreview,
+    onScrubCancel,
+    disabled = false,
+    normalizeValue,
 }: {
     prefix?: string;
     icon?: React.ReactNode;
@@ -297,14 +500,43 @@ function ScrubNumberInput({
     max?: number;
     onChange: (next: string) => void;
     onScrubPreview?: (next: string) => void;
+    onScrubCancel?: () => void;
+    disabled?: boolean;
+    normalizeValue?: (raw: string) => string | null;
 }) {
     const [dragValue, setDragValue] = useState<string | null>(null);
+    const [draftValue, setDraftValue] = useState<string | null>(null);
+    const [invalidDraft, setInvalidDraft] = useState(false);
+    const cancelOnBlurRef = useRef(false);
+    const dragCleanupRef = useRef<((cancelPreview?: boolean) => void) | null>(null);
+
+    const commitDraft = (raw: string) => {
+        const normalized = normalizeValue ? normalizeValue(raw) : raw.trim();
+        if (normalized === null) {
+            setInvalidDraft(true);
+            return false;
+        }
+        setInvalidDraft(false);
+        setDraftValue(null);
+        const currentNormalized = normalizeValue ? normalizeValue(value) : value.trim();
+        if (normalized !== currentNormalized) onChange(normalized);
+        return true;
+    };
+
+    useEffect(() => () => {
+        dragCleanupRef.current?.(true);
+        dragCleanupRef.current = null;
+    }, []);
+
+    const scrubSource = (value || placeholder || "0").trim().replace(/°/g, "deg");
+    const scrubMatch = scrubSource.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(px|%|rem|em|vw|vh|vmin|vmax|ch|ex|cm|mm|q|in|pt|pc|deg)?$/i);
 
     const handleScrubStart = (e: React.MouseEvent<HTMLSpanElement>) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || disabled || !scrubMatch) return;
         e.preventDefault();
-        const raw = (value || placeholder || "0").trim();
-        const parsed = parseFloat(raw);
+        setDraftValue(null);
+        setInvalidDraft(false);
+        const parsed = Number.parseFloat(scrubMatch[1]);
         const startNum = Number.isFinite(parsed) ? parsed : 0;
         const startX = e.clientX;
         const clamp = (n: number) => {
@@ -313,21 +545,35 @@ function ScrubNumberInput({
             if (max !== undefined) v = Math.min(max, v);
             return v;
         };
-        let latest = `${clamp(startNum)}${unit}`;
+        const detectedUnit = scrubMatch[2];
+        const scrubUnit = unit === "px" && detectedUnit ? detectedUnit : unit;
+        let latest = `${clamp(startNum)}${scrubUnit}`;
+        let didMove = false;
 
         const onMove = (ev: MouseEvent) => {
+            didMove = true;
             const step = ev.shiftKey ? 4 : 1;
             const nextNum = clamp(startNum + (ev.clientX - startX) * step);
-            latest = `${nextNum}${unit}`;
+            latest = `${nextNum}${scrubUnit}`;
             setDragValue(latest);
             onScrubPreview?.(latest);
         };
         const onUp = () => {
+            cleanup(false);
+            setDragValue(null);
+            const currentNormalized = normalizeValue ? normalizeValue(value) : value.trim();
+            const nextNormalized = normalizeValue ? normalizeValue(latest) : latest;
+            if (didMove && nextNormalized !== null && nextNormalized !== currentNormalized) onChange(nextNormalized);
+            else if (didMove) onScrubCancel?.();
+        };
+        const cleanup = (cancelPreview = false) => {
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
-            setDragValue(null);
-            if (latest !== value) onChange(latest);
+            if (cancelPreview && didMove) onScrubCancel?.();
+            if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
         };
+        dragCleanupRef.current?.(true);
+        dragCleanupRef.current = cleanup;
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
     };
@@ -336,7 +582,7 @@ function ScrubNumberInput({
         <div className="vi-prefix-input" title={title}>
             <span
                 className="vi-prefix-label scrub"
-                title="Kéo trái/phải để tăng giảm nhanh (giữ Shift = ×4)"
+                title={scrubMatch ? "Kéo trái/phải để tăng giảm nhanh (giữ Shift = ×4)" : "Giá trị CSS phức tạp; hãy nhập trực tiếp để giữ nguyên đơn vị và phép tính."}
                 onMouseDown={handleScrubStart}
             >
                 {icon ?? prefix}
@@ -345,10 +591,110 @@ function ScrubNumberInput({
                 type="text"
                 className="vi-input"
                 placeholder={placeholder}
-                value={dragValue ?? value}
-                onChange={(e) => onChange(e.target.value)}
+                value={dragValue ?? draftValue ?? value}
+                disabled={disabled}
+                aria-invalid={invalidDraft}
+                onFocus={(e) => {
+                    setDraftValue(e.currentTarget.value);
+                    setInvalidDraft(false);
+                }}
+                onChange={(e) => {
+                    setDraftValue(e.currentTarget.value);
+                    setInvalidDraft(false);
+                }}
+                onBlur={(e) => {
+                    if (cancelOnBlurRef.current) {
+                        cancelOnBlurRef.current = false;
+                        return;
+                    }
+                    if (draftValue !== null) commitDraft(e.currentTarget.value);
+                }}
+                onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (commitDraft(e.currentTarget.value)) {
+                            cancelOnBlurRef.current = true;
+                            e.currentTarget.blur();
+                        }
+                    } else if (e.key === "Escape") {
+                        cancelOnBlurRef.current = true;
+                        setDraftValue(null);
+                        setInvalidDraft(false);
+                        e.currentTarget.blur();
+                    }
+                }}
             />
         </div>
+    );
+}
+
+function CommitTextInput({
+    value,
+    placeholder,
+    title,
+    normalizeValue,
+    onCommit,
+}: {
+    value: string;
+    placeholder?: string;
+    title?: string;
+    normalizeValue?: (raw: string) => string | null;
+    onCommit: (value: string) => void;
+}) {
+    const [draft, setDraft] = useState<string | null>(null);
+    const [invalid, setInvalid] = useState(false);
+    const cancelOnBlurRef = useRef(false);
+    const commit = (raw: string) => {
+        const trimmed = raw.trim();
+        const normalized = normalizeValue ? normalizeValue(trimmed) : (trimmed.toLowerCase() === "auto" ? "auto" : trimmed);
+        if (normalized === null || (!normalizeValue && normalized && normalized !== "auto" && !/^[+-]?\d+$/.test(normalized))) {
+            setInvalid(true);
+            return false;
+        }
+        setInvalid(false);
+        setDraft(null);
+        const currentNormalized = normalizeValue ? normalizeValue(value) : (value.trim().toLowerCase() === "auto" ? "auto" : value.trim());
+        if (normalized !== currentNormalized) onCommit(normalized);
+        return true;
+    };
+    return (
+        <input
+            type="text"
+            className="vi-input"
+            placeholder={placeholder}
+            title={title}
+            value={draft ?? value}
+            aria-invalid={invalid}
+            onFocus={(e) => {
+                setDraft(e.currentTarget.value);
+                setInvalid(false);
+            }}
+            onChange={(e) => {
+                setDraft(e.target.value);
+                setInvalid(false);
+            }}
+            onBlur={(e) => {
+                if (cancelOnBlurRef.current) {
+                    cancelOnBlurRef.current = false;
+                    return;
+                }
+                if (draft !== null) commit(e.currentTarget.value);
+            }}
+            onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (commit(e.currentTarget.value)) {
+                        cancelOnBlurRef.current = true;
+                        e.currentTarget.blur();
+                    }
+                } else if (e.key === "Escape") {
+                    cancelOnBlurRef.current = true;
+                    setDraft(null);
+                    setInvalid(false);
+                    e.currentTarget.blur();
+                }
+            }}
+        />
     );
 }
 
@@ -687,6 +1033,14 @@ export function VisualInspectorEditor({
     const [lockedMap, setLockedMap] = useState<Map<string, string>>(new Map());
     const [layers, setLayers] = useState<LayerNode[]>([]);
     const [selected, setSelected] = useState<ElementSelectionPayload | null>(null);
+    const activeInspectorTargetRef = useRef({ screenId: screen.id, veId: "" });
+    activeInspectorTargetRef.current = { screenId: screen.id, veId: selected?.veId || "" };
+    const [pendingPositionPreview, setPendingPositionPreview] = useState<{
+        screenId: string;
+        veId: string;
+        value: string;
+        originalValue: string;
+    } | null>(null);
     const [breadcrumb, setBreadcrumb] = useState<{ veId: string; label: string }[]>([]);
     const [pendingViolations, setPendingViolations] = useState<{ html: string; violations: BaViolation[] } | null>(null);
 
@@ -797,6 +1151,15 @@ export function VisualInspectorEditor({
         setConfirmRestoreV1(false);
         setRestoringV1(false);
     }, [sessionId, screen.id]);
+
+    useEffect(() => {
+        const pending = pendingPositionPreview;
+        if (!pending || (pending.screenId === screen.id && pending.veId === selected?.veId)) return;
+        if (pending.screenId === screen.id) {
+            postToIframe("patch-style", { veId: pending.veId, prop: "position", value: pending.originalValue });
+        }
+        setPendingPositionPreview(null);
+    }, [pendingPositionPreview, postToIframe, screen.id, selected?.veId]);
 
     useEffect(() => {
         setBorderSide("all");
@@ -1384,10 +1747,46 @@ export function VisualInspectorEditor({
         }
     };
 
+    const cancelPositionModePreview = useCallback(() => {
+        const pending = pendingPositionPreview;
+        if (pending && activeInspectorTargetRef.current.screenId === pending.screenId) {
+            postToIframe("patch-style", { veId: pending.veId, prop: "position", value: pending.originalValue });
+        }
+        setPendingPositionPreview(null);
+    }, [pendingPositionPreview, postToIframe]);
+
+    const choosePositionMode = (value: string) => {
+        if (!selected) return;
+        if (pendingPositionPreview) cancelPositionModePreview();
+        if (value === "absolute" || value === "fixed") {
+            const pending = {
+                screenId: screen.id,
+                veId: selected.veId,
+                value,
+                originalValue: selected.inlineStyles.position || "",
+            };
+            setPendingPositionPreview(pending);
+            postToIframe("patch-style", { veId: selected.veId, prop: "position", value });
+            return;
+        }
+        updateStyleProp("position", value);
+    };
+
+    const applyPositionModePreview = () => {
+        const pending = pendingPositionPreview;
+        if (!pending) return;
+        if (activeInspectorTargetRef.current.screenId !== pending.screenId || activeInspectorTargetRef.current.veId !== pending.veId) {
+            cancelPositionModePreview();
+            return;
+        }
+        setPendingPositionPreview(null);
+        updateStyleProp("position", pending.value);
+    };
+
     const updateMultipleStyleProps = (updates: Record<string, string>) => {
         const st = sourceStateRef.current;
         if (!st || !selected) return;
-        const entries = Object.entries(updates);
+        const entries = Object.entries(updates).filter(([prop, value]) => (selected.inlineStyles[prop] || "") !== value.trim());
         if (!entries.length) return;
         pushUndoSnapshot();
         let structural = false;
@@ -1408,10 +1807,64 @@ export function VisualInspectorEditor({
         if (structural) {
             reloadIframeFromSource(selected.veId, lastScrollYRef.current);
         } else {
-            for (const [prop, value] of entries) {
-                postToIframe("patch-style", { veId: selected.veId, prop, value: value.trim() });
-            }
+            postToIframe("patch-styles", {
+                veId: selected.veId,
+                updates: Object.fromEntries(entries.map(([prop, value]) => [prop, value.trim()])),
+            });
         }
+    };
+
+    const updatePositionCoordinate = (axis: "horizontal" | "vertical", rawValue: string) => {
+        if (!selected) return;
+        const updates = getPositionCoordinateStyleUpdates(selected, axis, rawValue);
+        if (updates) updateMultipleStyleProps(updates);
+    };
+
+    const updateScreenCoordinate = (prop: "left" | "top", value: string) => {
+        if (!selected) return;
+        const updates = getScreenCoordinateStyleUpdates(selected, prop, value);
+        if (updates) updateMultipleStyleProps(updates);
+    };
+
+    const alignSelected = (axis: "horizontal" | "vertical", alignment: "start" | "center" | "end") => {
+        if (!selected) return;
+        const mode = getAlignmentMode(selected);
+        if (mode.kind === "frame") {
+            const reference = selected.positionReference;
+            if (!reference?.editable) return;
+            const coordinate = getFrameAlignmentCoordinate(reference, axis, alignment);
+            updatePositionCoordinate(axis, `${coordinate}px`);
+            return;
+        }
+
+        const startEndMargins = (startProp: string, endProp: string, reverse = false) => {
+            const targetAlignment = reverse ? alignment === "start" ? "end" : alignment === "end" ? "start" : "center" : alignment;
+            if (targetAlignment === "start") return { [startProp]: "0px", [endProp]: "auto" };
+            if (targetAlignment === "center") return { [startProp]: "auto", [endProp]: "auto" };
+            return { [startProp]: "auto", [endProp]: "0px" };
+        };
+        const alignSelfValueForAxis = (axis: "horizontal" | "vertical") => {
+            const reverseAxis = axis === "horizontal" ? mode.reverseHorizontal : mode.reverseVertical;
+            const targetAlignment = reverseAxis ? alignment === "start" ? "end" : alignment === "end" ? "start" : "center" : alignment;
+            return targetAlignment === "start" ? "flex-start" : targetAlignment === "center" ? "center" : "flex-end";
+        };
+        let updates: Record<string, string> | null = null;
+        if (mode.kind === "grid") {
+            updates = axis === "horizontal"
+                ? { "justify-self": alignment === "start" ? "left" : alignment === "end" ? "right" : "center" }
+                : { "align-self": alignment };
+        } else if (mode.kind === "flex-row") {
+            updates = axis === "horizontal"
+                ? startEndMargins("margin-left", "margin-right", mode.reverseHorizontal)
+                : { "align-self": alignSelfValueForAxis(axis) };
+        } else if (mode.kind === "flex-column") {
+            updates = axis === "horizontal"
+                ? { "align-self": alignSelfValueForAxis(axis) }
+                : startEndMargins("margin-top", "margin-bottom", mode.reverseVertical);
+        } else if (mode.kind === "block" && axis === "horizontal") {
+            updates = startEndMargins("margin-left", "margin-right");
+        }
+        if (updates) updateMultipleStyleProps(updates);
     };
 
     const updateDimensionWithRatio = (axis: "width" | "height", nextRaw: string) => {
@@ -1856,7 +2309,29 @@ export function VisualInspectorEditor({
                     (selected && parseFloat(computedStrokeWidth) > 0 && selected.computedStyles.borderStyle !== "none"))),
     );
 
-    const transformProps = parseTransformProps(selected?.inlineStyles.transform || selected?.computedStyles.transform);
+    const transformProps = parseTransformProps(
+        selected?.inlineStyles.transform || selected?.computedStyles.transform,
+        Boolean(selected?.computedStyles.rotate && selected.computedStyles.rotate !== "none"),
+    );
+    const effectivePosition = selected?.inlineStyles.position || selected?.computedStyles.position || "static";
+    const positionReference = selected?.positionReference || null;
+    const frameCoordinateMode = effectivePosition === "absolute" || effectivePosition === "fixed";
+    const frameCoordinateEditable = Boolean(frameCoordinateMode && positionReference?.editable);
+    const positionReferenceReason = !positionReference
+        ? "Chưa xác định được khung tham chiếu CSS; hãy chỉnh Offset trong CSS nâng cao."
+        : positionReference.reasons.map((reason) => {
+              if (reason === "transformed-element") return "Phần tử có transform nên mép hộp và offset không cùng hệ tọa độ.";
+              if (reason === "transformed-reference") return "Khung tham chiếu có transform nên không thể đổi chính xác tọa độ sang CSS offset.";
+              if (reason === "dual-horizontal-anchor") return "Phần tử đang neo đồng thời left và right; chỉnh qua CSS nâng cao.";
+              return "Phần tử đang neo đồng thời top và bottom; chỉnh qua CSS nâng cao.";
+          }).join(" ");
+    const alignmentMode = selected ? getAlignmentMode(selected) : { kind: "unsupported", horizontal: false, vertical: false, description: "" } as AlignmentMode;
+    const positionModePreviewActive = Boolean(
+        selected && pendingPositionPreview?.screenId === screen.id && pendingPositionPreview.veId === selected.veId,
+    );
+    const transformEditTitle = transformProps.canEdit
+        ? ""
+        : "Transform hiện tại chưa thể tách riêng an toàn; các nút xoay/lật bị khóa để giữ nguyên hình. Hãy chỉnh trong CSS nâng cao.";
     const currentOpacityPct = selected
         ? Math.round(Number(selected.inlineStyles.opacity ?? selected.computedStyles.opacity ?? 1) * 100)
         : 100;
@@ -2947,29 +3422,36 @@ export function VisualInspectorEditor({
 
                                         <div className="vi-field">
                                             <span className="vi-label">Alignment</span>
+                                            <span className="vi-label">{alignmentMode.description}</span>
                                             <div className="vi-icon-bar-pair">
                                                 <div className="vi-icon-bar">
                                                     <button
                                                         type="button"
-                                                        className="vi-icon-bar-btn"
-                                                        title="Căn trái (Align Left)"
-                                                        onClick={() => updateMultipleStyleProps({ "margin-left": "0px", "margin-right": "auto" })}
+                                                        className={`vi-icon-bar-btn ${alignmentIsActive(selected, alignmentMode, "horizontal", "start") ? "active" : ""}`}
+                                                        title={`Căn trái · ${alignmentMode.description}`}
+                                                        disabled={!alignmentMode.horizontal}
+                                                        aria-pressed={alignmentIsActive(selected, alignmentMode, "horizontal", "start")}
+                                                        onClick={() => alignSelected("horizontal", "start")}
                                                     >
                                                         <AlignStartVertical size={13} />
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        className="vi-icon-bar-btn"
-                                                        title="Căn giữa ngang (Align Horizontal Center)"
-                                                        onClick={() => updateMultipleStyleProps({ "margin-left": "auto", "margin-right": "auto" })}
+                                                        className={`vi-icon-bar-btn ${alignmentIsActive(selected, alignmentMode, "horizontal", "center") ? "active" : ""}`}
+                                                        title={`Căn giữa ngang · ${alignmentMode.description}`}
+                                                        disabled={!alignmentMode.horizontal}
+                                                        aria-pressed={alignmentIsActive(selected, alignmentMode, "horizontal", "center")}
+                                                        onClick={() => alignSelected("horizontal", "center")}
                                                     >
                                                         <AlignCenterVertical size={13} />
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        className="vi-icon-bar-btn"
-                                                        title="Căn phải (Align Right)"
-                                                        onClick={() => updateMultipleStyleProps({ "margin-left": "auto", "margin-right": "0px" })}
+                                                        className={`vi-icon-bar-btn ${alignmentIsActive(selected, alignmentMode, "horizontal", "end") ? "active" : ""}`}
+                                                        title={`Căn phải · ${alignmentMode.description}`}
+                                                        disabled={!alignmentMode.horizontal}
+                                                        aria-pressed={alignmentIsActive(selected, alignmentMode, "horizontal", "end")}
+                                                        onClick={() => alignSelected("horizontal", "end")}
                                                     >
                                                         <AlignEndVertical size={13} />
                                                     </button>
@@ -2977,25 +3459,31 @@ export function VisualInspectorEditor({
                                                 <div className="vi-icon-bar">
                                                     <button
                                                         type="button"
-                                                        className="vi-icon-bar-btn"
-                                                        title="Căn trên (Align Top)"
-                                                        onClick={() => updateStyleProp("align-self", "flex-start")}
+                                                        className={`vi-icon-bar-btn ${alignmentIsActive(selected, alignmentMode, "vertical", "start") ? "active" : ""}`}
+                                                        title={`Căn trên · ${alignmentMode.description}`}
+                                                        disabled={!alignmentMode.vertical}
+                                                        aria-pressed={alignmentIsActive(selected, alignmentMode, "vertical", "start")}
+                                                        onClick={() => alignSelected("vertical", "start")}
                                                     >
                                                         <AlignStartHorizontal size={13} />
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        className="vi-icon-bar-btn"
-                                                        title="Căn giữa dọc (Align Vertical Center)"
-                                                        onClick={() => updateStyleProp("align-self", "center")}
+                                                        className={`vi-icon-bar-btn ${alignmentIsActive(selected, alignmentMode, "vertical", "center") ? "active" : ""}`}
+                                                        title={`Căn giữa dọc · ${alignmentMode.description}`}
+                                                        disabled={!alignmentMode.vertical}
+                                                        aria-pressed={alignmentIsActive(selected, alignmentMode, "vertical", "center")}
+                                                        onClick={() => alignSelected("vertical", "center")}
                                                     >
                                                         <AlignCenterHorizontal size={13} />
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        className="vi-icon-bar-btn"
-                                                        title="Căn dưới (Align Bottom)"
-                                                        onClick={() => updateStyleProp("align-self", "flex-end")}
+                                                        className={`vi-icon-bar-btn ${alignmentIsActive(selected, alignmentMode, "vertical", "end") ? "active" : ""}`}
+                                                        title={`Căn dưới · ${alignmentMode.description}`}
+                                                        disabled={!alignmentMode.vertical}
+                                                        aria-pressed={alignmentIsActive(selected, alignmentMode, "vertical", "end")}
+                                                        onClick={() => alignSelected("vertical", "end")}
                                                     >
                                                         <AlignEndHorizontal size={13} />
                                                     </button>
@@ -3004,78 +3492,135 @@ export function VisualInspectorEditor({
                                         </div>
 
                                         <div className="vi-field">
-                                            <span className="vi-label">Position</span>
                                             <div className="vi-field-row">
                                                 <ScrubNumberInput
+                                                    key={`${screen.id}:${selected.veId}:left:${effectivePosition}:${positionReference?.veId || positionReference?.label || ""}:${positionReference?.anchorX || ""}`}
                                                     prefix="X"
-                                                    placeholder={selected.computedStyles.rectX || "0"}
-                                                    value={selected.inlineStyles.left || ""}
+                                                    placeholder="0px"
+                                                    value={frameCoordinateMode && positionReference
+                                                        ? `${positionReference.coordinateX}px`
+                                                        : `${selected.computedStyles.rectX || "0"}px`}
+                                                    disabled={positionModePreviewActive || (frameCoordinateMode && !frameCoordinateEditable)}
+                                                    normalizeValue={normalizeFrameCoordinate}
+                                                    title={frameCoordinateMode
+                                                        ? positionReference?.editable ? `Tọa độ theo khung ${positionReference.label}; neo ${positionReference.anchorX}.` : positionReferenceReason
+                                                        : positionModePreviewActive ? "Hãy áp dụng hoặc hủy xem trước CSS Position trước khi chỉnh tọa độ." : "Tọa độ X trên màn hình."}
                                                     onChange={(val) => {
-                                                        const pos = selected.inlineStyles.position || selected.computedStyles.position || "static";
-                                                        if (val.trim() && pos === "static") {
-                                                            updateMultipleStyleProps({ position: "relative", left: val });
-                                                        } else {
-                                                            updateStyleProp("left", val);
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                            if (frameCoordinateMode) updatePositionCoordinate("horizontal", val);
+                                                            else updateScreenCoordinate("left", val);
                                                         }
                                                     }}
                                                     onScrubPreview={(val) => {
-                                                        if (!selected.inlineStyles.position && (selected.computedStyles.position || "static") === "static") {
-                                                            postToIframe("patch-style", { veId: selected.veId, prop: "position", value: "relative" });
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                            const updates = frameCoordinateMode
+                                                                ? getPositionCoordinateStyleUpdates(selected, "horizontal", val)
+                                                                : getScreenCoordinateStyleUpdates(selected, "left", val);
+                                                            if (updates) postToIframe("patch-styles", { veId: selected.veId, updates });
                                                         }
-                                                        postToIframe("patch-style", { veId: selected.veId, prop: "left", value: val });
+                                                    }}
+                                                    onScrubCancel={() => {
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id) {
+                                                            const prop = frameCoordinateMode && positionReference?.anchorX === "right" ? "right" : "left";
+                                                            if (!frameCoordinateMode && effectivePosition === "static") {
+                                                                postToIframe("patch-styles", { veId: selected.veId, updates: { position: selected.inlineStyles.position || "", [prop]: selected.inlineStyles[prop] || "" } });
+                                                            } else {
+                                                                postToIframe("patch-style", { veId: selected.veId, prop, value: selected.inlineStyles[prop] || "" });
+                                                            }
+                                                        }
                                                     }}
                                                 />
                                                 <ScrubNumberInput
+                                                    key={`${screen.id}:${selected.veId}:top:${effectivePosition}:${positionReference?.veId || positionReference?.label || ""}:${positionReference?.anchorY || ""}`}
                                                     prefix="Y"
-                                                    placeholder={selected.computedStyles.rectY || "0"}
-                                                    value={selected.inlineStyles.top || ""}
+                                                    placeholder="0px"
+                                                    value={frameCoordinateMode && positionReference
+                                                        ? `${positionReference.coordinateY}px`
+                                                        : `${selected.computedStyles.rectY || "0"}px`}
+                                                    disabled={positionModePreviewActive || (frameCoordinateMode && !frameCoordinateEditable)}
+                                                    normalizeValue={normalizeFrameCoordinate}
+                                                    title={frameCoordinateMode
+                                                        ? positionReference?.editable ? `Tọa độ theo khung ${positionReference.label}; neo ${positionReference.anchorY}.` : positionReferenceReason
+                                                        : positionModePreviewActive ? "Hãy áp dụng hoặc hủy xem trước CSS Position trước khi chỉnh tọa độ." : "Tọa độ Y trên màn hình."}
                                                     onChange={(val) => {
-                                                        const pos = selected.inlineStyles.position || selected.computedStyles.position || "static";
-                                                        if (val.trim() && pos === "static") {
-                                                            updateMultipleStyleProps({ position: "relative", top: val });
-                                                        } else {
-                                                            updateStyleProp("top", val);
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                            if (frameCoordinateMode) updatePositionCoordinate("vertical", val);
+                                                            else updateScreenCoordinate("top", val);
                                                         }
                                                     }}
                                                     onScrubPreview={(val) => {
-                                                        if (!selected.inlineStyles.position && (selected.computedStyles.position || "static") === "static") {
-                                                            postToIframe("patch-style", { veId: selected.veId, prop: "position", value: "relative" });
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                            const updates = frameCoordinateMode
+                                                                ? getPositionCoordinateStyleUpdates(selected, "vertical", val)
+                                                                : getScreenCoordinateStyleUpdates(selected, "top", val);
+                                                            if (updates) postToIframe("patch-styles", { veId: selected.veId, updates });
                                                         }
-                                                        postToIframe("patch-style", { veId: selected.veId, prop: "top", value: val });
+                                                    }}
+                                                    onScrubCancel={() => {
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id) {
+                                                            const prop = frameCoordinateMode && positionReference?.anchorY === "bottom" ? "bottom" : "top";
+                                                            if (!frameCoordinateMode && effectivePosition === "static") {
+                                                                postToIframe("patch-styles", { veId: selected.veId, updates: { position: selected.inlineStyles.position || "", [prop]: selected.inlineStyles[prop] || "" } });
+                                                            } else {
+                                                                postToIframe("patch-style", { veId: selected.veId, prop, value: selected.inlineStyles[prop] || "" });
+                                                            }
+                                                        }
                                                     }}
                                                 />
                                             </div>
+                                            {effectivePosition === "sticky" && (
+                                                <span className="vi-label">Với sticky, top/left là ngưỡng bám khi cuộn.</span>
+                                            )}
+                                            {frameCoordinateMode && positionReference?.editable && (
+                                                <span className="vi-label">Neo {positionReference.anchorX === "right" ? "phải" : "trái"} / {positionReference.anchorY === "bottom" ? "dưới" : "trên"} được giữ khi đổi tọa độ.</span>
+                                            )}
+                                            {frameCoordinateMode && !frameCoordinateEditable && (
+                                                <span className="vi-label vi-warning-hint">{positionReferenceReason}</span>
+                                            )}
                                         </div>
 
                                         <div className="vi-field">
                                             <span className="vi-label">Rotation</span>
                                             <div className="vi-field-row-rot">
                                                 <ScrubNumberInput
+                                                    key={`${screen.id}:${selected.veId}:rotation`}
                                                     prefix="∠"
                                                     unit="deg"
                                                     placeholder="0°"
                                                     value={transformProps.rotateDeg ? `${transformProps.rotateDeg}°` : ""}
+                                                    disabled={!transformProps.canEdit}
+                                                    title={transformEditTitle}
+                                                    normalizeValue={normalizeRotation}
                                                     onChange={(val) => {
+                                                        if (activeInspectorTargetRef.current.screenId !== screen.id || activeInspectorTargetRef.current.veId !== selected.veId) return;
                                                         const deg = parseFloat(val) || 0;
                                                         updateStyleProp(
                                                             "transform",
-                                                            buildTransformValue(deg, transformProps.flipX, transformProps.flipY),
+                                                            buildTransformValue(deg, transformProps.flipX, transformProps.flipY, transformProps.operations),
                                                         );
                                                     }}
                                                     onScrubPreview={(val) => {
                                                         const deg = parseFloat(val) || 0;
-                                                        postToIframe("patch-style", {
-                                                            veId: selected.veId,
-                                                            prop: "transform",
-                                                            value: buildTransformValue(deg, transformProps.flipX, transformProps.flipY),
-                                                        });
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                            postToIframe("patch-style", {
+                                                                veId: selected.veId,
+                                                                prop: "transform",
+                                                                value: buildTransformValue(deg, transformProps.flipX, transformProps.flipY, transformProps.operations),
+                                                            });
+                                                        }
+                                                    }}
+                                                    onScrubCancel={() => {
+                                                        if (activeInspectorTargetRef.current.screenId === screen.id) {
+                                                            postToIframe("patch-style", { veId: selected.veId, prop: "transform", value: selected.inlineStyles.transform || "" });
+                                                        }
                                                     }}
                                                 />
                                                 <div className="vi-icon-bar" style={{ width: 96 }}>
                                                     <button
                                                         type="button"
                                                         className="vi-icon-bar-btn"
-                                                        title="Xoay +90°"
+                                                        title={transformEditTitle || "Xoay theo chiều kim đồng hồ +90°"}
+                                                        disabled={!transformProps.canEdit}
                                                         onClick={() =>
                                                             updateStyleProp(
                                                                 "transform",
@@ -3083,6 +3628,7 @@ export function VisualInspectorEditor({
                                                                     transformProps.rotateDeg + 90,
                                                                     transformProps.flipX,
                                                                     transformProps.flipY,
+                                                                    transformProps.operations,
                                                                 ),
                                                             )
                                                         }
@@ -3092,7 +3638,9 @@ export function VisualInspectorEditor({
                                                     <button
                                                         type="button"
                                                         className={`vi-icon-bar-btn ${transformProps.flipX ? "active" : ""}`}
-                                                        title="Lật ngang"
+                                                        title={transformEditTitle || "Lật ngang"}
+                                                        disabled={!transformProps.canEdit}
+                                                        aria-pressed={transformProps.flipX}
                                                         onClick={() =>
                                                             updateStyleProp(
                                                                 "transform",
@@ -3100,6 +3648,7 @@ export function VisualInspectorEditor({
                                                                     transformProps.rotateDeg,
                                                                     !transformProps.flipX,
                                                                     transformProps.flipY,
+                                                                    transformProps.operations,
                                                                 ),
                                                             )
                                                         }
@@ -3109,7 +3658,9 @@ export function VisualInspectorEditor({
                                                     <button
                                                         type="button"
                                                         className={`vi-icon-bar-btn ${transformProps.flipY ? "active" : ""}`}
-                                                        title="Lật dọc"
+                                                        title={transformEditTitle || "Lật dọc"}
+                                                        disabled={!transformProps.canEdit}
+                                                        aria-pressed={transformProps.flipY}
                                                         onClick={() =>
                                                             updateStyleProp(
                                                                 "transform",
@@ -3117,6 +3668,7 @@ export function VisualInspectorEditor({
                                                                     transformProps.rotateDeg,
                                                                     transformProps.flipX,
                                                                     !transformProps.flipY,
+                                                                    transformProps.operations,
                                                                 ),
                                                             )
                                                         }
@@ -3125,25 +3677,29 @@ export function VisualInspectorEditor({
                                                     </button>
                                                 </div>
                                             </div>
+                                            {!transformProps.canEdit && <span className="vi-label vi-warning-hint">{transformEditTitle}</span>}
                                         </div>
 
                                         {activePopover === "pos-opts" && (
                                             <div className="vi-popover">
                                                 <div className="vi-popover-head">
-                                                    <span>CSS Position &amp; Overflow</span>
+                                                    <span>CSS nâng cao · Position &amp; Overflow</span>
                                                     <button type="button" className="vi-icon-btn" onClick={() => setActivePopover(null)}>
                                                         <X size={12} />
                                                     </button>
                                                 </div>
                                                 <div className="vi-field-row">
                                                     <div className="vi-field">
-                                                        <span className="vi-label">Mode</span>
+                                                        <span className="vi-label">CSS Position · hiệu lực: {effectivePosition}</span>
+                                                        <span className="vi-label">
+                                                            Ghi đè: {selected.inlineStyles.position || "mặc định"}
+                                                        </span>
                                                         <select
                                                             className="vi-select"
                                                             value={selected.inlineStyles.position || ""}
-                                                            onChange={(e) => updateStyleProp("position", e.target.value)}
+                                                            onChange={(e) => choosePositionMode(e.target.value)}
                                                         >
-                                                            <option value="">Mặc định</option>
+                                                            <option value="">Mặc định · gỡ ghi đè</option>
                                                             <option value="relative">relative</option>
                                                             <option value="absolute">absolute</option>
                                                             <option value="sticky">sticky</option>
@@ -3151,27 +3707,85 @@ export function VisualInspectorEditor({
                                                         </select>
                                                     </div>
                                                     <div className="vi-field">
-                                                        <span className="vi-label">Z-Index</span>
-                                                        <input
-                                                            type="text"
-                                                            className="vi-input"
-                                                            placeholder="auto"
+                                                        <span className="vi-label">Z-Index · hiệu lực: {selected.computedStyles.zIndex || "auto"}</span>
+                                                        <CommitTextInput
+                                                            key={`${screen.id}:${selected.veId}:z-index`}
+                                                            placeholder={selected.computedStyles.zIndex || "auto"}
                                                             value={selected.inlineStyles["z-index"] || ""}
-                                                            onChange={(e) => updateStyleProp("z-index", e.target.value)}
+                                                            title="Nhập số nguyên hoặc auto. Phạm vi hiển thị còn phụ thuộc stacking context CSS; để trống sẽ gỡ ghi đè inline."
+                                                            onCommit={(val) => {
+                                                                if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                                    updateStyleProp("z-index", val);
+                                                                }
+                                                            }}
                                                         />
                                                     </div>
                                                 </div>
+                                                {pendingPositionPreview?.screenId === screen.id && pendingPositionPreview.veId === selected.veId && (
+                                                    <div className="vi-position-preview-actions">
+                                                        <span className="vi-label">Đang xem trước {pendingPositionPreview.value}; thay đổi luồng bố cục sẽ được áp dụng khi xác nhận.</span>
+                                                        <div>
+                                                            <button type="button" className="vi-button-secondary" onClick={cancelPositionModePreview}>
+                                                                Hủy
+                                                            </button>
+                                                            <button type="button" className="vi-button-primary" onClick={applyPositionModePreview}>
+                                                                Áp dụng
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                )}
                                                 <div className="vi-field">
-                                                    <span className="vi-label">Overflow</span>
+                                                    <span className="vi-label">CSS Offset nâng cao · left / right / top / bottom</span>
+                                                    <div className="vi-field-row">
+                                                        {(["left", "right"] as const).map((prop) => (
+                                                            <div className="vi-field" key={`${screen.id}:${selected.veId}:${prop}`}>
+                                                                <span className="vi-label">{prop}</span>
+                                                                <CommitTextInput
+                                                                    key={`${screen.id}:${selected.veId}:advanced:${prop}`}
+                                                                    value={selected.inlineStyles[prop] || ""}
+                                                                    placeholder={selected.computedStyles[prop] || "auto"}
+                                                                    title={`CSS ${prop}; nhập đơn vị hợp lệ hoặc để trống để gỡ ghi đè inline.`}
+                                                                    normalizeValue={(raw) => normalizeCssOffset(prop, raw)}
+                                                                    onCommit={(val) => {
+                                                                        if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                                            updateStyleProp(prop, val);
+                                                                        }
+                                                                    }}
+                                                                />
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                    <div className="vi-field-row">
+                                                        {(["top", "bottom"] as const).map((prop) => (
+                                                            <div className="vi-field" key={`${screen.id}:${selected.veId}:${prop}`}>
+                                                                <span className="vi-label">{prop}</span>
+                                                                <CommitTextInput
+                                                                    key={`${screen.id}:${selected.veId}:advanced:${prop}`}
+                                                                    value={selected.inlineStyles[prop] || ""}
+                                                                    placeholder={selected.computedStyles[prop] || "auto"}
+                                                                    title={`CSS ${prop}; nhập đơn vị hợp lệ hoặc để trống để gỡ ghi đè inline.`}
+                                                                    normalizeValue={(raw) => normalizeCssOffset(prop, raw)}
+                                                                    onCommit={(val) => {
+                                                                        if (activeInspectorTargetRef.current.screenId === screen.id && activeInspectorTargetRef.current.veId === selected.veId) {
+                                                                            updateStyleProp(prop, val);
+                                                                        }
+                                                                    }}
+                                                                />
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                                <div className="vi-field">
+                                                    <span className="vi-label">Overflow · hiệu lực: {selected.computedStyles.overflow || "visible"}</span>
                                                     <select
                                                         className="vi-select"
                                                         value={selected.inlineStyles.overflow || ""}
                                                         onChange={(e) => updateStyleProp("overflow", e.target.value)}
                                                     >
                                                         <option value="">Mặc định</option>
-                                                        <option value="hidden">hidden (Clip content)</option>
-                                                        <option value="auto">auto</option>
-                                                        <option value="visible">visible</option>
+                                                        <option value="hidden">hidden · cắt phần tràn</option>
+                                                        <option value="auto">auto · có thể tạo vùng cuộn</option>
+                                                        <option value="visible">visible · cho phép tràn</option>
                                                     </select>
                                                 </div>
                                             </div>

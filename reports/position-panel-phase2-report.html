@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Báo cáo nâng cấp Position Panel – Đợt 2</title>
+  <style>
+    :root { color-scheme: light; --ink:#172033; --muted:#5e6b80; --line:#dbe3ee; --bg:#f4f7fb; --card:#fff; --blue:#1769d2; --green:#147a50; --amber:#9b6500; }
+    * { box-sizing:border-box }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 "Segoe UI",Arial,sans-serif }
+    main { max-width:1000px; margin:36px auto; padding:0 20px 48px }
+    header { padding:30px 34px; background:#14223b; color:#fff; border-radius:18px; box-shadow:0 10px 28px #14223b22 }
+    h1 { margin:0 0 8px; font-size:28px; line-height:1.25 }
+    header p { margin:0; color:#d1dced }
+    section { margin-top:20px; padding:23px 26px; background:var(--card); border:1px solid var(--line); border-radius:14px }
+    h2 { margin:0 0 12px; font-size:20px }
+    h3 { margin:18px 0 6px; font-size:16px }
+    p { margin:8px 0 }
+    ul,ol { margin:8px 0 0; padding-left:22px }
+    li { margin:5px 0 }
+    .meta { display:flex; flex-wrap:wrap; gap:9px; margin-top:18px }
+    .tag { padding:4px 10px; border-radius:99px; background:#ffffff18; font-size:13px }
+    .status { display:inline-block; padding:3px 9px; border-radius:99px; font-size:13px; font-weight:650 }
+    .ok { background:#e3f5ec; color:var(--green) }
+    .warn { background:#fff2d8; color:var(--amber) }
+    .info { background:#e7f0ff; color:var(--blue) }
+    table { width:100%; border-collapse:collapse; margin-top:12px }
+    th,td { padding:11px 12px; border:1px solid var(--line); text-align:left; vertical-align:top }
+    th { background:#f1f5fa }
+    code { padding:2px 5px; border-radius:4px; background:#eef2f7; font-family:Consolas,monospace; font-size:.92em }
+    a { color:var(--blue) }
+    .score { display:flex; align-items:center; gap:14px; margin:12px 0 }
+    .score strong { font-size:32px; color:var(--blue) }
+    .bar { flex:1; height:12px; border-radius:10px; background:#e7edf5; overflow:hidden }
+    .bar span { display:block; width:65%; height:100%; background:linear-gradient(90deg,#1769d2,#40a7d5) }
+    footer { color:var(--muted); font-size:13px; padding:18px 4px }
+    @media(max-width:650px) { main{margin:16px auto;padding:0 12px 30px} header,section{padding:20px} table{font-size:13px} th,td{padding:8px} }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Báo cáo nâng cấp Position Panel — Đợt 2</h1>
+    <p>Rà soát và bổ sung cách xác định khung tham chiếu, tọa độ, căn chỉnh và cập nhật style trong inspector.</p>
+    <div class="meta">
+      <span class="tag">Ngày: 12/12/2026</span>
+      <span class="tag">Nhánh: codex/inspector-position-ux</span>
+      <span class="tag">Trạng thái: local, chưa commit/push</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>Tình trạng nhánh và push</h2>
+    <p>Đợt 1 đã được gỡ khỏi lịch sử của nhánh remote; nhánh được đưa về mốc <code>d49d572</code>. Mã đợt 1 được giữ lại trong working tree để làm nền cho đợt 2. Phần đợt 2 cũng chỉ đang nằm local, chưa commit và chưa push.</p>
+    <p><span class="status ok">Không push</span> Không có lệnh push nào được chạy trong lượt triển khai này. Lần kiểm tra remote mới nhất bị lỗi phân giải mạng tới GitHub, nên báo cáo dựa trên kết quả lần force-with-lease trước đó đã thành công đưa remote về <code>d49d572</code>; không tuyên bố đã fetch xác nhận lại ở cuối lượt.</p>
+    <p><code>AGENTS.md</code> đang untracked theo workspace và được giữ nguyên, không đưa vào phần thay đổi.</p>
+  </section>
+
+  <section>
+    <h2>Đã triển khai</h2>
+    <ol>
+      <li><b>Khung tham chiếu có dữ liệu:</b> iframe bridge xác định containing block cho phần tử <code>absolute</code> và <code>fixed</code>, thu thập kích thước/vị trí khung, kích thước phần tử, margin, tọa độ hiệu lực và cạnh neo. Với fixed không có containing block, khung là viewport.</li>
+      <li><b>Tọa độ theo khung:</b> X/Y hiển thị theo frame/viewport và khi sửa sẽ chuyển ngược thành <code>left/right/top/bottom</code>, giữ cạnh neo hiện có và tính cả margin.</li>
+      <li><b>Căn chỉnh theo loại layout:</b> nút căn chỉnh áp dụng theo khung cho absolute/fixed; <code>justify-self</code>/<code>align-self</code> cho Grid; align-self hoặc auto margins cho Flex; auto margins ngang cho phần tử block phù hợp.</li>
+      <li><b>Giới hạn rõ ràng:</b> nút căn chỉnh bị vô hiệu khi không xác định được cách căn an toàn. Tọa độ theo khung bị khóa khi có transform, neo hai cạnh cùng lúc hoặc tình huống tham chiếu mơ hồ.</li>
+      <li><b>CSS Offset nâng cao:</b> có trường nhập trực tiếp left/right/top/bottom, kiểm tra giá trị CSS và cho phép gỡ ghi đè inline bằng cách để trống.</li>
+      <li><b>Cập nhật đồng nhất:</b> nhiều thuộc tính của một thao tác được gửi cùng một patch, bỏ giá trị không đổi để tránh snapshot thừa trong undo/redo.</li>
+      <li><b>Ổn định thao tác nhập từ đợt 1:</b> trường số dùng draft và chỉ commit khi Enter/blur; Escape hủy draft. Preview kéo chuột có cleanup; rotation/transform giữ các phép biến đổi được hỗ trợ.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Kết quả kiểm thử</h2>
+    <table>
+      <thead><tr><th>Kiểm tra</th><th>Kết quả</th><th>Ghi chú</th></tr></thead>
+      <tbody>
+        <tr><td>TypeScript + Vite production build</td><td><span class="status ok">Đạt</span></td><td><code>npm run build</code> thành công khi truyền <code>FRONTEND_PORT=8081</code> đúng yêu cầu của Vite config; 1.860 modules được bundle.</td></tr>
+        <tr><td>Unit test hình học Position</td><td><span class="status ok">4/4 đạt</span></td><td>Kiểm tra chuyển tọa độ sang left/top có margin, neo right/bottom, khóa khi mơ hồ/transform và tọa độ start/center/end.</td></tr>
+        <tr><td><code>git diff --check</code></td><td><span class="status ok">Đạt</span></td><td>Không phát hiện whitespace lỗi.</td></tr>
+        <tr><td>Live editor tại <code>localhost:8081</code></td><td><span class="status warn">Đã thử, nhưng bundle cũ</span></td><td>Mở được project, chọn phần tử “Trong nhà” và thấy panel Position cùng X/Y, Alignment, Rotation. Bundle trang đang chạy là <code>main-C3HNS4O1.js</code>, khác bundle do lần build source mới tạo ra. Khi thử nhập X trên bundle cũ, giá trị hiện về <code>0px</code> và phần tử nhận <code>left: 0px</code>; đây không phải kết quả của code mới nên không dùng để kết luận bản nâng cấp đạt hay lỗi.</td></tr>
+        <tr><td>Browser test với source mới tại <code>localhost:8082</code></td><td><span class="status warn">Bị chặn bởi kết nối</span></td><td>Đã khởi động Vite dev server và thử từ cả Chrome lẫn IAB, nhưng cả hai đều timeout (<code>ERR_CONNECTION_TIMED_OUT</code>). Do đó chưa thể thao tác xác nhận bản source mới trên screen thật.</td></tr>
+        <tr><td>Không lưu thay đổi thử nghiệm</td><td><span class="status ok">Đã xác nhận</span></td><td>Không bấm Lưu; tải lại trang <code>8081</code> để bỏ các thay đổi thử tạm. Project trở về trạng thái đã lưu trước lúc kiểm tra.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Đối chiếu với công cụ tham khảo</h2>
+    <p>Ước lượng dưới đây chỉ tính nhóm Position/Alignment và độ tin cậy khi sửa giá trị; đây là đánh giá kỹ thuật tương đối theo source/build, không phải benchmark chính thức. Vì browser không mở được dev server của source mới, chưa xác minh được mức này bằng live test.</p>
+    <div class="score"><strong>~65%</strong><div class="bar" aria-label="Ước lượng mức bao phủ 65 phần trăm"><span></span></div></div>
+    <table>
+      <thead><tr><th>Công cụ</th><th>Khả năng tham khảo</th><th>So với bản hiện tại</th></tr></thead>
+      <tbody>
+        <tr><td>Figma</td><td>Trường vị trí/kích thước, xoay, căn chỉnh, thao tác scrub.</td><td>Đã có nhập và căn chỉnh cơ bản theo context; còn thiếu thao tác multi-select và khả năng căn nhóm.</td></tr>
+        <tr><td>Penpot</td><td>Tọa độ theo board/viewport, xoay/lật, căn chỉnh và constraints.</td><td>Đã bổ sung tọa độ frame cho absolute/fixed; chưa có constraints đầy đủ và phân phối nhiều đối tượng.</td></tr>
+        <tr><td>OpenPencil</td><td>Thao tác canvas, góc chính xác, nhiều lựa chọn và điều khiển vị trí theo frame.</td><td>Đã có điều khiển số và ngữ nghĩa layout; chưa bao phủ handles trên canvas, mixed selection và luồng nhiều phần tử.</td></tr>
+      </tbody>
+    </table>
+    <p>Mức ~65% là ước lượng độ bao phủ tính năng trong code cho thao tác cốt lõi trên một phần tử; độ tin cậy runtime hiện chưa xác nhận. Phần còn lại chủ yếu là multi-select, handles trực tiếp trên canvas, constraints/breakpoints và kiểm thử live trên nhiều loại DOM/layout. Không lấy kết quả nhập thử trên bundle cũ ở <code>8081</code> làm đánh giá code mới.</p>
+  </section>
+
+  <section>
+    <h2>Rủi ro còn lại và bước kiểm chứng tiếp theo</h2>
+    <ul>
+      <li>Position reference có thể phức tạp khi trang dùng zoom/scale, nested scrolling, transform hoặc CSS containment; các trường hợp mơ hồ hiện được khóa để tránh ghi tọa độ sai.</li>
+      <li>Alignment block chỉ hỗ trợ lề ngang; alignment phụ thuộc writing mode khác <code>horizontal-tb</code> hiện được báo không hỗ trợ.</li>
+      <li>Để hoàn tất browser verification, cần cho trình duyệt truy cập được frontend chạy từ source mới và backend/proxy mà editor yêu cầu; sau đó thử static, flex row/column/reverse, grid, absolute/fixed, neo left/right/top/bottom, scroll container, transform và undo/redo trên editor thật. Lần kiểm tra này mới xác nhận được bundle cũ trên <code>8081</code>; dev server source mới tại <code>8082</code> timeout từ Chrome và IAB.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Nguồn đối chiếu</h2>
+    <ul>
+      <li><a href="https://help.figma.com/hc/en-us/articles/360039956914-Adjust-alignment-rotation-position-and-dimensions">Figma — Adjust alignment, rotation, position, and dimensions</a></li>
+      <li><a href="https://help.penpot.dev/user-guide/designing/layers/">Penpot — Layers</a></li>
+      <li><a href="https://openpencil.dev/user-guide/selection-and-manipulation">OpenPencil — Selection and manipulation</a></li>
+      <li><a href="https://openpencil.dev/developers/sdk/api/composables/use-position">OpenPencil — usePosition API</a></li>
+    </ul>
+  </section>
+  <footer>Báo cáo được tạo từ working tree hiện tại. Mã nguồn chưa commit/push và báo cáo HTML là file local trong repo.</footer>
+</main>
+</body>
+</html>
