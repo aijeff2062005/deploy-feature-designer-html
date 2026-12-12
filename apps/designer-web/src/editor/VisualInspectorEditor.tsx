@@ -1882,6 +1882,9 @@ export function VisualInspectorEditor({
     );
 
     const screenList = screens && screens.length ? screens : [screen];
+    const hasBlockingNavigationViolation = Boolean(
+        pendingViolations?.violations.some((violation) => violation.code === "MISSING_NAVIGATION_TARGET"),
+    );
 
     const renderTokenPopover = (targetProp: string, popoverId: "text-tokens" | "fill-tokens" | "stroke-tokens") => {
         if (activePopover !== popoverId || !selected) return null;
@@ -4513,9 +4516,15 @@ export function VisualInspectorEditor({
                         <div className="vi-guard-modal-head">
                             <AlertTriangle size={22} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
                             <div>
-                                <h3 id="ba-guard-modal-title">Cảnh báo vi phạm BA Package</h3>
+                                <h3 id="ba-guard-modal-title">
+                                    {hasBlockingNavigationViolation ? "Thiếu điều hướng bắt buộc" : "Cảnh báo vi phạm BA Package"}
+                                </h3>
                                 <p>
-                                    Chỉnh sửa hiện tại chưa đáp ứng {pendingViolations.violations.length} ràng buộc đã chốt từ BA Package. Bạn có muốn quay lại chỉnh sửa hay vẫn lưu phiên bản này?
+                                    {hasBlockingNavigationViolation
+                                        ? "Có đích điều hướng bắt buộc trong contract BA chưa được gắn data-goto. Hãy quay lại sửa rồi lưu lại."
+                                        : "Chỉnh sửa hiện tại chưa đáp ứng "
+                                            + pendingViolations.violations.length
+                                            + " ràng buộc đã chốt từ BA Package. Bạn có thể quay lại chỉnh sửa hoặc vẫn lưu phiên bản này."}
                                 </p>
                             </div>
                         </div>
@@ -4536,19 +4545,21 @@ export function VisualInspectorEditor({
                             >
                                 Quay lại sửa
                             </button>
-                            <button
-                                type="button"
-                                className="primary-button"
-                                disabled={saving}
-                                onClick={() =>
-                                    void commitSave(
-                                        pendingViolations.html,
-                                        "Chỉnh sửa trực quan (xác nhận bỏ qua cảnh báo BA)",
-                                    )
-                                }
-                            >
-                                {saving ? "Đang lưu..." : "Vẫn lưu"}
-                            </button>
+                            {!hasBlockingNavigationViolation && (
+                                <button
+                                    type="button"
+                                    className="primary-button"
+                                    disabled={saving}
+                                    onClick={() =>
+                                        void commitSave(
+                                            pendingViolations.html,
+                                            "Chỉnh sửa trực quan (xác nhận bỏ qua cảnh báo BA)",
+                                        )
+                                    }
+                                >
+                                    {saving ? "Đang lưu..." : "Vẫn lưu"}
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>

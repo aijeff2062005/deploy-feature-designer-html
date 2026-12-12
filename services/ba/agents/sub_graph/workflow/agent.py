@@ -36,6 +36,7 @@ from agents.sub_graph.shared.semantic_flags import (
     empty_evaluation_response,
 )
 from agents.sub_graph.shared.discussion_tools import discussion_tools
+from agents.sub_graph.shared.response_sanitize import strip_internal_package_change_review
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from agents.sub_graph.shared.choices_prompt import (
     USER_CHOICES_INSTRUCTION,
@@ -355,7 +356,7 @@ async def wf_merge_callback(
     if content_changed and dropped_brs:
         state["_ba_wf_dropped_brs"] = dropped_brs
     elif content_changed:
-        state.pop("_ba_wf_dropped_brs", None)
+        state["_ba_wf_dropped_brs"] = []
     if parsed.artifact_id:
         aid = parsed.artifact_id.strip()
         if 1 <= len(aid) <= 64 and "{" not in aid and "}" not in aid and "\n" not in aid:
@@ -694,6 +695,9 @@ async def wf_change_review_after(
     oq_sync_is_current = bool(explicit_oq_ids) and oq_result.get("turn") == state.get("current_turn")
     if not llm_response.content or not llm_response.content.parts:
         return
+    for part in llm_response.content.parts:
+        if part.text:
+            part.text = strip_internal_package_change_review(part.text)
 
     lines: list[str] = []
     wf_f7_already_listed = False
@@ -916,6 +920,7 @@ _wf_discussion = LlmAgent(
         "Hỏi làm rõ theo CHECKLIST (ưu tiên required=true). "
         "Không dùng mã flag kỹ thuật (WF-F1…) trong câu trả lời User. "
         "After every Workflow change, read PACKAGE CHANGE REVIEW (deterministic checks) and review all existing workflows, BR references, User Stories, BPMN, and UI Touchpoints. Treat current artifact data and deterministic checks as the source of truth; prior assistant prose is not proof that a change was saved. Report concrete findings and affected sections. If failed_checks is non-empty, do not claim the package is okay and do not ask the user to Validate; guide them to fix the listed findings. Only when failed_checks is empty may you say the package is ready for the user to move to User Stories (or Validate after all 4 sections are complete). Never claim that Validate has already run. "
+        "PACKAGE CHANGE REVIEW is internal context for reasoning. Never reproduce its marker or raw JSON in a user-facing reply; summarize only the relevant result in natural Vietnamese. "
         "TUYỆT ĐỐI KHÔNG đưa lựa chọn dạng 'Chạy Validate' / 'Validate ngay' hoặc 'Xem Preview BPMN' vào `AGENT_CHOICES_JSON` vì tin nhắn chat không thể kích hoạt các nút đó (sơ đồ BPMN chỉ được mở sau khi hoàn thành cả 4 section ở SEC-05, và nút Validate nằm ở thanh công cụ). Khi `PACKAGE CHANGE REVIEW.failed_checks` còn lỗi, TUYỆT ĐỐI KHÔNG phát `AGENT_CHOICES_JSON` gợi ý 'Chuyển sang User Stories (SEC-04)'. Chỉ khi `failed_checks` rỗng mới gợi ý chuyển sang **User Stories (SEC-04)**. "
         "When FEATURE DEFINITION.continuity.has_successor is true, include an explicit End States table with IDs and describe each distinct terminal branch separately. The validator requires a one-to-one mapping: every continuity.handoffs record must map to one End State, and each End State ID may map to only one handoff. If several roles or conditions share a broad success outcome, split it into separate End State rows with unique IDs. Generate unused technical IDs from the workflow itself; do not ask the user to provide IDs when branch conditions/destinations are clear. Keep successor detailed screens outside this feature's scope. "
         "Keep continuity `exit_state_id` (handoff outcome identity) separate from `workflow_end_state_id` (the referenced ID in the Workflow End States). Preserve user-provided End State IDs; never rename them or overwrite `exit_state_id` to force a match. The extractor must return the full one-to-one `handoff_mappings` list; mappings are saved atomically only if every index is present, every target ID is unique, and each exact ID exists once in the saved Markdown. Only report WF-F6 from the deterministic package review. "

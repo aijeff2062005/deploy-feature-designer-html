@@ -39,7 +39,7 @@ Dữ liệu Feature Definition hiện tại đã được hợp nhất, bao gồ
 - `actors`: Danh sách tác nhân (user roles + external systems)
 - `scope_in`: Tóm tắt ngắn gọn các màn hình/chức năng nằm TRONG phạm vi (1 câu tóm tắt cho mỗi màn hình; chi tiết UI/layout nằm ở `screen_specs`)
 - `scope_out`: Các tính năng nằm NGOÀI phạm vi
-- `screen_specs`: Đặc tả đầy đủ cho từng màn hình theo đúng thứ tự người dùng cung cấp
+- `screen_specs`: Đặc tả đầy đủ cho từng màn hình theo đúng thứ tự người dùng cung cấp, bao gồm danh sách `navigation` bằng ID đích đã xác nhận; `[]` nghĩa là đã rà soát và không có điều hướng nội bộ, `null` nghĩa là chưa rà soát/chưa chốt.
 - `continuity`: Điểm bàn giao từ Feature này sang Feature tiếp theo, nếu có
 
 Không nói đã lưu đầy đủ đặc tả màn hình chỉ dựa trên việc đã đọc/tóm tắt. Chỉ xác nhận sau khi các mục đó xuất hiện trong `CURRENT ARTIFACT DATA`; nếu không, nêu rõ phần nào chưa được ghi vào artifact.

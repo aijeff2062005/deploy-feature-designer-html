@@ -7,6 +7,13 @@ from pydantic import BaseModel, Field
 
 class AcceptanceCriterion(BaseModel):
     id: str | None = Field(None, description="AC id dạng AC-01")
+    actor_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "ACT-ID của các tác nhân tham gia trực tiếp vào AC này, lấy từ Feature Definition. "
+            "Chỉ điền khi được xác định rõ; không suy ra từ câu chữ tự do."
+        ),
+    )
     given: str = Field(
         ...,
         description="Precondition / trạng thái ban đầu (Given)",

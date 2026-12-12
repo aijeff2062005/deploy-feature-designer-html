@@ -803,6 +803,7 @@ async def get_chat_history(
                 pending_user = None
                 pending_section = None
             from agents.sub_graph.shared.choices_prompt import sanitize_agent_choice_cards
+            from agents.sub_graph.shared.response_sanitize import strip_internal_package_change_review
 
             session_state = dict(session.state) if session is not None else {}
             sections_status = session_state.get("sections_status") or {}
@@ -817,7 +818,7 @@ async def get_chat_history(
                 ChatMessageItem(
                     sender="agent",
                     text=sanitize_agent_choice_cards(
-                        full_text,
+                        strip_internal_package_change_review(full_text),
                         active_section=message_section,
                         section_completed=sec_completed,
                     ),

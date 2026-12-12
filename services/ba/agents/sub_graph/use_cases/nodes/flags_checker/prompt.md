@@ -9,6 +9,8 @@ Trả JSON:
 {"evaluations":[{"flag_id":"UC-F5","status":"PASS","detail":null}]}
 ```
 Chỉ `PASS` hoặc `NOT_YET_REASONABLE`. KHÔNG gọi tool. Đánh giá MỌI flag pending.
+Chỉ trả đúng một JSON object theo schema, không chép lại input, không thêm giải thích ngoài JSON. `detail` tối đa một câu ngắn.
+Đầu vào chỉ gồm các trường liên quan đến flag đang pending; không cần yêu cầu thêm dữ liệu không được cung cấp.
 
 # TIÊU CHUẨN
 

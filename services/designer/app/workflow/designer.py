@@ -38,7 +38,11 @@ from ..designsystem.service import DesignContext, design_context
 from ..models import DEFAULT_DESIGN_SYSTEM, SCREEN_WIDTHS, RunStage, RunStatus, RunView, ScreenWrite, SessionView, StyleCandidate
 from ..render import fragment_of
 from ..render.assets import inline_assets
-from .ba_guard import extract_screen_ba_constraints, format_ba_guard_prompt_snippet
+from .ba_guard import (
+    extract_screen_ba_constraints,
+    format_ba_guard_prompt_snippet,
+    validate_html_against_ba,
+)
 from .preview_assets import asset_by_id, inline_svg, relevant_assets
 from .patches import apply_reply, extract_html
 from .schemas import DesignDecision, Palette, ScreenSpec, ScreenStateSpec, StylePreviewPlan, UiSpec
@@ -455,6 +459,9 @@ def _default_screen_fields(screen: ScreenSpec, approved_screen: dict[str, Any]) 
     default_content = _default_source_items(approved_screen, "content_outline")
     default_actions = _default_source_items(approved_screen, "actions")
     visible_copy = _default_source_items(approved_screen, "visible_copy")
+    approved_navigation = approved_screen.get("navigation")
+    if isinstance(approved_navigation, list):
+        payload["navigation"] = [str(target).strip() for target in approved_navigation if str(target).strip()]
     payload["sections"] = default_content
     payload["actions"] = default_actions
     # Generated data and required-copy fields are accepted only when grounded in
@@ -513,6 +520,12 @@ def _split_approved_brief(brief: dict[str, Any]) -> tuple[dict[str, Any], dict[s
         "visible_copy": _default_source_items(brief, "visible_copy"),
         "default_actions": default_actions,
     }
+    if isinstance(brief.get("navigation"), list):
+        default["navigation"] = [
+            str(target).strip()
+            for target in brief["navigation"]
+            if str(target).strip()
+        ]
     all_actions = [str(item) for item in (brief.get("actions") or [])]
     state = {
         "states": brief.get("states", []),
@@ -1964,6 +1977,14 @@ class HtmlDesigner:
                 elif field not in merged:
                     merged[field] = values
             spec.state_specs[item.id] = ScreenStateSpec.model_validate(merged)
+        for screen in spec.screens:
+            approved = _approved_source_for_screen(spec, screen.id)
+            if isinstance(approved.get("navigation"), list):
+                screen.navigation = [
+                    str(target).strip()
+                    for target in approved["navigation"]
+                    if str(target).strip()
+                ]
         # State data lives in separate reference maps; generated screen fields
         # are sanitized against those references before the spec is persisted.
         for screen in spec.screens:
@@ -2554,21 +2575,38 @@ class HtmlDesigner:
 
         async def audit_scope() -> _ScreenAudit:
             invalid_targets = _invalid_navigation_targets(html, spec)
-            navigation_issue = (
+            navigation_issues = [
                 "Prototype navigation contains unknown data-goto targets: "
                 + ", ".join(repr(target) for target in invalid_targets)
                 + ". Replace each with the exact canonical ID of its intended screen from this feature; "
                 "if there is no matching screen, remove data-goto and keep the control non-navigating."
-            ) if invalid_targets else ""
+            ] if invalid_targets else []
+            screen_contract = {**default_screen, "navigation": screen.navigation}
+            navigation_constraints = extract_screen_ba_constraints(
+                approved_screen,
+                screen_contract,
+                [item.id for item in spec.screens],
+            )
+            navigation_validation = validate_html_against_ba(html, navigation_constraints)
+            missing_targets = [
+                item
+                for item in navigation_validation["violations"]
+                if item.get("code") == "MISSING_NAVIGATION_TARGET"
+            ]
+            navigation_issues.extend(item["message"] for item in missing_targets)
             if targeted_edit and settings.designer_targeted_edit_skip_scope_audit:
-                if invalid_targets:
+                if navigation_issues:
                     await self._trace_decision(
-                        run, "screen.navigation_gate", "all data-goto targets must match a feature screen ID",
-                        "repair_invalid_navigation", {"screen_id": screen.id, "invalid_targets": invalid_targets},
+                        run, "screen.navigation_gate", "all BA navigation destinations must exist in the screen HTML",
+                        "repair_navigation", {
+                            "screen_id": screen.id,
+                            "invalid_targets": invalid_targets,
+                            "required_targets": list(navigation_constraints.get("required_navigation_targets", [])),
+                        },
                     )
-                    return _ScreenAudit(ready=False, issues=[navigation_issue])
+                    return _ScreenAudit(ready=False, issues=navigation_issues)
                 await self._trace_decision(
-                    run, "screen.navigation_gate", "all data-goto targets must match a feature screen ID",
+                    run, "screen.navigation_gate", "all BA navigation destinations must exist in the screen HTML",
                     "pass", {"screen_id": screen.id, "allowed_screen_ids": [item.id for item in spec.screens]},
                 )
                 return _ScreenAudit(ready=True, issues=[])
@@ -2593,16 +2631,20 @@ class HtmlDesigner:
                 max_attempts=2,
             )
             await self._usage(run, audit_usage, f"scope-review:{screen.id}")
-            if invalid_targets:
+            if navigation_issues:
                 report.ready = False
-                report.issues = [navigation_issue, *report.issues][:5]
+                report.issues = [*navigation_issues, *report.issues][:5]
                 await self._trace_decision(
-                    run, "screen.navigation_gate", "all data-goto targets must match a feature screen ID",
-                    "repair_invalid_navigation", {"screen_id": screen.id, "invalid_targets": invalid_targets},
+                    run, "screen.navigation_gate", "all BA navigation destinations must exist in the screen HTML",
+                    "repair_navigation", {
+                        "screen_id": screen.id,
+                        "invalid_targets": invalid_targets,
+                        "missing_targets": navigation_constraints.get("required_navigation_targets", []),
+                    },
                 )
             else:
                 await self._trace_decision(
-                    run, "screen.navigation_gate", "all data-goto targets must match a feature screen ID",
+                    run, "screen.navigation_gate", "all BA navigation destinations must exist in the screen HTML",
                     "pass", {"screen_id": screen.id, "allowed_screen_ids": [item.id for item in spec.screens]},
                 )
             return report

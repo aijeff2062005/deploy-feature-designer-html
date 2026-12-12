@@ -32,6 +32,18 @@ router = APIRouter(prefix="/api/v1")
 
 SCREEN_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 VENDOR_FILES = {p.name for p in VENDOR_DIR.glob("*.js")}
+_BLOCKING_NAVIGATION_CODES = {"MISSING_NAVIGATION_TARGET"}
+
+
+def _blocking_navigation_violations(
+    html: str,
+    constraints: dict[str, object],
+) -> list[dict[str, str]]:
+    result = validate_html_against_ba(html, constraints)
+    return [
+        item for item in result["violations"]
+        if item.get("code") in _BLOCKING_NAVIGATION_CODES
+    ]
 
 
 def _screen_id(value: str) -> str:
@@ -117,9 +129,22 @@ async def get_screen(request: Request, session_id: UUID, screen_id: str, version
 @router.put("/sessions/{session_id}/screens/{screen_id}", response_model=ScreenView)
 async def save_screen(request: Request, session_id: UUID, screen_id: str, body: ScreenWrite) -> ScreenView:
     """A designer's manual edit (code view in the design page); the agent saves through the store."""
-    await _session(request, session_id)
+    normalized_id = _screen_id(screen_id)
+    await _screen(request, session_id, normalized_id)
+    constraints = await _load_screen_ba_constraints(request, session_id, normalized_id)
+    navigation_violations = _blocking_navigation_violations(body.html, constraints)
+    if navigation_violations:
+        details = " ".join(item["message"] for item in navigation_violations)
+        raise AppError(
+            "SCREEN_NAVIGATION_INCOMPLETE",
+            "Required prototype navigation is incomplete",
+            details,
+            422,
+            False,
+            action="Add the exact data-goto destination required by the BA contract, then save again.",
+        )
     return await request.app.state.store.save_screen(
-        session_id, _screen_id(screen_id), body, updated_by=current_username()
+        session_id, normalized_id, body, updated_by=current_username()
     )
 
 
@@ -140,6 +165,20 @@ async def apply_screen_edit_proposal(request: Request, session_id: UUID, screen_
     if statuses.get(screen_id) in {"applied", "discarded"}:
         raise AppError("SCREEN_EDIT_PROPOSAL_RESOLVED", "Proposal has already been resolved", "Reload the screen to see the latest result.", 409)
     screen = await _screen(request, session_id, screen_id)
+    constraints = await _load_screen_ba_constraints(request, session_id, screen_id)
+    navigation_violations = _blocking_navigation_violations(
+        html_by_screen[screen_id], constraints
+    )
+    if navigation_violations:
+        details = " ".join(item["message"] for item in navigation_violations)
+        raise AppError(
+            "SCREEN_NAVIGATION_INCOMPLETE",
+            "Required prototype navigation is incomplete",
+            details,
+            422,
+            False,
+            action="Fix the required navigation in the proposal before applying it.",
+        )
     result = await request.app.state.store.save_screen(
         session_id, screen_id,
         ScreenWrite(

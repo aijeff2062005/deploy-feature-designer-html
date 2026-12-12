@@ -257,6 +257,7 @@ export type BaBusinessRule = {
 export type BaConstraintsResponse = {
     required_fields: BaConstraintItem[];
     required_actions: BaConstraintItem[];
+    required_navigation_targets: string[];
     business_rules: BaBusinessRule[];
     allowed_screen_ids: string[];
 };

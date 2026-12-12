@@ -171,19 +171,35 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
             passed.append({"check_id": "V-02", "name": "Đối chiếu BR ↔ Workflow"})
 
     for uc in ucs:
-        actor = str(uc.get("actor_id") or "").strip()
-        if actor and actor not in actor_set:
+        references = {str(uc.get("actor_id") or "").strip()} - {""}
+        for ac in uc.get("acceptance_criteria") or []:
+            if isinstance(ac, dict):
+                references.update(
+                    str(actor_id).strip()
+                    for actor_id in ac.get("actor_ids") or []
+                    if str(actor_id).strip()
+                )
+        for actor in sorted(references - actor_set):
             failed.append(
                 _finding(
                     "V-03",
                     "Hợp lệ Actor trong User Story",
                     f"UC {uc.get('id')} dùng actor {actor} chưa khai báo trong Feature Definition",
                     ["use_cases", "feature_definition"],
-                    suggestion="Thêm actor vào Feature Definition hoặc sửa actor_id của User Story.",
+                    suggestion="Thêm actor vào Feature Definition hoặc sửa actor_id/actor_ids của User Story.",
                 )
             )
     if ucs and actor_ids and all(
-        str(uc.get("actor_id") or "").strip() in actor_set or not uc.get("actor_id")
+        (
+            not uc.get("actor_id")
+            or str(uc.get("actor_id") or "").strip() in actor_set
+        )
+        and all(
+            str(actor_id).strip() in actor_set
+            for ac in (uc.get("acceptance_criteria") or [])
+            if isinstance(ac, dict)
+            for actor_id in (ac.get("actor_ids") or [])
+        )
         for uc in ucs
     ):
         passed.append({"check_id": "V-03", "name": "Hợp lệ Actor trong User Story"})
@@ -239,6 +255,14 @@ def run_cross_section_checks(state: dict[str, Any]) -> tuple[list[dict], list[di
         passed.append({"check_id": "V-07", "name": "Độ bao phủ Exception Flow"})
 
     uc_actors = {str(uc.get("actor_id") or "").strip() for uc in ucs if uc.get("actor_id")}
+    uc_actors.update(
+        str(actor_id).strip()
+        for uc in ucs
+        for ac in (uc.get("acceptance_criteria") or [])
+        if isinstance(ac, dict)
+        for actor_id in (ac.get("actor_ids") or [])
+        if str(actor_id).strip()
+    )
     for aid in actor_ids:
         if aid and aid not in uc_actors and ucs:
             warnings.append(

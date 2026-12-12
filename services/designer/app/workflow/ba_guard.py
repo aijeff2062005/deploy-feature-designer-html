@@ -182,10 +182,21 @@ def extract_screen_ba_constraints(
             deduped_rules.append(rule_item)
 
     screen_ids = [str(sid).strip() for sid in (allowed_screen_ids or []) if str(sid).strip()]
+    allowed_ids = set(screen_ids)
+    navigation_targets: list[str] = []
+    for source in (approved, spec):
+        raw_navigation = source.get("navigation")
+        if not isinstance(raw_navigation, list):
+            continue
+        for target in raw_navigation:
+            normalized = str(target or "").strip()
+            if normalized and normalized in allowed_ids and normalized not in navigation_targets:
+                navigation_targets.append(normalized)
 
     return {
         "required_fields": _unique_items(field_candidates)[:16],
         "required_actions": _unique_items(action_candidates)[:10],
+        "required_navigation_targets": navigation_targets,
         "business_rules": deduped_rules[:12],
         "allowed_screen_ids": list(dict.fromkeys(screen_ids)),
     }
@@ -233,6 +244,18 @@ def validate_html_against_ba(
         baseline_goto_set = set()
 
     violations: list[dict[str, str]] = []
+
+    for target in spec.get("required_navigation_targets", []):
+        destination = str(target or "").strip()
+        if destination and destination not in goto_targets:
+            violations.append({
+                "code": "MISSING_NAVIGATION_TARGET",
+                "rule": "Điều hướng theo contract BA",
+                "message": (
+                    f"Thiếu data-goto=“{destination}” cho một đích điều hướng đã được xác nhận trong contract BA."
+                ),
+                "severity": "error",
+            })
 
     allowed_ids = {str(sid).strip() for sid in spec.get("allowed_screen_ids", []) if str(sid).strip()}
     if allowed_ids:
@@ -303,6 +326,16 @@ def format_ba_guard_prompt_snippet(constraints: dict[str, Any] | None) -> str:
         parts.append("Required fields/copy to preserve: " + "; ".join(fields[:10]))
     if actions:
         parts.append("Required actions/buttons to preserve: " + "; ".join(actions[:8]))
+    navigation_targets = [
+        str(target).strip()
+        for target in spec.get("required_navigation_targets", [])
+        if str(target).strip()
+    ]
+    if navigation_targets:
+        parts.append(
+            "Required BA navigation destination IDs (each must appear on an interactive data-goto control): "
+            + ", ".join(navigation_targets[:12])
+        )
     if rules:
         parts.append("Business rules: " + " | ".join(rules[:6]))
     if allowed:

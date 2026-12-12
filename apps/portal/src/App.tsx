@@ -5,6 +5,7 @@ import {
   Boxes,
   Check,
   CircleAlert,
+  ChevronDown,
   Download,
   FileJson,
   FileUp,
@@ -12,6 +13,7 @@ import {
   LayoutGrid,
   Layers,
   Lock,
+  Link2,
   LogOut,
   MessagesSquare,
   Moon,
@@ -24,6 +26,7 @@ import {
   Sun,
   UserPlus,
   UploadCloud,
+  UserRound,
   Users,
   Workflow,
   X,
@@ -216,6 +219,8 @@ export function App() {
             />
           ) : projectId && designerView ? (
             <DesignerPage key={projectId} projectId={projectId} />
+          ) : pathname === "/account" ? (
+            <AccountPage me={user} onBack={() => navigate("/")} />
           ) : projectId ? (
             <ProjectPage
               key={projectId}
@@ -402,6 +407,19 @@ type Crumb = { label: string; to?: string };
 
 function PageHeader({ crumbs, center, children }: { crumbs: Crumb[]; center?: ReactNode; children?: ReactNode }) {
   const { me, navigate, onLogout } = useContext(Shell);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [hulyLinked, setHulyLinked] = useState(false);
+  useEffect(() => {
+    api.hulyAccountLink().then((link) => setHulyLinked(link.linked)).catch(() => setHulyLinked(false));
+  }, []);
+  useEffect(() => {
+    if (!profileOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!(event.target as HTMLElement).closest(".profile-menu")) setProfileOpen(false);
+    };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [profileOpen]);
   return (
     <header className={`topbar ${center ? "has-center" : ""}`}>
       <nav className="crumbs" aria-label="Vị trí">
@@ -424,13 +442,20 @@ function PageHeader({ crumbs, center, children }: { crumbs: Crumb[]; center?: Re
         {children}
         <ThemeButton />
         <span className="topbar-divider" />
-        <span className="user-chip" title={me.username}>
-          <Avatar name={me.name} size={26} />
-          <span className="user-name">{me.name}</span>
-        </span>
-        <button className="icon-btn" onClick={onLogout} title="Đăng xuất" aria-label="Đăng xuất">
-          <LogOut size={16} />
-        </button>
+        <div className="profile-menu">
+          <button className={`user-chip profile-trigger ${profileOpen ? "active" : ""}`} title={me.username} aria-expanded={profileOpen} onClick={() => setProfileOpen((open) => !open)}>
+            <Avatar name={me.name} size={26} />
+            <span className="user-name">{me.name}</span>
+            <ChevronDown size={14} />
+          </button>
+          {profileOpen && <div className="profile-dropdown" role="menu">
+            <div className="profile-identity"><Avatar name={me.name} size={36} /><span><strong>{me.name}</strong><small>{me.username}</small></span></div>
+            <button role="menuitem" onClick={() => { navigate("/account"); setProfileOpen(false); }}><UserRound size={16} /> Hồ sơ cá nhân</button>
+            <button role="menuitem" onClick={() => { navigate("/account"); setProfileOpen(false); }}><Link2 size={16} /> Liên kết tài khoản Huly <small>{hulyLinked ? "Đã liên kết" : "Chưa liên kết"}</small></button>
+            <div className="profile-menu-divider" />
+            <button className="profile-logout" role="menuitem" onClick={onLogout}><LogOut size={16} /> Đăng xuất</button>
+          </div>}
+        </div>
       </div>
     </header>
   );
@@ -454,8 +479,11 @@ const LOGIN_POINTS: { icon: ReactNode; title: string; text: string }[] = [
 ];
 
 function LoginPage({ onLoggedIn }: { onLoggedIn: (u: User) => void }) {
+  const [registerMode, setRegisterMode] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [demo, setDemo] = useState<MockUser[]>([]);
@@ -487,6 +515,14 @@ function LoginPage({ onLoggedIn }: { onLoggedIn: (u: User) => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void signIn(username, password);
+  };
+
+  const register = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy("register"); setError("");
+    try { const { user } = await api.register(username, fullName, email, password); onLoggedIn(user); }
+    catch (e) { setError(e instanceof ApiError ? e.message : "Không tạo được tài khoản"); }
+    finally { setBusy(null); }
   };
 
   const keycloak = providers?.keycloak;
@@ -527,10 +563,10 @@ function LoginPage({ onLoggedIn }: { onLoggedIn: (u: User) => void }) {
         </button>
         <div className="login-card">
           <div className="login-card-brand"><Brand /></div>
-          <h2>Đăng nhập</h2>
-          <p className="muted">Chào mừng trở lại. Đăng nhập để tiếp tục dự án của bạn.</p>
+          <h2>{registerMode ? "Tạo tài khoản" : "Đăng nhập"}</h2>
+          <p className="muted">{registerMode ? "Tạo tài khoản để bắt đầu sử dụng AI Factory." : "Chào mừng trở lại. Đăng nhập để tiếp tục dự án của bạn."}</p>
 
-          <button
+          {!registerMode && <button
             type="button"
             className="btn sso"
             disabled={!keycloak?.enabled}
@@ -540,26 +576,32 @@ function LoginPage({ onLoggedIn }: { onLoggedIn: (u: User) => void }) {
             <KeyIcon />
             Đăng nhập với Keycloak
             {!keycloak?.enabled && <span className="sso-soon">Sắp có</span>}
-          </button>
+          </button>}
 
-          <div className="login-divider"><span>hoặc dùng tài khoản</span></div>
+          {!registerMode && <div className="login-divider"><span>hoặc dùng tài khoản</span></div>}
 
-          <form onSubmit={submit} className="form login-form">
+          <form onSubmit={registerMode ? register : submit} className="form login-form">
+            {registerMode && <label>Họ và tên<input value={fullName} onChange={(e) => setFullName(e.target.value)} autoComplete="name" required /></label>}
+            {registerMode && <label>Email công việc<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required /></label>}
             <label>
               Tài khoản
-              <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" placeholder="vd. pm.hoa" autoFocus />
+              <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" placeholder="vd. ten.nguoi.dung" autoFocus required />
             </label>
             <label>
               Mật khẩu
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="••••••••" />
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={registerMode ? "new-password" : "current-password"} placeholder="Tối thiểu 8 ký tự" minLength={registerMode ? 8 : undefined} required />
             </label>
             {error && <div className="alert">{error}</div>}
             <button className="btn primary block lg" disabled={!!busy || !username || !password}>
-              {busy === username ? <span className="spinner sm" /> : <>Đăng nhập <ArrowRight size={16} /></>}
+              {busy ? <span className="spinner sm" /> : <>{registerMode ? "Tạo tài khoản" : "Đăng nhập"} <ArrowRight size={16} /></>}
             </button>
           </form>
 
-          {providers?.mock !== false && demo.length > 0 && (
+          <button className="login-mode-toggle" type="button" onClick={() => { setRegisterMode((value) => !value); setError(""); }}>
+            {registerMode ? <>Đã có tài khoản? <strong>Đăng nhập</strong></> : <>Chưa có tài khoản? <strong>Tạo tài khoản</strong></>}
+          </button>
+
+          {!registerMode && providers?.mock !== false && demo.length > 0 && (
             <div className="login-demo">
               <div className="login-demo-title">Đăng nhập nhanh · mật khẩu {demo[0].password}</div>
               <div className="login-demo-list">
@@ -584,6 +626,78 @@ function LoginPage({ onLoggedIn }: { onLoggedIn: (u: User) => void }) {
 }
 
 // ── Home: projects ───────────────────────────────────────────────────────
+
+function AccountPage({ me, onBack }: { me: User; onBack: () => void }) {
+  const [token, setToken] = useState("");
+  const [link, setLink] = useState<Awaited<ReturnType<typeof api.hulyAccountLink>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    api.hulyAccountLink().then(setLink).catch((e) => setError(e instanceof ApiError ? e.message : "Không tải được trạng thái liên kết Huly."));
+  }, []);
+  useEffect(() => {
+    const oauthResult = new URLSearchParams(window.location.search).get("huly_oauth");
+    if (!oauthResult) return;
+    if (oauthResult === "linked") setNotice("Đã liên kết tài khoản Huly qua OAuth.");
+    else if (oauthResult === "cancelled") setError("Bạn đã hủy đăng nhập OAuth.");
+    else setError("Không liên kết được Huly qua OAuth. Kiểm tra cấu hình nhà cung cấp hoặc thử lại.");
+    window.history.replaceState({}, "", `${window.location.pathname}${window.location.hash}`);
+    api.hulyAccountLink().then(setLink).catch(() => undefined);
+  }, []);
+  const submitToken = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!token.trim() || busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const saved = await api.linkHulyAccount(token.trim());
+      setLink(saved); setToken(""); setNotice("Đã liên kết tài khoản Huly.");
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Không xác minh được tài khoản Huly.");
+    } finally { setBusy(false); }
+  };
+  const unlink = async () => {
+    if (busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try { await api.unlinkHulyAccount(); setLink({ linked: false }); setNotice("Đã hủy liên kết tài khoản Huly."); }
+    catch (e) { setError(e instanceof ApiError ? e.message : "Không hủy được liên kết Huly."); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <PageHeader crumbs={[{ label: "Dự án của tôi", to: "/" }, { label: "Tài khoản" }]} />
+    <main className="page-body"><div className="page-inner account-page">
+      <h1>Tài khoản của tôi</h1>
+      <section className="card account-card">
+        <div className="account-card-head"><h2>Tài khoản Huly</h2><span className={`account-status ${link?.linked ? "linked" : ""}`}>{link?.linked ? "Đã liên kết" : "Chưa liên kết"}</span></div>
+        {link?.linked ? <>
+          <h3>{link.huly_identity || "Tài khoản Huly đã xác minh"}</h3>
+          <p className="muted">Workspace: {link.workspace} · Mã tài khoản: {link.huly_account_id} · Liên kết bằng {link.auth_method === "oauth" ? "OAuth" : "token"}</p>
+          <button className="btn subtle" type="button" disabled={busy} onClick={() => void unlink()}>{busy ? "Đang xử lý…" : "Hủy liên kết"}</button>
+        </> : <>
+          <h3>Liên kết bằng token cá nhân</h3>
+          <p className="muted">Tạo token API trong Huly rồi dán vào đây. AI Factory xác minh tài khoản và mã hóa token khi lưu.</p>
+          <form onSubmit={(event) => void submitToken(event)}>
+            <label className="account-token">Token Huly<input type="password" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="off" required /></label>
+            {error && <div className="alert account-notice" role="alert">{error}</div>}
+            {notice && <div className="account-success" role="status">{notice}</div>}
+            <button className="btn primary" type="submit" disabled={busy || !token.trim()}>{busy ? "Đang xác minh…" : "Xác minh và liên kết"}</button>
+          </form>
+        </>}
+        {error && link?.linked && <div className="alert account-notice" role="alert">{error}</div>}
+        {notice && link?.linked && <div className="account-success" role="status">{notice}</div>}
+      </section>
+      <section className="card account-card account-oauth-card">
+        <div className="account-card-head"><h2>Liên kết qua OAuth</h2><span className={`account-status ${link?.oauth_enabled ? "linked" : ""}`}>{link?.oauth_enabled ? "Đã cấu hình" : "Chưa cấu hình"}</span></div>
+        {link?.oauth_enabled ? <>
+          <p className="muted">Chuyển sang Huly để xác thực an toàn. Sau khi Huly xác nhận, tài khoản sẽ được liên kết với hồ sơ AI Factory này.</p>
+          <a className="btn primary" href="/api/core/account/huly/oauth/start">{link.linked ? "Liên kết hoặc đổi sang OAuth" : "Liên kết Huly bằng OAuth"}</a>
+        </> : <p className="muted">Luồng OAuth đã sẵn sàng nhưng đang tắt. Quản trị viên cần cấu hình issuer, client ID và client secret của Huly để bật.</p>}
+      </section>
+      <section className="card account-identity"><h2>AI Factory</h2><p>{me.name}</p><span className="muted">{me.username}</span></section>
+      <button className="btn subtle" onClick={onBack}>Quay lại dự án</button>
+    </div></main>
+  </>;
+}
 
 function HomePage({ me, onOpenProject }: { me: User; onOpenProject: (id: string) => void }) {
   const { projects, createProject } = useContext(Shell);

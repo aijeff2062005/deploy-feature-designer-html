@@ -67,6 +67,14 @@ class ScreenBrief(BaseModel):
         default=None, max_length=20,
         description="Only controls/actions present in the normal first-paint screen, described by intent. Use concise user-facing labels from visible_copy when present; this is the only action inventory sent to UI generation.",
     )
+    navigation: list[str] | None = Field(
+        default=None,
+        description=(
+            "Exact in-feature destination screen IDs from the approved BA navigation contract. "
+            "An empty list means explicitly reviewed with no in-feature destinations; null means not reviewed. "
+            "Do not infer destinations from labels or screen names."
+        ),
+    )
     state_spec: list[ScreenStateReference] = Field(
         default_factory=list, max_length=20,
         description="Reference-only states with explicit trigger and initial visibility. Never send this field to default UI generation.",
