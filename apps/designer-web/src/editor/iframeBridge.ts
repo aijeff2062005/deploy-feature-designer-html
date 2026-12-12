@@ -411,6 +411,90 @@ export const BRIDGE_SCRIPT_JS = `
     return parts.join(" ").replace(/\\s+/g, " ").trim();
   }
 
+  function establishesContainingBlock(style, position) {
+    if (position === "absolute" && style.position !== "static") return true;
+    var hasTransformContext = [style.transform, style.perspective, style.filter, style.backdropFilter].some(function (value) {
+      return value && value !== "none";
+    });
+    var hasContainment = /(?:layout|paint|strict|content)/i.test(style.contain || "");
+    var hasWillChange = /(?:transform|perspective|filter|contain)/i.test(style.willChange || "");
+    var hasContainerType = style.containerType && style.containerType !== "normal";
+    return hasTransformContext || hasContainment || hasWillChange || hasContainerType;
+  }
+
+  function buildPositionReference(el, style, rect) {
+    if (style.position !== "absolute" && style.position !== "fixed") return null;
+    var reference = null;
+    var cursor = el.parentElement;
+    while (cursor) {
+      if (establishesContainingBlock(window.getComputedStyle(cursor), style.position)) {
+        reference = cursor;
+        break;
+      }
+      cursor = cursor.parentElement;
+    }
+
+    var referenceRect = reference ? reference.getBoundingClientRect() : null;
+    var viewport = !reference;
+    var originX = reference
+      ? referenceRect.left + window.scrollX + reference.clientLeft - reference.scrollLeft
+      : 0;
+    var originY = reference
+      ? referenceRect.top + window.scrollY + reference.clientTop - reference.scrollTop
+      : 0;
+    var width = reference ? reference.clientWidth : document.documentElement.clientWidth;
+    var height = reference ? reference.clientHeight : document.documentElement.clientHeight;
+    var elementX = style.position === "fixed" && viewport ? rect.left : rect.left + window.scrollX;
+    var elementY = style.position === "fixed" && viewport ? rect.top : rect.top + window.scrollY;
+    var leftIsAuto = style.left === "auto";
+    var rightIsAuto = style.right === "auto";
+    var topIsAuto = style.top === "auto";
+    var bottomIsAuto = style.bottom === "auto";
+    var anchorX = !leftIsAuto && !rightIsAuto ? "ambiguous" : !rightIsAuto ? "right" : "left";
+    var anchorY = !topIsAuto && !bottomIsAuto ? "ambiguous" : !bottomIsAuto ? "bottom" : "top";
+    var reasons = [];
+    var targetTransformed = [style.transform, style.rotate, style.scale, style.translate].some(function (value) {
+      return value && value !== "none";
+    });
+    var referenceStyle = reference ? window.getComputedStyle(reference) : null;
+    var referenceTransformed = referenceStyle && [
+      referenceStyle.transform,
+      referenceStyle.rotate,
+      referenceStyle.scale,
+      referenceStyle.translate,
+      referenceStyle.perspective,
+      referenceStyle.filter,
+      referenceStyle.backdropFilter
+    ].some(function (value) { return value && value !== "none"; });
+    if (targetTransformed) reasons.push("transformed-element");
+    if (referenceTransformed) reasons.push("transformed-reference");
+    if (anchorX === "ambiguous") reasons.push("dual-horizontal-anchor");
+    if (anchorY === "ambiguous") reasons.push("dual-vertical-anchor");
+    var referenceId = reference ? reference.getAttribute("id") : "";
+    var referenceTag = reference ? reference.tagName.toLowerCase() : "";
+    return {
+      kind: viewport ? "viewport" : "element",
+      label: viewport ? (style.position === "fixed" ? "Viewport" : "Screen") : (referenceId ? referenceTag + "#" + referenceId : "<" + referenceTag + ">"),
+      veId: reference ? (reference.getAttribute("data-ve-id") || "") : "",
+      x: Number(originX.toFixed(2)),
+      y: Number(originY.toFixed(2)),
+      width: Number(width.toFixed(2)),
+      height: Number(height.toFixed(2)),
+      elementWidth: Number(rect.width.toFixed(2)),
+      elementHeight: Number(rect.height.toFixed(2)),
+      marginTop: Number((parseFloat(style.marginTop) || 0).toFixed(2)),
+      marginRight: Number((parseFloat(style.marginRight) || 0).toFixed(2)),
+      marginBottom: Number((parseFloat(style.marginBottom) || 0).toFixed(2)),
+      marginLeft: Number((parseFloat(style.marginLeft) || 0).toFixed(2)),
+      coordinateX: Number((elementX - originX).toFixed(2)),
+      coordinateY: Number((elementY - originY).toFixed(2)),
+      anchorX: anchorX,
+      anchorY: anchorY,
+      editable: reasons.length === 0,
+      reasons: reasons
+    };
+  }
+
   function positionBox(box, rect) {
     box.style.display = "block";
     box.style.left = rect.left + "px";
@@ -455,6 +539,7 @@ export const BRIDGE_SCRIPT_JS = `
 
   function buildSnapshot(el) {
     var cs = window.getComputedStyle(el);
+    var parentComputed = el.parentElement ? window.getComputedStyle(el.parentElement) : null;
     var inlineStyles = {};
     for (var i = 0; i < el.style.length; i++) {
       var prop = el.style[i];
@@ -475,8 +560,18 @@ export const BRIDGE_SCRIPT_JS = `
         break;
       }
     }
+    var rect = el.getBoundingClientRect();
+    var positionReference = buildPositionReference(el, cs, rect);
     var computedStyles = {
       display: cs.display,
+      parentDisplay: parentComputed ? parentComputed.display : "none",
+      parentFlexDirection: parentComputed ? parentComputed.flexDirection : "row",
+      parentDirection: parentComputed ? parentComputed.direction : "ltr",
+      parentWritingMode: parentComputed ? parentComputed.writingMode : "horizontal-tb",
+      parentAlignItems: parentComputed ? parentComputed.alignItems : "normal",
+      parentJustifyContent: parentComputed ? parentComputed.justifyContent : "normal",
+      parentJustifyItems: parentComputed ? parentComputed.justifyItems : "normal",
+      parentClientWidth: el.parentElement ? String(el.parentElement.clientWidth) : "0",
       flexDirection: cs.flexDirection,
       justifyContent: cs.justifyContent,
       alignItems: cs.alignItems,
@@ -491,6 +586,8 @@ export const BRIDGE_SCRIPT_JS = `
       marginRight: cs.marginRight,
       marginBottom: cs.marginBottom,
       marginLeft: cs.marginLeft,
+      alignSelf: cs.alignSelf,
+      justifySelf: cs.justifySelf,
       color: cs.color,
       fontFamily: cs.fontFamily,
       fontSize: cs.fontSize,
@@ -514,15 +611,20 @@ export const BRIDGE_SCRIPT_JS = `
       position: cs.position,
       left: cs.left,
       top: cs.top,
+      right: cs.right,
+      bottom: cs.bottom,
+      zIndex: cs.zIndex,
+      overflow: cs.overflow,
+      rotate: cs.rotate,
       transform: cs.transform,
       opacity: cs.opacity,
       boxShadow: cs.boxShadow,
       filter: cs.filter,
       backdropFilter: cs.backdropFilter,
-      rectWidth: String(Math.round(el.getBoundingClientRect().width)),
-      rectHeight: String(Math.round(el.getBoundingClientRect().height)),
-      rectX: String(Math.round(el.getBoundingClientRect().left)),
-      rectY: String(Math.round(el.getBoundingClientRect().top))
+      rectWidth: String(Math.round(rect.width)),
+      rectHeight: String(Math.round(rect.height)),
+      rectX: String(Number((rect.left + window.scrollX).toFixed(2))),
+      rectY: String(Number((rect.top + window.scrollY).toFixed(2)))
     };
     var hasTextNode = false;
     for (var j = 0; j < el.childNodes.length; j++) {
@@ -547,6 +649,7 @@ export const BRIDGE_SCRIPT_JS = `
       hidden: el.hasAttribute("hidden") || el.style.display === "none",
       inlineStyles: inlineStyles,
       computedStyles: computedStyles,
+      positionReference: positionReference,
       scrollY: window.scrollY || 0
     };
   }
@@ -983,6 +1086,20 @@ export const BRIDGE_SCRIPT_JS = `
       matches.forEach(function (node) {
         if (payload.value) node.style.setProperty(payload.prop, payload.value);
         else node.style.removeProperty(payload.prop);
+      });
+      if (selectedEl && selectedVeId === payload.veId) {
+        updateSelectedOverlay();
+        post("select", buildSnapshot(selectedEl));
+      }
+    } else if (msg.type === "patch-styles") {
+      var styleMatches = document.querySelectorAll('[data-ve-id="' + CSS.escape(payload.veId) + '"]');
+      var updates = payload.updates || {};
+      styleMatches.forEach(function (node) {
+        Object.keys(updates).forEach(function (prop) {
+          var value = updates[prop];
+          if (value) node.style.setProperty(prop, value);
+          else node.style.removeProperty(prop);
+        });
       });
       if (selectedEl && selectedVeId === payload.veId) {
         updateSelectedOverlay();

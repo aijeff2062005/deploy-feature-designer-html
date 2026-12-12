@@ -30,7 +30,32 @@ export interface ElementSelectionPayload {
     hidden: boolean;
     inlineStyles: Record<string, string>;
     computedStyles: Record<string, string>;
+    positionReference?: PositionReferencePayload | null;
     scrollY: number;
+}
+
+export interface PositionReferencePayload {
+    kind: "viewport" | "element";
+    label: string;
+    veId: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    elementWidth: number;
+    elementHeight: number;
+    marginTop: number;
+    marginRight: number;
+    marginBottom: number;
+    marginLeft: number;
+    coordinateX: number;
+    coordinateY: number;
+    anchorX: "left" | "right" | "ambiguous";
+    anchorY: "top" | "bottom" | "ambiguous";
+    editable: boolean;
+    reasons: Array<
+        "transformed-element" | "transformed-reference" | "dual-horizontal-anchor" | "dual-vertical-anchor"
+    >;
 }
 
 export interface ThemeToken {

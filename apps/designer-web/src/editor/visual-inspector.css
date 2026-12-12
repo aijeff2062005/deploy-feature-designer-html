@@ -931,6 +931,13 @@
   color: var(--vi-text-muted);
 }
 
+.vi-warning-hint {
+  display: block;
+  margin-top: 4px;
+  color: #b45309;
+  line-height: 1.4;
+}
+
 .vi-reset-btn {
   border: 0;
   background: transparent;
@@ -972,6 +979,16 @@
   border-color: var(--vi-accent);
 }
 
+.vi-input[aria-invalid="true"] {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.18);
+}
+
+.vi-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
 .vi-textarea {
   height: auto;
   padding: 6px 8px;
@@ -995,6 +1012,48 @@
 
 .vi-prefix-input:focus-within {
   border-color: var(--vi-accent);
+}
+
+.vi-prefix-input:has(.vi-input[aria-invalid="true"]) {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.18);
+}
+
+.vi-prefix-input:has(.vi-input:disabled) .vi-prefix-label.scrub {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.vi-position-preview-actions {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--vi-accent-border);
+  border-radius: 6px;
+  background: var(--vi-accent-soft);
+}
+
+.vi-position-preview-actions > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.vi-position-preview-actions button {
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--vi-border-control);
+  border-radius: 5px;
+  background: var(--vi-control-bg);
+  color: var(--vi-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.vi-position-preview-actions .vi-button-primary {
+  border-color: var(--vi-accent);
+  background: var(--vi-accent);
+  color: #fff;
 }
 
 .vi-prefix-label {
@@ -1062,6 +1121,11 @@
 .vi-icon-bar-btn:hover {
   background: var(--vi-control-hover);
   color: var(--vi-text);
+}
+
+.vi-icon-bar-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .vi-icon-bar-btn.active {
