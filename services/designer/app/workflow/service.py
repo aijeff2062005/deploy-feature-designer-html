@@ -18,7 +18,7 @@ from ..core.prompts import PromptLibrary
 from ..models import ReviewCreate, RunStage, RunStatus, StyleCandidate
 from ..render import Renderer
 from ..storage.store import Store
-from .designer import HtmlDesigner, _trace_async_method
+from .designer import HtmlDesigner, _trace_async_method, needs_spec_rewrite
 from .publish import publish_design
 
 logger = logging.getLogger("designer_agent.runs")
@@ -645,11 +645,20 @@ class RunService:
             await self.events.emit(run_id, run.revision, "stage.changed", {"stage": "finished", "status": "completed"})
             asyncio.get_running_loop().create_task(publish_design(self, run_id))
             return
-        targets = await self.designer.targets_for(run, request.feedback)
+        feedback_text = request.feedback or ""
+        if needs_spec_rewrite(feedback_text):
+            await self._trace_decision(
+                run_id, run.revision, "review.next_stage",
+                "checkpoint == final and decision == changes_requested and needs_spec_rewrite",
+                "rewrite_specification_from_final_review", {"feedback": feedback_text},
+            )
+            self._run(run_id, lambda: self.designer.write_spec(run_id, feedback_text or "Revise it."), "spec")
+            return
+        targets = await self.designer.targets_for(run, feedback_text)
         await self._trace_decision(run_id, run.revision, "review.next_stage", "checkpoint == final and decision == changes_requested", "rebuild_selected_screens", {
-            "feedback": request.feedback, "selected_targets": targets,
+            "feedback": feedback_text, "selected_targets": targets,
         })
-        self._run(run_id, lambda: self.designer.build(run_id, targets, instruction=request.feedback, review=True), "rebuild")
+        self._run(run_id, lambda: self.designer.build(run_id, targets, instruction=feedback_text, review=True), "rebuild")
 
     async def retry(self, run_id: UUID) -> None:
         run = await self._require_run(run_id)

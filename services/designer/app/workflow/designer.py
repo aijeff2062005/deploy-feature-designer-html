@@ -42,7 +42,9 @@ from ..render.images import (
     MEDIA_RESOLUTION_BUDGET_SECONDS,
     inject_media_slots,
     media_slot_token,
+    resolve_feature_media_slots,
     resolve_media_slots,
+    resolve_shared_media_slots,
 )
 from .ba_guard import (
     extract_screen_ba_constraints,
@@ -76,6 +78,20 @@ _PROJECT_WIKI_STYLE_LOCK = re.compile(r"<style id=\"project-wiki-style-lock\">.*
 # A targeted edit should remain a small patch; larger changes need a separate, explicit redesign flow.
 _TARGETED_EDIT_MAX_CHANGE_RATIO = 0.15
 _TARGETED_EDIT_LAYOUT_DRIFT_FRACTION = 0.06
+_STYLE_PREVIEW_HARD_BLOCK_RULES = frozenset({"broken-image", "page-overflow", "interactive-overlap"})
+_SPEC_REWRITE_RE = re.compile(
+    r"(?:lập lại|viết lại|cập nhật lại|tạo lại)\s+(?:ui\s*)?spec"
+    r"|rewrite\s+(?:the\s+)?(?:ui\s*)?spec|regenerate\s+(?:the\s+)?(?:ui\s*)?spec"
+    r"|(?:thêm|bổ sung|đủ|đổi|thay)\s+(?:hình\s+)?ảnh"
+    r"|(?:add|include|replace|missing)\s+(?:more\s+)?(?:photo|photos|image|images)"
+    r"|media[_\s-]?slot",
+    re.I,
+)
+
+
+def needs_spec_rewrite(text: str) -> bool:
+    """Return True when a user request asks to regenerate the UI spec or add/replace media slots."""
+    return bool(text and _SPEC_REWRITE_RE.search(text))
 
 
 def _targeted_edit_change_ratio(before: str, after: str) -> float:
@@ -732,7 +748,7 @@ def _style_preview_reviews(
                 ]
         if rejected:
             issues.setdefault(candidate.key, []).append(
-                "Photo subject does not match the content slot; omit the photo and keep that region's CSS/SVG fallback."
+                "Photo subject does not match the content slot; retain the media slot token and CSS/SVG fallback so a matching candidate or fallback renders."
             )
     return issues, rejected_media
 
@@ -1167,10 +1183,14 @@ class HtmlDesigner:
             await self._trace_decision(run, "router.exit", "intent is chat / clarify / gather", "finish_without_build", {"intent": decision.intent})
             await self._stage(run, RunStage.FINISHED, RunStatus.COMPLETED, intent=intent, assistant_message=decision.reply)
             return
-        if decision.intent == "start_design":
-            await self._trace_decision(run, "router.next_stage", "intent == start_design", "write_spec")
-            run = await self.store.update_run(run.id, intent=intent, assistant_message=decision.reply)
-            await self.write_spec(run.id, feedback="None")
+        if decision.intent == "start_design" or (
+            not screen_edit_match and needs_spec_rewrite(decision.instruction or run.prompt)
+        ):
+            reason = "intent == start_design" if decision.intent == "start_design" else "request requires regenerating spec or media slots"
+            feedback = "None" if decision.intent == "start_design" else (decision.instruction or run.prompt)
+            await self._trace_decision(run, "router.next_stage", reason, "write_spec")
+            run = await self.store.update_run(run.id, intent="start_design", assistant_message=decision.reply)
+            await self.write_spec(run.id, feedback=feedback)
             return
         # edit_screens: change existing screens (or add new ones) directly, no review gates.
         spec = await self._current_spec(session, runs, screens)
@@ -1600,15 +1620,6 @@ class HtmlDesigner:
             ]
             preview_screen = plan.preview_screen
             preview_required_text = [preview_screen.title]
-            if preview_screen.introduction:
-                preview_required_text.append(preview_screen.introduction)
-            for region in preview_screen.regions:
-                preview_required_text.append(region.name)
-                preview_required_text.extend(region.content)
-                for control in region.controls:
-                    preview_required_text.extend((control.label, control.value_or_placeholder))
-                    preview_required_text.extend(control.options)
-            preview_required_text.extend(preview_screen.actions)
             required_visible_text = list(dict.fromkeys([*required_visible_text, *preview_required_text]))
             preview_controls = [
                 {"id": control.id, "label": control.label, "kind": control.kind,
@@ -1616,9 +1627,14 @@ class HtmlDesigner:
                  "region": region.name}
                 for region in preview_screen.regions for control in region.controls
             ]
+            existing_control_labels = {_norm(item["label"]) for item in preview_controls}
+            extra_actions = [
+                action for action in preview_screen.actions
+                if _norm(action) and _norm(action) not in existing_control_labels
+            ]
             preview_controls.extend(
                 {"id": f"preview-action-{index}", "label": action, "kind": "button", "region": "screen action"}
-                for index, action in enumerate(preview_screen.actions, start=1)
+                for index, action in enumerate(extra_actions, start=1)
             )
             if len({item["id"] for item in preview_controls}) != len(preview_controls):
                 raise ValueError("Preview control and action identifiers must be unique")
@@ -1640,12 +1656,35 @@ class HtmlDesigner:
         brief.style_candidates = list(candidates)
         await self.store.save_design_brief(session.id, brief)
 
+        has_any_media_slots = any(candidate.media_slots for candidate in candidates)
+        preview_project_media = (
+            await self.store.get_project_media_registry(session.project_id)
+            if inherited_candidate and session.project_id and has_any_media_slots else []
+        )
+        shared_media_task: (
+            asyncio.Task[tuple[dict[str, dict[str, dict[str, Any]]], dict[str, list[dict[str, Any]]]]] | None
+        ) = (
+            asyncio.create_task(
+                resolve_shared_media_slots(
+                    {candidate.key: candidate.media_slots for candidate in candidates},
+                    settings.unsplash_access_key,
+                    project_media=preview_project_media,
+                )
+            )
+            if has_any_media_slots else None
+        )
+
         async def render_candidate(
             candidate: StyleCandidate,
             *,
             review_feedback: str = "",
             previous_html: str = "",
             rejected_media_slots: set[str] | None = None,
+            excluded_media_urls: dict[str, set[str]] | None = None,
+            pre_resolved_media_task: (
+                asyncio.Task[tuple[dict[str, dict[str, dict[str, Any]]], dict[str, list[dict[str, Any]]]]] | None
+            ) = None,
+            shared_media_pool: dict[str, list[dict[str, Any]]] | None = None,
         ) -> dict[str, Any]:
             candidate_started = time.perf_counter()
             await self._emit(run, "debug.function.started", {
@@ -1656,8 +1695,15 @@ class HtmlDesigner:
             usage: dict[str, int] = {}
             slot_ids = [slot.id for slot in candidate.media_slots]
             slot_media_task = (
-                asyncio.create_task(resolve_media_slots(candidate.media_slots, settings.unsplash_access_key))
-                if candidate.media_slots else None
+                asyncio.create_task(
+                    resolve_media_slots(
+                        candidate.media_slots,
+                        settings.unsplash_access_key,
+                        excluded_urls=excluded_media_urls,
+                        extra_candidates_by_slot=shared_media_pool,
+                    )
+                )
+                if candidate.media_slots and pre_resolved_media_task is None else None
             )
             media_slot_context = json.dumps([
                 {"id": slot.id, "token": media_slot_token(slot.id), "purpose": slot.purpose,
@@ -1667,11 +1713,12 @@ class HtmlDesigner:
             ], ensure_ascii=False)
 
             async def collect_slot_media() -> dict[str, dict[str, Any]]:
-                if not slot_media_task:
+                target_task = pre_resolved_media_task if pre_resolved_media_task is not None else slot_media_task
+                if not target_task or not candidate.media_slots:
                     return {}
                 try:
-                    return await asyncio.wait_for(
-                        asyncio.shield(slot_media_task), timeout=MEDIA_RESOLUTION_BUDGET_SECONDS + 0.25
+                    resolved = await asyncio.wait_for(
+                        asyncio.shield(target_task), timeout=MEDIA_RESOLUTION_BUDGET_SECONDS + 0.25
                     )
                 except TimeoutError:
                     logger.info("Style preview image lookup exceeded builder overlap window: option=%s slots=%d",
@@ -1680,6 +1727,7 @@ class HtmlDesigner:
                 except Exception as error:  # noqa: BLE001 - image lookup must not fail preview generation.
                     logger.warning("Style preview image lookup failed: option=%s error=%s", candidate.key, error)
                     return {}
+                return resolved[0].get(candidate.key, {}) if pre_resolved_media_task is not None else resolved
 
             assigned_asset = asset_by_id(candidate.preview_asset_id, preview_assets) if candidate.preview_asset_id else None
             option_theme = _candidate_theme(candidate, preserve_system_type=(design.id != DEFAULT_DESIGN_SYSTEM))
@@ -1746,9 +1794,22 @@ class HtmlDesigner:
             )
             slot_media = await collect_slot_media()
             rejected_media_slots = rejected_media_slots or set()
+            excluded_media_urls = excluded_media_urls or {}
             accepted_slot_media = {
-                slot_id: item for slot_id, item in slot_media.items() if slot_id not in rejected_media_slots
+                slot_id: item for slot_id, item in slot_media.items()
+                if (
+                    slot_id not in rejected_media_slots
+                    or (
+                        slot_id in excluded_media_urls
+                        and item.get("url") not in excluded_media_urls[slot_id]
+                    )
+                )
             }
+            for slot_id, blocked in excluded_media_urls.items():
+                token = media_slot_token(slot_id)
+                for blocked_url in blocked:
+                    if blocked_url:
+                        html = html.replace(html_lib.escape(blocked_url, quote=True), token).replace(blocked_url, token)
             html = inject_media_slots(html, accepted_slot_media, slot_ids)
             render_html = html
             asset_included = False
@@ -1777,9 +1838,16 @@ class HtmlDesigner:
                                              if key not in {"url", "download_location"}}}
                     for slot_id, item in accepted_slot_media.items()
                 ],
+                "selected_media_urls": {
+                    slot_id: str(item["url"])
+                    for slot_id, item in accepted_slot_media.items()
+                    if item.get("url")
+                },
                 "image": f"data:{result.mime or 'image/jpeg'};base64,{base64.b64encode(result.image or b'').decode('ascii')}",
-                "html": render_html,
+                "html": result.html or render_html,
+                "source_html": render_html,
                 "compiled_css": result.css,
+                "fonts": list(option_fonts or preview_fonts or ()),
                 "preview_control_bounds": [
                     {"id": item.get("previewControlId"), "width": item.get("width"), "height": item.get("height")}
                     for item in result.layout.get("elements", []) if item.get("previewControlId")
@@ -1793,11 +1861,22 @@ class HtmlDesigner:
                 "phase": "style previews", "function": "designer.render_candidate",
                 "duration_ms": round((time.perf_counter() - candidate_started) * 1000, 2),
                 "output": _trace_value({key: value for key, value in candidate_result.items()
-                                         if key not in {"image", "rendered_image"}}),
+                                         if key not in {"image", "rendered_image", "source_html"}}),
             })
             return candidate_result
 
-        previews = await asyncio.gather(*(render_candidate(candidate) for candidate in candidates))
+        previews = await asyncio.gather(*(
+            render_candidate(candidate, pre_resolved_media_task=shared_media_task)
+            for candidate in candidates
+        ))
+        shared_media_pool: dict[str, list[dict[str, Any]]] = (
+            shared_media_task.result()[1]
+            if shared_media_task
+            and shared_media_task.done()
+            and not shared_media_task.cancelled()
+            and not shared_media_task.exception()
+            else {}
+        )
 
         def static_issues(items: list[dict[str, Any]]) -> dict[str, list[str]]:
             failed: dict[str, list[str]] = {}
@@ -1860,24 +1939,6 @@ class HtmlDesigner:
                         )
                         for finding in item["qa_errors"]
                     ]
-            for control in preview_controls:
-                if control.get("kind") not in {"button", "link"}:
-                    continue
-                heights = {
-                    item["key"]: next((float(bound["height"]) for bound in item.get("preview_control_bounds", [])
-                                       if bound.get("id") == control["id"]), None)
-                    for item in items
-                }
-                measured = [value for value in heights.values() if value is not None]
-                if len(measured) < 2 or max(measured) - min(measured) <= 8:
-                    continue
-                for key, height in heights.items():
-                    if height is None or height == min(measured):
-                        continue
-                    failed.setdefault(key, []).append(
-                        f"preview-action-geometry: action {control['label']!r} has inconsistent height across style options "
-                        f"({height:.0f}px versus {min(measured):.0f}px); use the same tap-target height and text sizing in every option."
-                    )
             return failed
 
         async def critique_previews() -> tuple[dict[str, list[str]], dict[str, list[str]]] | None:
@@ -1972,7 +2033,7 @@ class HtmlDesigner:
         # Vision-model critiques are useful guidance but are probabilistic; they
         # must never suppress an otherwise renderable gallery after repeating the
         # same subjective observation.
-        max_static_repairs = 4
+        max_static_repairs = 2
         static_findings = static_issues(previews)
         await self._trace_decision(run, "style_preview.static_qa", "browser blocking findings exist", "repair" if static_findings else "pass", {
             "candidate_errors": static_findings,
@@ -1998,7 +2059,11 @@ class HtmlDesigner:
                         "For mobile, maintain consistent form-field alignment and touch targets of at least 48 by 48 CSS px.\n"
                         + "\n".join(static_findings[candidate.key])
                     ),
-                    previous_html=next(item["html"] for item in previews if item["key"] == candidate.key),
+                    previous_html=next(
+                        (item.get("source_html") or item["html"])
+                        for item in previews if item["key"] == candidate.key
+                    ),
+                    shared_media_pool=shared_media_pool,
                 )
                 for candidate in candidates if candidate.key in repair_keys
             ), return_exceptions=True)
@@ -2014,27 +2079,38 @@ class HtmlDesigner:
             static_findings = static_issues(previews)
 
         if static_findings:
-            await self._trace_decision(run, "style_preview.static_qa_final", "static findings remain after repair limit", "fail_gallery", {
+            hard_static_findings = {
+                item["key"]: [
+                    f"{finding.get('rule')}: {finding.get('message')}"
+                    for finding in item.get("qa_errors", [])
+                    if finding.get("rule") in _STYLE_PREVIEW_HARD_BLOCK_RULES
+                ]
+                for item in previews
+                if any(
+                    finding.get("rule") in _STYLE_PREVIEW_HARD_BLOCK_RULES
+                    for finding in item.get("qa_errors", [])
+                )
+            }
+            if hard_static_findings:
+                await self._trace_decision(run, "style_preview.static_qa_final", "hard blocking findings remain after repair limit", "fail_gallery", {
+                    "max_repairs": max_static_repairs, "candidate_errors": hard_static_findings,
+                })
+                details = "; ".join(f"{key}: {', '.join(notes)}" for key, notes in hard_static_findings.items())
+                raise AppError("STYLE_PREVIEW_QA_FAILED", "Style preview did not pass layout checks",
+                               f"The gallery was withheld because critical layout checks still fail after {max_static_repairs} targeted repairs: {details}",
+                               422, True, action="Retry the style preview after updating the screen or design direction.")
+            await self._trace_decision(run, "style_preview.static_qa_final", "only soft polish findings remain after repair limit", "keep_with_soft_static_notes", {
                 "max_repairs": max_static_repairs, "candidate_errors": static_findings,
             })
-            details = "; ".join(f"{key}: {', '.join(notes)}" for key, notes in static_findings.items())
-            raise AppError("STYLE_PREVIEW_QA_FAILED", "Style preview did not pass layout checks",
-                           f"The gallery was withheld because measurable browser checks still fail after {max_static_repairs} targeted repairs: {details}",
-                           422, True, action="Retry the style preview after updating the screen or design direction.")
 
         # Attempt one focused visual polish pass. Keep the last browser-QA-clean
         # render if the repair fails or introduces a measurable regression.
         visual_review = await critique_previews()
         if visual_review is None:
-            raise AppError(
-                "STYLE_PREVIEW_VISUAL_REVIEW_UNAVAILABLE",
-                "Could not verify the style preview gallery",
-                "The gallery was withheld because its photo relevance and visible control design could not be checked.",
-                502,
-                True,
-                action="Retry the style preview.",
-            )
-        review_issues, rejected_media_slots = visual_review
+            logger.warning("Initial style preview visual review unavailable; keeping browser-QA-clean gallery")
+            review_issues, rejected_media_slots = {}, {}
+        else:
+            review_issues, rejected_media_slots = visual_review
         visual_notes: dict[str, list[str]] = {
             key: list(notes) for key, notes in (review_issues or {}).items() if notes
         }
@@ -2044,18 +2120,32 @@ class HtmlDesigner:
                 "rejected_media_slots": rejected_media_slots,
             })
             originals = {item["key"]: item for item in previews}
-            repair_candidates = [candidate for candidate in candidates if candidate.key in review_issues]
+            repair_candidates = [
+                candidate for candidate in candidates
+                if candidate.key in review_issues or candidate.key in rejected_media_slots
+            ]
+
+            def _excluded_urls_for(candidate_key: str) -> dict[str, set[str]]:
+                prior_urls = originals[candidate_key].get("selected_media_urls") or {}
+                return {
+                    slot_id: {prior_urls[slot_id]}
+                    for slot_id in rejected_media_slots.get(candidate_key, [])
+                    if prior_urls.get(slot_id)
+                }
+
             revised = await asyncio.gather(*(
                 render_candidate(
                     candidate,
                     review_feedback=(
                         "ONE FOCUSED VISUAL POLISH PASS. Apply these concrete observations where visibly valid. "
-                        "For rejected media slots, remove the photo token and retain the palette-matched fallback. "
+                        "For rejected media slots, keep the slot token with its palette-matched CSS/SVG fallback behind it so a replacement candidate or fallback renders cleanly. "
                         "Preserve approved content, use a coherent type system, and do not add new copy.\n"
-                        + "\n".join(review_issues[candidate.key])
+                        + "\n".join(review_issues.get(candidate.key, []))
                     ),
-                    previous_html=originals[candidate.key]["html"],
+                    previous_html=originals[candidate.key].get("source_html") or originals[candidate.key]["html"],
                     rejected_media_slots=set(rejected_media_slots.get(candidate.key, [])),
+                    excluded_media_urls=_excluded_urls_for(candidate.key),
+                    shared_media_pool=shared_media_pool,
                 )
                 for candidate in repair_candidates
             ), return_exceptions=True)
@@ -2070,27 +2160,59 @@ class HtmlDesigner:
                 previews[old] = result
             final_review = await critique_previews()
             if final_review is None:
-                raise AppError(
-                    "STYLE_PREVIEW_VISUAL_REVIEW_UNAVAILABLE",
-                    "Could not verify the repaired style preview gallery",
-                    "The gallery was withheld because the repaired images and controls could not be verified.",
-                    502,
-                    True,
-                    action="Retry the style preview.",
+                logger.warning("Final style preview visual review unavailable; keeping browser-QA-clean gallery")
+                await self._trace_decision(
+                    run,
+                    "style_preview.visual_critique_final",
+                    "final visual critique unavailable after polish",
+                    "keep_verified_previews_with_notes",
+                    {"review_issues": visual_notes},
                 )
-            final_issues, final_rejected_media = final_review
-            if final_issues or final_rejected_media:
-                remaining = {"issues": final_issues, "rejected_media_slots": final_rejected_media}
-                await self._trace_decision(run, "style_preview.visual_critique_final", "visual or semantic findings remain after polish", "fail_gallery", remaining)
-                raise AppError(
-                    "STYLE_PREVIEW_VISUAL_QA_FAILED",
-                    "Style preview did not pass visual quality checks",
-                    "The gallery was withheld because one or more visual issues or mismatched photos remained after the repair pass.",
-                    422,
-                    True,
-                    action="Retry the style preview after resolving the listed visual findings.",
-                )
-            visual_notes = {}
+            else:
+                final_issues, final_rejected_media = final_review
+                if final_rejected_media:
+                    fallback_pixel = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="
+                    for item in previews:
+                        rejected_slots = set(final_rejected_media.get(item["key"], []))
+                        if not rejected_slots:
+                            continue
+                        selected_urls = item.get("selected_media_urls") or {}
+                        for slot_id in rejected_slots:
+                            bad_url = selected_urls.get(slot_id)
+                            if bad_url:
+                                item["html"] = (
+                                    item["html"]
+                                    .replace(html_lib.escape(bad_url, quote=True), fallback_pixel)
+                                    .replace(bad_url, fallback_pixel)
+                                )
+                        item["media_attribution"] = [
+                            attr for attr in item.get("media_attribution", [])
+                            if attr.get("slot_id") not in rejected_slots
+                        ]
+                        item["selected_media_urls"] = {
+                            slot_id: url for slot_id, url in selected_urls.items()
+                            if slot_id not in rejected_slots
+                        }
+                visual_notes = {
+                    key: list(notes) for key, notes in (final_issues or {}).items() if notes
+                }
+                if final_issues or final_rejected_media:
+                    remaining = {"issues": final_issues, "rejected_media_slots": final_rejected_media}
+                    await self._trace_decision(
+                        run,
+                        "style_preview.visual_critique_final",
+                        "visual or semantic findings remain after polish",
+                        "keep_verified_previews_with_notes",
+                        remaining,
+                    )
+                else:
+                    await self._trace_decision(
+                        run,
+                        "style_preview.visual_critique_final",
+                        "visual polish resolved all findings",
+                        "keep_verified_previews",
+                        {},
+                    )
         else:
             await self._trace_decision(run, "style_preview.visual_critique", "visual review passed all candidates", "keep_verified_previews", {
                 "review_issues": review_issues,
@@ -2117,7 +2239,7 @@ class HtmlDesigner:
         # The JPEG is the same rendered image shown in the style picker; the raw
         # HTML/CSS and dimensions are already part of each option payload.
         public_previews = [{key: value for key, value in item.items()
-                            if key not in {"qa_errors", "rendered_image", "preview_control_bounds"}}
+                            if key not in {"qa_errors", "rendered_image", "preview_control_bounds", "selected_media_urls", "source_html"}}
                            for item in previews]
         await self._emit(run, "style.inherited.preview" if inherited_candidate else "style.previews", {
             "screen_id": screen.id, "screen_name": screen.name,
@@ -2333,6 +2455,24 @@ class HtmlDesigner:
                 )
         summaries: dict[str, str] = {}
         built_screen_ids: set[str] = set()
+        build_settings = self.service.settings
+        all_target_slots = [slot for sid in targets for slot in spec.screen(sid).media_slots]
+        project_media = (
+            await self.store.get_project_media_registry(session.project_id)
+            if session.project_id and all_target_slots else []
+        )
+        feature_media_task: (
+            asyncio.Task[tuple[dict[str, dict[str, dict[str, Any]]], dict[str, dict[str, Any]]]] | None
+        ) = (
+            asyncio.create_task(
+                resolve_feature_media_slots(
+                    [(sid, spec.screen(sid).media_slots) for sid in targets],
+                    build_settings.unsplash_access_key,
+                    project_media=project_media,
+                )
+            )
+            if all_target_slots else None
+        )
 
         async def one(index: int, screen_id: str) -> None:
             screen = spec.screen(screen_id)
@@ -2344,7 +2484,8 @@ class HtmlDesigner:
                 expected_version=expected_versions.get(screen_id, current.version if current else None),
                 style_reference=style_references.get(screen.platform),
                 draft_outputs=draft_outputs if expected_versions else None,
-                target_elements=[item for item in selected_elements if item.get("screen_id") in {"", screen_id}])
+                target_elements=[item for item in selected_elements if item.get("screen_id") in {"", screen_id}],
+                pre_resolved_media_task=feature_media_task)
             built_screen_ids.add(screen_id)
 
         limit = asyncio.Semaphore(max(1, self.service.settings.designer_parallel_screens))
@@ -2357,6 +2498,18 @@ class HtmlDesigner:
                 await one(index, screen_id)
 
         await asyncio.gather(*(limited(i, sid) for i, sid in enumerate(targets)))
+        if (
+            session.project_id
+            and feature_media_task
+            and feature_media_task.done()
+            and not feature_media_task.cancelled()
+            and not feature_media_task.exception()
+        ):
+            _, newly_resolved_media = feature_media_task.result()
+            if newly_resolved_media:
+                await self.store.upsert_project_media_registry(
+                    session.project_id, newly_resolved_media, all_target_slots
+                )
         if built_screen_ids != set(targets):
             missing = sorted(set(targets) - built_screen_ids)
             raise AppError("SCREEN_BUILD_INCOMPLETE", "Not all selected screens were rebuilt",
@@ -2503,7 +2656,10 @@ class HtmlDesigner:
                             *, expected_version: int | None = None,
                             style_reference: dict[str, Any] | None = None,
                             draft_outputs: dict[str, str] | None = None,
-                            target_elements: list[dict[str, str]] | None = None) -> str:
+                            target_elements: list[dict[str, str]] | None = None,
+                            pre_resolved_media_task: (
+                                asyncio.Task[tuple[dict[str, dict[str, dict[str, Any]]], dict[str, dict[str, Any]]]] | None
+                            ) = None) -> str:
         _TRACE_CONTEXT.set((run, f"screen: {screen.name} ({screen.id})"))
         approved_screen = _approved_source_for_screen(spec, screen.id)
         default_approved_screen = _default_approved_brief(approved_screen)
@@ -2519,9 +2675,25 @@ class HtmlDesigner:
         selected_asset = asset_by_id(selected_asset_id) if selected_asset_id and screen.visual_asset_role != "none" else None
         selected_asset_data = inline_svg(selected_asset) if selected_asset else ""
         slot_ids = [slot.id for slot in screen.media_slots]
+
+        async def _resolve_single_screen_media() -> dict[str, dict[str, Any]]:
+            proj_media = (
+                await self.store.get_project_media_registry(session.project_id)
+                if session.project_id else []
+            )
+            resolved = await resolve_media_slots(
+                screen.media_slots, settings.unsplash_access_key, project_media=proj_media
+            )
+            fresh = {k: v for k, v in resolved.items() if not v.get("reused_from_registry")}
+            if session.project_id and fresh:
+                await self.store.upsert_project_media_registry(
+                    session.project_id, fresh, screen.media_slots
+                )
+            return resolved
+
         slot_media_task = (
-            asyncio.create_task(resolve_media_slots(screen.media_slots, settings.unsplash_access_key))
-            if screen.media_slots and not (current_html and instruction) else None
+            asyncio.create_task(_resolve_single_screen_media())
+            if screen.media_slots and pre_resolved_media_task is None else None
         )
         slot_media: dict[str, dict[str, Any]] = {}
         media_slot_context = json.dumps([
@@ -2533,12 +2705,14 @@ class HtmlDesigner:
 
         async def collect_slot_media() -> dict[str, dict[str, Any]]:
             nonlocal slot_media
-            if not slot_media_task:
+            target_task = pre_resolved_media_task if pre_resolved_media_task is not None else slot_media_task
+            if not target_task or not screen.media_slots:
                 return slot_media
             try:
-                slot_media = await asyncio.wait_for(
-                    asyncio.shield(slot_media_task), timeout=MEDIA_RESOLUTION_BUDGET_SECONDS + 0.25
+                resolved = await asyncio.wait_for(
+                    asyncio.shield(target_task), timeout=MEDIA_RESOLUTION_BUDGET_SECONDS + 0.25
                 )
+                slot_media = resolved[0].get(screen.id, {}) if pre_resolved_media_task is not None else resolved
             except TimeoutError:
                 logger.info("Feature image lookup exceeded builder overlap window: screen=%s slots=%d",
                             screen.id, len(slot_ids))

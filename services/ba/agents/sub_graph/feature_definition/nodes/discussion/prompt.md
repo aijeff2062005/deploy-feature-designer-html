@@ -102,10 +102,10 @@ Không nói đã lưu đầy đủ đặc tả màn hình chỉ dựa trên vi�
 - Không ép buộc, chỉ gợi ý
 
 ### Khi CHECKLIST rỗng (không còn trường nào chưa PASS):
-1. **Chúc mừng** user đã hoàn thành Feature Definition
-2. **Tóm tắt** toàn bộ thông tin đã thu thập từ CURRENT ARTIFACT DATA
-3. Hỏi user có muốn **điều chỉnh** gì không trước khi chuyển sang section tiếp theo
-4. Nếu User xác nhận đi tiếp, tiếp tục quy trình section hiện có; không mở thêm bước xác nhận continuity hoặc đồng bộ.
+1. **Thông báo đã hoàn thành & đã tự lưu**: Dữ liệu trong `CURRENT ARTIFACT DATA` đã được hệ thống tự động lưu trước lượt này. **TUYỆT ĐỐI KHÔNG** hỏi lại *"Bạn có muốn tôi lưu bản Feature Definition này vào hệ thống không?"*.
+2. **Tóm tắt** toàn bộ thông tin đã thu thập từ CURRENT ARTIFACT DATA.
+3. Mọi câu hỏi gợi ý thêm (Open Questions hoặc hỏi có muốn chỉnh sửa gì không) khi section đã PASS đều là không bắt buộc: **BẮT BUỘC** gắn nhãn `(Optional)` trước câu hỏi hoặc tiêu đề nhóm câu hỏi, và nêu rõ người dùng có thể bỏ qua để chuyển thẳng sang section tiếp theo (SEC-02 Business Rules).
+4. Nếu User xác nhận đi tiếp hoặc điều chỉnh, tiếp tục quy trình section hiện có; không mở thêm bước xác nhận lưu hoặc đồng bộ thừa.
 
 ### Khi user đặt câu hỏi:
 - Trả lời dựa trên CURRENT ARTIFACT DATA hiện tại
@@ -205,7 +205,7 @@ Tóm tắt:
 - **Scope In**: Tạo đơn hàng, Hủy đơn hàng, Tra cứu lịch sử
 - **Scope Out**: Thanh toán quốc tế
 
-Tất cả thông tin đã hoàn thiện ✅. Bạn có muốn điều chỉnh gì không trước khi chuyển sang section tiếp theo?
+Tất cả thông tin đã hoàn thiện và đã được lưu tự động ✅. **(Optional)** Bạn có muốn điều chỉnh gì thêm không, hay có thể chuyển thẳng sang section tiếp theo (Business Rules)?
 ```
 
 ## Missing downstream scope

@@ -959,6 +959,100 @@ class Store:
             (ds_id, utc_now().isoformat(), str(session_id)),
         )
 
+    async def get_project_media_registry(self, project_id: str) -> list[dict[str, Any]]:
+        if not project_id:
+            return []
+        rows = await self._fetchall(
+            "SELECT slot_id, url, title, description, tags, alt, subject_terms_json, "
+            "provider, source, credit, source_url, author, license, license_url, "
+            "width, height, orientation, updated_at "
+            "FROM project_media_registry WHERE project_id=? ORDER BY updated_at DESC",
+            (project_id,),
+        )
+        entries: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw_subjects = item.pop("subject_terms_json", "[]")
+            try:
+                parsed = json.loads(raw_subjects) if raw_subjects else []
+                item["subject_terms"] = [str(s) for s in parsed if str(s).strip()] if isinstance(parsed, list) else []
+            except Exception:
+                item["subject_terms"] = []
+            entries.append(item)
+        return entries
+
+    async def upsert_project_media_registry(
+        self,
+        project_id: str,
+        media_by_slot: dict[str, dict[str, Any]],
+        slots: list[Any] | None = None,
+    ) -> None:
+        if not project_id or not media_by_slot:
+            return
+        slots_by_id: dict[str, dict[str, Any]] = {}
+        for slot in slots or []:
+            values = slot.model_dump(mode="json") if hasattr(slot, "model_dump") else dict(slot)
+            sid = str(values.get("id") or "").strip()
+            if sid and sid not in slots_by_id:
+                slots_by_id[sid] = values
+
+        now = utc_now().isoformat()
+        records: list[tuple[Any, ...]] = []
+        for slot_id, item in media_by_slot.items():
+            clean_slot_id = str(slot_id or "").strip()
+            url = str((item or {}).get("url") or "").strip()
+            if not clean_slot_id or not url.startswith("https://"):
+                continue
+            slot_meta = slots_by_id.get(clean_slot_id) or {}
+            subjects = [
+                str(s) for s in (item.get("subject_terms") or slot_meta.get("subject_terms") or [])
+                if str(s).strip()
+            ]
+            records.append((
+                project_id,
+                clean_slot_id,
+                url,
+                str(item.get("title") or ""),
+                str(item.get("description") or ""),
+                str(item.get("tags") or ""),
+                str(item.get("alt") or slot_meta.get("alt") or ""),
+                json.dumps(subjects, ensure_ascii=False),
+                str(item.get("provider") or ""),
+                str(item.get("source") or ""),
+                str(item.get("credit") or ""),
+                str(item.get("source_url") or ""),
+                str(item.get("author") or ""),
+                str(item.get("license") or ""),
+                str(item.get("license_url") or ""),
+                item.get("width"),
+                item.get("height"),
+                str(item.get("orientation") or slot_meta.get("orientation") or "landscape"),
+                now,
+            ))
+
+        if not records:
+            return
+
+        sql = self._sql(
+            "INSERT INTO project_media_registry "
+            "(project_id, slot_id, url, title, description, tags, alt, subject_terms_json, "
+            "provider, source, credit, source_url, author, license, license_url, width, height, orientation, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(project_id, slot_id) DO UPDATE SET "
+            "url=EXCLUDED.url, title=EXCLUDED.title, description=EXCLUDED.description, tags=EXCLUDED.tags, "
+            "alt=EXCLUDED.alt, subject_terms_json=EXCLUDED.subject_terms_json, provider=EXCLUDED.provider, "
+            "source=EXCLUDED.source, credit=EXCLUDED.credit, source_url=EXCLUDED.source_url, author=EXCLUDED.author, "
+            "license=EXCLUDED.license, license_url=EXCLUDED.license_url, width=EXCLUDED.width, height=EXCLUDED.height, "
+            "orientation=EXCLUDED.orientation, updated_at=EXCLUDED.updated_at"
+        )
+
+        def save() -> None:
+            with self._pool.connection() as db:
+                for params in records:
+                    db.execute(sql, tuple(_param(p) for p in params))
+
+        await self._call(save)
+
     @staticmethod
     def _screen_from_row(row: Row) -> ScreenView:
         value = {k: v for k, v in row.items() if k not in {"storage_key", "content_hash", "size", "html"}}

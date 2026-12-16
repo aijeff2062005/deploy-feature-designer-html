@@ -1,33 +1,35 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUp, Check, CircleCheck, ExternalLink, LoaderCircle, MessageCircle, Plus, Sparkles, X } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { ArrowRight, ArrowUp, Check, CircleCheck, ExternalLink, LoaderCircle, Maximize2, MessageCircle, Plus, Sparkles, X } from "lucide-react";
 import { api, type ProjectStyleOption } from "./api";
 
 type ChatMessage = { role: "agent" | "user"; text: string };
 type PreviewSet = { runId: string; options: ProjectStyleOption[] };
 
-function ProjectPreviewFrame({ option }: { option: ProjectStyleOption }) {
+function ProjectPreviewFrame({ option, fullSize = false }: { option: ProjectStyleOption; fullSize?: boolean }) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(0.6);
+  const [scale, setScale] = useState(fullSize ? 1 : 0.6);
   const width = Math.max(240, option.preview_width || 390);
   const contentHeight = Math.max(320, option.preview_height || 844);
-  const frameHeight = Math.round((width <= 500 ? 780 : 720) * scale);
+  const effectiveScale = fullSize ? 1 : scale;
+  const frameHeight = fullSize ? Math.min(contentHeight, 760) : Math.round((width <= 500 ? 780 : 720) * effectiveScale);
 
   useEffect(() => {
+    if (fullSize) return;
     const frame = frameRef.current;
     if (!frame) return;
     const observer = new ResizeObserver(([entry]) => setScale(Math.min(1, entry.contentRect.width / width)));
     observer.observe(frame);
     return () => observer.disconnect();
-  }, [width]);
+  }, [width, fullSize]);
 
-  return <div className="project-ds-preview-frame" ref={frameRef} style={{ height: frameHeight }}>
-    <div className="project-ds-preview-scaled" style={{ width: width * scale, height: contentHeight * scale }}>
+  return <div className={`project-ds-preview-frame${fullSize ? " is-full" : ""}`} ref={frameRef} style={{ height: frameHeight }}>
+    <div className="project-ds-preview-scaled" style={{ width: width * effectiveScale, height: contentHeight * effectiveScale }}>
       <iframe
         title={`UI template ${option.name}`}
         srcDoc={previewDocument(option)}
         sandbox=""
-        loading="lazy"
-        style={{ width, height: contentHeight, transform: `scale(${scale})` }}
+        loading={fullSize ? "eager" : "lazy"}
+        style={{ width, height: contentHeight, zoom: effectiveScale } as CSSProperties}
       />
     </div>
   </div>;
@@ -45,11 +47,22 @@ function projectContextMessage(projectName: string, description: string): string
   return `Thông tin project\nTên project: ${projectName}\nMô tả: ${description.trim() || "Chưa có mô tả."}`;
 }
 
+const GOOGLE_FONT_PREFIX = "https://fonts.googleapis.com/";
+
+function previewFontLinks(fonts?: string[]): string {
+  if (!Array.isArray(fonts)) return "";
+  return fonts
+    .filter((url) => typeof url === "string" && url.startsWith(GOOGLE_FONT_PREFIX))
+    .map((url) => `<link rel="stylesheet" href="${url.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">`)
+    .join("");
+}
+
 function previewDocument(option: ProjectStyleOption): string {
-  const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+  const policy = "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; img-src data: blob: https:; font-src data: https://fonts.gstatic.com; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
   const css = (option.compiled_css || "").replace(/<\/style/gi, "<\\/style");
-  const frameCss = "html,body{margin:0!important;overflow:hidden!important;scrollbar-width:none!important}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important}";
-  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${css}\n${frameCss}</style></head><body>${option.html}</body></html>`;
+  const frameCss = "html,body{margin:0!important;overflow:hidden!important}*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}";
+  const fontLinks = previewFontLinks(option.fonts);
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${policy}">${fontLinks}<style>${css}\n${frameCss}</style></head><body>${option.html}</body></html>`;
 }
 
 const CHOICE_TAG_RE = /<!--\s*AGENT[\s_-]+CHOICES[\s_-]+JSON\s*:([\s\S]*?)-->/i;
@@ -109,6 +122,7 @@ export function ProjectDesignSystemChat({
   const [previewSet, setPreviewSet] = useState<PreviewSet | null>(null);
   const [saved, setSaved] = useState<{ version: number; name: string } | null>(null);
   const [showNextPopup, setShowNextPopup] = useState(false);
+  const [zoomOption, setZoomOption] = useState<ProjectStyleOption | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -275,7 +289,7 @@ export function ProjectDesignSystemChat({
             <div className="project-ds-gallery-head"><strong>Ba hướng giao diện cho project</strong><small>Được dựng từ mô tả và phần bạn vừa xác nhận</small></div>
             <div className="project-ds-options">
               {previewSet.options.map((option, index) => <article className="project-ds-option" key={option.key}>
-                <div className="project-ds-option-title"><span>{String.fromCharCode(65 + index)}</span><strong>{option.name}</strong>{option.recommended && <em>Gợi ý</em>}</div>
+                <div className="project-ds-option-title"><span>{String.fromCharCode(65 + index)}</span><strong>{option.name}</strong>{option.recommended && <em>Gợi ý</em>}<button type="button" className="project-ds-zoom-btn" title="Phóng to 1:1" aria-label={`Phóng to ${option.name}`} onClick={() => setZoomOption(option)}><Maximize2 size={13} /></button></div>
                 <p>{option.tagline || option.direction}</p>
                 <ProjectPreviewFrame option={option} />
                 <button type="button" className="btn primary" disabled={!!savingKey || !!saved} onClick={() => void approve(option)}>
@@ -301,6 +315,22 @@ export function ProjectDesignSystemChat({
           </div>
         </footer>
       </section>
+      {zoomOption && (
+        <div className="project-ds-zoom-overlay" role="dialog" aria-modal="true" aria-label={`Xem phóng to ${zoomOption.name}`} onClick={() => setZoomOption(null)}>
+          <div className="project-ds-zoom-modal" onClick={(event) => event.stopPropagation()}>
+            <header className="project-ds-zoom-head">
+              <div>
+                <strong>{zoomOption.name}</strong>
+                {zoomOption.tagline && <small>{zoomOption.tagline}</small>}
+              </div>
+              <button type="button" className="icon-btn" aria-label="Đóng phóng to" onClick={() => setZoomOption(null)}><X size={17} /></button>
+            </header>
+            <div className="project-ds-zoom-body">
+              <ProjectPreviewFrame option={zoomOption} fullSize />
+            </div>
+          </div>
+        </div>
+      )}
       {showNextPopup && saved && (
         <div className="project-ds-next-overlay" role="dialog" aria-modal="true" aria-label="Tiếp tục tạo feature">
           <div className="project-ds-next-dialog">

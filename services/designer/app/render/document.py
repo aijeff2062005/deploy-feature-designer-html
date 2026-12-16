@@ -17,6 +17,8 @@ DEFAULT_THEME = (HERE / "default_theme.css").read_text(encoding="utf-8")
 RUNTIME_JS = (HERE / "runtime.js").read_text(encoding="utf-8")
 FONTS_URL = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
 DEFAULT_FONTS = (FONTS_URL,)
+MOBILE_VIEWPORT_MAX_PX = 520
+MIN_MOBILE_TAP_PX = 44
 
 _BODY = re.compile(r"<body[^>]*>(.*?)</body>", re.S | re.I)
 _HEAD_STYLES = re.compile(r"<head[^>]*>.*?</head>", re.S | re.I)
@@ -113,7 +115,12 @@ def build_document(
 <style type="text/tailwindcss">
 {theme_css or DEFAULT_THEME}
 @layer base {{
-  html, body {{ background: var(--color-background); color: var(--color-foreground); font-family: var(--font-sans); }}
+  *, *::before, *::after {{ box-sizing: border-box; }}
+  html, body {{ background: var(--color-background); color: var(--color-foreground); font-family: var(--font-sans); overflow-x: hidden; }}
+  input, select, textarea, button, img {{ max-width: 100%; }}
+  @media (max-width: {MOBILE_VIEWPORT_MAX_PX}px) {{
+    button, select, input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), [role="button"] {{ min-height: {MIN_MOBILE_TAP_PX}px; }}
+  }}
   [x-cloak] {{ display: none !important; }}
 }}
 </style>

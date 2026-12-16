@@ -82,21 +82,27 @@ def _normalize_internal_navigation(screen_specs: list[Any]) -> list[dict[str, An
     ]
 
     for spec in specs:
+        own_id = str(spec.get("screen_id") or spec.get("id") or "").strip()
         navigation = spec.get("navigation")
-        if not isinstance(navigation, list):
-            continue
         destinations: list[str] = []
         seen: set[str] = set()
         raw_actions = spec.get("actions")
         actions = [str(action) for action in raw_actions if action] if isinstance(raw_actions, list) else []
-        for value in navigation:
-            text = str(value or "").strip()
-            if text not in screen_ids and text not in actions:
-                actions.append(text)
-            for screen_id, pattern in patterns:
-                if pattern.search(text) and screen_id not in seen:
-                    destinations.append(screen_id)
-                    seen.add(screen_id)
+        if isinstance(navigation, list):
+            for value in navigation:
+                text = str(value or "").strip()
+                if text not in screen_ids and text not in actions:
+                    actions.append(text)
+                for screen_id, pattern in patterns:
+                    if pattern.search(text) and screen_id not in seen:
+                        destinations.append(screen_id)
+                        seen.add(screen_id)
+        else:
+            for action in actions:
+                for screen_id, pattern in patterns:
+                    if screen_id != own_id and pattern.search(action) and screen_id not in seen:
+                        destinations.append(screen_id)
+                        seen.add(screen_id)
         spec["navigation"] = destinations
         spec["actions"] = actions
     return specs

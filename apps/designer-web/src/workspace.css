@@ -474,7 +474,8 @@
 
 .inherited-style-preview-badge {
     position: absolute;
-    z-index: 1;
+    z-index: 2;
+    pointer-events: none;
     top: 10px;
     left: 10px;
     display: inline-flex;
@@ -2577,11 +2578,13 @@
     position: relative;
     display: grid;
     width: 100%;
+    height: 390px;
     min-height: 250px;
     max-height: 390px;
-    place-items: center;
+    align-items: stretch;
+    justify-items: stretch;
     overflow: hidden;
-    padding: 12px;
+    padding: 0;
     border: 0;
     color: inherit;
     background: transparent;
@@ -2590,6 +2593,7 @@
 .inherited-style-open-preview .live-style-preview { width: 100%; height: 100%; }
 .inherited-style-open-preview > span {
     position: absolute;
+    z-index: 2;
     right: 9px;
     bottom: 9px;
     display: inline-flex;
@@ -2673,7 +2677,11 @@
     border-radius: 12px;
     background: var(--bg-canvas);
 }
-.style-preview-dialog-frame .live-style-preview-sized { margin: auto; }
+.style-preview-dialog-frame.is-scrollable {
+    overflow: auto;
+    padding: 16px 0;
+}
+.style-preview-dialog-frame .live-style-preview-sized { margin: 0 auto; }
 .style-preview-dialog-tabs { display: flex; gap: 8px; padding: 0 20px 12px; overflow-x: auto; }
 .style-preview-dialog-tabs button { max-width: 240px; padding: 0 12px; white-space: nowrap; }
 .style-preview-dialog-tabs button.active { border-color: var(--violet); color: var(--violet); }

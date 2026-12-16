@@ -52,6 +52,8 @@ class PreviewControl(BaseModel):
     label: str = Field(min_length=1, max_length=120)
     kind: Literal["text", "select", "choice", "quantity", "toggle", "button", "link", "other"] = Field(
         description=(
+            "Interactive controls only; put read-only status badges, tags, and static labels in region.content instead. "
+            "Use text only for an editable text input (<input> or <textarea>), never a static label or status badge. "
             "Use toggle for one on/off action; use select or choice only when the control presents multiple alternatives."
         ),
     )
@@ -290,6 +292,35 @@ class Palette(BaseModel):
         return self
 
 
+_RADIUS_TOKENS = frozenset({"none", "sm", "md", "lg", "xl", "2xl"})
+_RADIUS_ALIASES = {
+    "full": "2xl",
+    "3xl": "2xl",
+    "pill": "2xl",
+    "sharp": "none",
+    "square": "none",
+    "small": "sm",
+    "medium": "md",
+    "base": "md",
+    "default": "md",
+    "large": "lg",
+}
+_RADIUS_CSS_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|rem|em)?$")
+_RADIUS_PX_THRESHOLDS = ((0, "none"), (4, "sm"), (6, "md"), (10, "lg"), (14, "xl"))
+_DENSITY_ALIASES = {
+    "normal": "comfortable",
+    "balanced": "comfortable",
+    "standard": "comfortable",
+    "medium": "comfortable",
+    "default": "comfortable",
+    "dense": "compact",
+    "tight": "compact",
+    "airy": "spacious",
+    "relaxed": "spacious",
+    "generous": "spacious",
+}
+
+
 class DesignDirection(BaseModel):
     """Art direction shared by every screen of the product (a compact DESIGN.md)."""
 
@@ -305,8 +336,33 @@ class DesignDirection(BaseModel):
     @field_validator("radius", mode="before")
     @classmethod
     def normalize_radius(cls, value: Any) -> Any:
-        """Map the common CSS radius token to the largest supported semantic token."""
-        return "2xl" if isinstance(value, str) and value.strip().lower() == "full" else value
+        """Map CSS pixel/rem lengths and common aliases to supported semantic radius tokens."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            px_val = float(value)
+            return next((tok for bound, tok in _RADIUS_PX_THRESHOLDS if px_val <= bound), "2xl")
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip().lower().removeprefix("rounded-")
+        if cleaned in _RADIUS_TOKENS:
+            return cleaned
+        if cleaned in _RADIUS_ALIASES:
+            return _RADIUS_ALIASES[cleaned]
+        match = _RADIUS_CSS_RE.match(cleaned)
+        if match:
+            amount = float(match.group(1))
+            unit = match.group(2)
+            px_val = amount * 16.0 if unit in {"rem", "em"} else amount
+            return next((tok for bound, tok in _RADIUS_PX_THRESHOLDS if px_val <= bound), "2xl")
+        return value
+
+    @field_validator("density", mode="before")
+    @classmethod
+    def normalize_density(cls, value: Any) -> Any:
+        """Normalize common density synonyms into the supported density literals."""
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip().lower()
+        return _DENSITY_ALIASES.get(cleaned, cleaned)
 
 
 class ScenarioTargetCheck(BaseModel):
@@ -436,6 +492,10 @@ class ScreenSpec(BaseModel):
             self.platform = "desktop"
         self.navigation = [slug(s, "screen") for s in self.navigation]
         self.media_slots = list({item.id: item for item in self.media_slots}.values())
+        if any(not slot.subject_terms for slot in self.media_slots):
+            raise ValueError(
+                f"Screen {self.id} must declare subject_terms for every real-photo slot"
+            )
         self.must_show = [t.strip() for t in self.must_show if t and t.strip()]
         return self
 

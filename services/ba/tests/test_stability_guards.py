@@ -1600,3 +1600,64 @@ def test_uc_discussion_after_replaces_stale_echo_when_sec04_completed() -> None:
     assert "SEC-04 (User Stories)" in out
     assert "SEC-05 (BPMN Reference)" in out
     assert "AGENT_CHOICES_JSON" not in out
+
+
+def test_completed_section_suppresses_redundant_save_confirmation() -> None:
+    from agents.sub_graph.shared.choices_prompt import (
+        ensure_confirmation_choice_card,
+        sanitize_agent_choice_cards,
+    )
+
+    redundant_msg = (
+        "Tôi đã tóm tắt lại Feature Definition đã ghi nhận.\n\n"
+        "**Bạn có muốn tôi lưu ngay bản Feature Definition này vào hệ thống không?**"
+    )
+    assert "AGENT_CHOICES_JSON" not in ensure_confirmation_choice_card(
+        redundant_msg, active_section="feature_definition", section_completed=True
+    )
+
+    redundant_with_tag = (
+        f"{redundant_msg}\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"feature_definition",'
+        '"question":"Bạn có muốn tôi lưu ngay bản Feature Definition này vào hệ thống không?","multi":false,'
+        '"options":[{"label":"Đồng ý: Lưu ngay","value":"Lưu ngay"},{"label":"Chưa","value":"Chưa"}]} -->'
+    )
+    assert "AGENT_CHOICES_JSON" not in sanitize_agent_choice_cards(
+        redundant_with_tag, active_section="feature_definition", section_completed=True
+    )
+
+    concrete_update_tag = (
+        "Mình đã bổ sung 1 rule mới.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"business_rules",'
+        '"question":"Lưu bản cập nhật?","multi":false,'
+        '"options":[{"label":"Đồng ý: Lưu ngay","value":"Lưu ngay"},{"label":"Chưa lưu","value":"Chưa lưu"}]} -->'
+    )
+    assert "AGENT_CHOICES_JSON" in sanitize_agent_choice_cards(
+        concrete_update_tag, active_section="business_rules", section_completed=True
+    )
+
+
+def test_mark_completed_section_questions_optional() -> None:
+    from agents.sub_graph.shared.choices_prompt import mark_completed_section_questions_optional
+
+    oq_msg = (
+        "### Các câu hỏi mở cần làm rõ\n"
+        "1. **OQ-001:** Giữ suất hết hạn có xử lý async không?\n"
+        "2. **OQ-002:** Thanh toán lỗi thì xử lý thế nào?"
+    )
+    assert mark_completed_section_questions_optional(oq_msg, section_completed=False) == oq_msg
+
+    marked_oq = mark_completed_section_questions_optional(oq_msg, section_completed=True)
+    assert "### Các câu hỏi mở cần làm rõ (Optional)" in marked_oq
+    assert "1. (Optional) **OQ-001:** Giữ suất hết hạn có xử lý async không?" in marked_oq
+    assert "2. (Optional) **OQ-002:** Thanh toán lỗi thì xử lý thế nào?" in marked_oq
+    assert mark_completed_section_questions_optional(marked_oq, section_completed=True) == marked_oq
+
+    closing_msg = (
+        "Feature Definition đã hoàn tất.\n\n"
+        "**Bạn có muốn điều chỉnh thêm gì không?**\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"feature_definition","question":"Lưu bản cập nhật?","multi":false,"options":[{"label":"A","value":"A"},{"label":"B","value":"B"}]} -->'
+    )
+    marked_closing = mark_completed_section_questions_optional(closing_msg, section_completed=True)
+    assert "**(Optional) Bạn có muốn điều chỉnh thêm gì không?**" in marked_closing
+    assert '"question":"Lưu bản cập nhật?"' in marked_closing

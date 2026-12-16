@@ -67,6 +67,7 @@ class RenderResult:
     mime: str | None = None
     findings: list[dict[str, Any]] = field(default_factory=list)
     text: str = ""
+    html: str = ""
     css: str = ""
     layout: dict[str, Any] = field(default_factory=dict)
     states: list[str] = field(default_factory=list)
@@ -201,6 +202,7 @@ class Renderer:
             result = RenderResult(width=width, height=height, console=console)
             result.states = await page.evaluate("() => window.__designer.states")
             result.css = await page.evaluate(CSS_JS)
+            result.html = await page.evaluate("() => document.body.innerHTML")
             result.layout = await page.evaluate(LAYOUT_JS)
             if lint:
                 report = await page.evaluate(LINT_JS, {"mobile": width <= 480, "axe": axe,

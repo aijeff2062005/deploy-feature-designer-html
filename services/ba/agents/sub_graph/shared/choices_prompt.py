@@ -39,6 +39,9 @@ USER_CHOICES_INSTRUCTION = (
     "- Nếu bạn liệt kê các mục gợi ý còn thiếu hoặc các lỗi cần sửa ở nghiệp vụ chính (ví dụ 2+ mục đánh số 1, 2, 3...), hãy gắn `AGENT_CHOICES_JSON` với `\"multi\": true` liệt kê từng mục đó (ghi rõ tên & nội dung từng mục) để người dùng chọn các mục muốn sửa cùng lúc.\n"
     "- Đặt `multi: true` chỉ khi người dùng có thể chọn nhiều phương án cùng lúc; tối đa 5 options mỗi câu; KHÔNG thêm mục 'Khác' vào JSON vì giao diện đã tự có sẵn ô nhập Khác.\n"
     "- TRUNG THỰC VỚI CHECKLIST: tuyệt đối KHÔNG nói 'đã sửa xong / đã đạt hết' nếu `=== CHECKLIST ===` vẫn còn mục FAIL/MISSING_VALUE/NOT_YET_REASONABLE; hãy nêu rõ mục nào còn vướng và gắn `AGENT_CHOICES_JSON` để người dùng chọn hướng xử lý.\n"
+    "- **DỮ LIỆU ĐÃ TỰ LƯU & CÂU HỎI `(Optional)` KHI SECTION ĐÃ PASS:**\n"
+    "  * `CURRENT ARTIFACT DATA` của section hiện tại đã được hệ thống tự động trích xuất và lưu trước lượt phản hồi của bạn. Khi `=== CHECKLIST ===` rỗng (section đã đạt/hoàn tất) và bạn chỉ tóm tắt dữ liệu đã có (không đề xuất chỉnh sửa/bổ sung cụ thể mới), **TUYỆT ĐỐI KHÔNG** hỏi lại *\"Bạn có muốn tôi lưu bản này vào hệ thống không?\"* và không gắn `confirm_update`.\n"
+    "  * Khi `=== CHECKLIST ===` rỗng (section đã đạt/hoàn tất), mọi câu hỏi gợi ý thêm (bao gồm Open Questions hoặc gợi ý tinh chỉnh thêm) đều **BẮT BUỘC** gắn nhãn `(Optional)` (ví dụ tiêu đề `### ❓ Các câu hỏi mở (Optional — không bắt buộc)` hoặc tiền tố `(Optional)` trước câu hỏi) và nêu rõ người dùng có thể bỏ qua để chuyển thẳng sang section tiếp theo.\n"
     "- Không nhắc tới hay giải thích thẻ `AGENT_CHOICES_JSON` trong nội dung trả lời cho người dùng."
 )
 
@@ -73,6 +76,27 @@ _PROPOSAL_CONFIRM_RE = re.compile(
     re.I,
 )
 _TRAILING_CONFIRM_RE = re.compile(r"(?:\s+(?:không|chưa|nhé|nha|chứ|ạ))*\s*\?+\s*$", re.I)
+_REDUNDANT_SAVE_RE = re.compile(
+    r"\blưu(?:\s+ngay)?\s+(?:bản|nội\s+dung|dữ\s+liệu|artifact|section|sec[-\s]?0?[1-4])?[^?]{0,80}(?:này|hiện\s+tại|vào\s+hệ\s+thống)",
+    re.I,
+)
+_CONCRETE_CHANGE_RE = re.compile(
+    r"\b(?:cập\s+nhật|chỉnh\s+sửa|sửa|bổ\s+sung|thêm|xóa|đồng\s+bộ|thay\s+đổi|đề\s+xuất|tách|gộp)\b",
+    re.I,
+)
+_QUESTION_HEADING_RE = re.compile(
+    r"^(\s*#{1,6}\s+[^\n]*(?:câu\s+hỏi|open\s+questions?)[^\n]*)$",
+    re.I | re.M,
+)
+_LIST_QUESTION_LINE_RE = re.compile(
+    r"^(\s*(?:\d+\.|[-*+])\s+)(.+?\?.*)$",
+    re.M,
+)
+
+
+def _is_redundant_save_question(question: str) -> bool:
+    q = str(question or "")
+    return bool(_REDUNDANT_SAVE_RE.search(q) and not _CONCRETE_CHANGE_RE.search(q))
 
 
 def _extract_last_question_sentence(text: str) -> str:
@@ -126,6 +150,8 @@ def _is_forbidden_choice_block(
         if section and active_section and section != active_section.strip().lower():
             return True
         q_text = str(q.get("question") or "")
+        if section_completed and _is_redundant_save_question(q_text):
+            return True
         if _FORBIDDEN_CHOICE_TOPIC_RE.search(q_text):
             return True
         if _OPEN_EDIT_INVITATION_RE.search(q_text) and not _SAVE_APPLY_ACTION_RE.search(q_text):
@@ -202,6 +228,8 @@ def ensure_confirmation_choice_card(
     if _FORBIDDEN_CHOICE_TOPIC_RE.search(question):
         return raw
     if _OPEN_EDIT_INVITATION_RE.search(question) and not _SAVE_APPLY_ACTION_RE.search(question):
+        return raw
+    if section_completed and _is_redundant_save_question(question):
         return raw
 
     if _CONFIRM_FRAMING_RE.search(question) and _ARTIFACT_ACTION_RE.search(question):
@@ -433,6 +461,47 @@ async def ensure_structured_choice_card(
         return raw
 
 
+def mark_completed_section_questions_optional(
+    text: str,
+    *,
+    section_completed: bool = False,
+) -> str:
+    """When a section is already passed/completed, label follow-up questions as (Optional)."""
+    raw = str(text or "")
+    if not section_completed or not raw.strip():
+        return raw
+
+    choice_match = _CHOICE_BLOCK_RE.search(raw)
+    if choice_match:
+        body = raw[: choice_match.start()].rstrip()
+        suffix = raw[choice_match.start() :]
+    else:
+        body = raw
+        suffix = ""
+
+    if "?" not in body or re.search(r"\boptional\b|tùy\s*chọn|không\s*bắt\s*buộc", body, re.I):
+        return raw
+
+    updated, heading_hits = _QUESTION_HEADING_RE.subn(r"\1 (Optional)", body)
+    updated, list_hits = _LIST_QUESTION_LINE_RE.subn(r"\1(Optional) \2", updated)
+
+    if heading_hits == 0 and list_hits == 0:
+        lines = updated.splitlines()
+        for idx in range(len(lines) - 1, -1, -1):
+            line = lines[idx]
+            if "?" in line and line.strip():
+                stripped = line.lstrip()
+                indent = line[: len(line) - len(stripped)]
+                if stripped.startswith("**"):
+                    lines[idx] = f"{indent}**(Optional) {stripped[2:]}"
+                else:
+                    lines[idx] = f"{indent}(Optional) {stripped}"
+                break
+        updated = "\n".join(lines)
+
+    return f"{updated}{suffix}" if suffix else updated
+
+
 async def ensure_choice_card_after_model(callback_context, llm_response) -> None:
     """ADK after_model_callback ensuring interactive questions render a choice card."""
     if not llm_response.content or not llm_response.content.parts:
@@ -453,8 +522,12 @@ async def ensure_choice_card_after_model(callback_context, llm_response) -> None
         and str(sections_status.get(active_section) or "").lower() == "completed"
         and not has_failed_val
     )
-    llm_response.content.parts[0].text = await ensure_structured_choice_card(
+    enriched = await ensure_structured_choice_card(
         text,
         active_section=active_section,
+        section_completed=section_completed,
+    )
+    llm_response.content.parts[0].text = mark_completed_section_questions_optional(
+        enriched,
         section_completed=section_completed,
     )
