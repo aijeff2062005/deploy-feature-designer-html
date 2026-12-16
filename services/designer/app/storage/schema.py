@@ -114,6 +114,30 @@ CREATE TABLE IF NOT EXISTS project_design_wiki_versions (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (project_id, version)
 );
+-- Project Media Registry: canonical resolved stock photos reused across screens and features.
+CREATE TABLE IF NOT EXISTS project_media_registry (
+  project_id TEXT NOT NULL,
+  slot_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '',
+  alt TEXT NOT NULL DEFAULT '',
+  subject_terms_json TEXT NOT NULL DEFAULT '[]',
+  provider TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',
+  credit TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  license TEXT NOT NULL DEFAULT '',
+  license_url TEXT NOT NULL DEFAULT '',
+  width INTEGER,
+  height INTEGER,
+  orientation TEXT NOT NULL DEFAULT 'landscape',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, slot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_media_registry_project ON project_media_registry(project_id);
 """
 
 AFTER = (

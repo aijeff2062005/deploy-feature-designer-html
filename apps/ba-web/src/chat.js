@@ -2072,6 +2072,12 @@ function renderAgentChoiceCard() {
 
   const questions = batch.questions;
   const isBatch = questions.length > 1;
+  const isOptionalBatch = Boolean(
+    isTier1Completed && !hasBlockingReview && lastValidation?.status !== 'failed',
+  );
+  const optionalBadge = '<span class="agent-choice-badge agent-choice-badge--optional">Optional</span>';
+  const stripOptionalPrefix = (text) =>
+    String(text || '').replace(/^\s*(?:\(|\[)\s*optional\s*(?:\)|\])\s*/i, '').trim();
   const answeredCount = questions.filter((_, idx) => isQuestionAnswered(activeChoiceState.answers[idx])).length;
   const canSubmit = answeredCount > 0;
   const singlePrompt = questions[0];
@@ -2088,9 +2094,10 @@ function renderAgentChoiceCard() {
 
   const renderQuestionBlock = (q, qIdx) => {
     const ans = getChoiceAnswerState(qIdx);
+    const qLabel = escapeHtml(isOptionalBatch ? stripOptionalPrefix(q.question) : q.question);
     return `
       <div class="${isBatch ? 'agent-choice-qblock' : ''}" data-q-idx="${qIdx}">
-        ${isBatch ? `<div class="agent-choice-qtitle">${qIdx + 1}. ${escapeHtml(q.question)}<small>${q.multi ? 'Chọn nhiều' : 'Chọn 1'}</small></div>` : ''}
+        ${isBatch ? `<div class="agent-choice-qtitle"><span>${qIdx + 1}. ${isOptionalBatch ? `${optionalBadge} ` : ''}${qLabel}</span><small>${q.multi ? 'Chọn nhiều' : 'Chọn 1'}</small></div>` : ''}
         <div class="agent-choice-list" role="${q.multi ? 'group' : 'radiogroup'}">
           ${q.options
             .map((opt, oIdx) => {
@@ -2120,11 +2127,21 @@ function renderAgentChoiceCard() {
     `;
   };
 
+  const singleLabel = escapeHtml(isOptionalBatch ? stripOptionalPrefix(singlePrompt.question) : singlePrompt.question);
+  const headTitle = isBatch
+    ? (isOptionalBatch ? `Có ${questions.length} câu hỏi bổ sung ${optionalBadge}` : `Có ${questions.length} quyết định nghiệp vụ cần chốt`)
+    : (isOptionalBatch ? `${optionalBadge} ${singleLabel}` : singleLabel);
+  const headSubtitle = isMinimized
+    ? `Đã thu nhỏ (${isBatch ? `${questions.length} câu hỏi` : `${singlePrompt.options.length} lựa chọn`}) — bấm + để mở lại`
+    : (isOptionalBatch
+        ? 'Section đã hoàn thành — bạn có thể bấm Bỏ qua hoặc chọn phương án muốn bổ sung'
+        : (isBatch ? 'Chọn phương án cho từng câu rồi gửi 1 lần' : (singlePrompt.multi ? 'Có thể chọn nhiều phương án' : 'Chọn 1 phương án')));
+
   card.innerHTML = `
     <div class="agent-choice-head">
       <div class="agent-choice-title-wrap">
-        <strong>${isBatch ? `Có ${questions.length} quyết định nghiệp vụ cần chốt` : escapeHtml(singlePrompt.question)}</strong>
-        <small>${isMinimized ? `Đã thu nhỏ (${isBatch ? `${questions.length} câu hỏi` : `${singlePrompt.options.length} lựa chọn`}) — bấm + để mở lại` : (isBatch ? 'Chọn phương án cho từng câu rồi gửi 1 lần' : (singlePrompt.multi ? 'Có thể chọn nhiều phương án' : 'Chọn 1 phương án'))}</small>
+        <strong>${headTitle}</strong>
+        <small>${headSubtitle}</small>
       </div>
       ${renderHeadActions()}
     </div>

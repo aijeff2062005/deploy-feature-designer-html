@@ -530,11 +530,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--v
 .project-ds-option-title > span { width: 21px; height: 21px; display: grid; place-items: center; flex: 0 0 21px; border-radius: 7px; color: var(--violet); background: var(--violet-soft); font-size: 11px; font-weight: 800; }
 .project-ds-option-title strong { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .project-ds-option-title em { flex: 0 0 auto; white-space: nowrap; line-height: 1.1; padding: 3px 6px; border-radius: 999px; color: var(--mint); background: var(--mint-soft); font-size: 9px; font-style: normal; }
+.project-ds-zoom-btn { flex: 0 0 24px; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 1px solid var(--border-strong); border-radius: 7px; color: var(--text-secondary); background: var(--bg-surface); cursor: pointer; }
+.project-ds-zoom-btn:hover { color: var(--violet); border-color: var(--violet); background: var(--violet-soft); }
 .project-ds-option > p { display: -webkit-box; min-height: 34px; margin: 0; overflow: hidden; color: var(--text-muted); font-size: 10.5px; line-height: 1.5; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .project-ds-preview-frame { position: relative; width: 100%; min-height: 280px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; border-radius: 9px; background: #f3f6fb; }
+.project-ds-preview-frame.is-full { width: 390px; max-width: 100%; border-radius: 14px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45); }
 .project-ds-preview-frame::-webkit-scrollbar { display: none; }
 .project-ds-preview-scaled { position: relative; margin: 0 auto; overflow: hidden; }
 .project-ds-preview-frame iframe { position: absolute; top: 0; left: 0; display: block; border: 0; background: #f3f6fb; transform-origin: top left; }
+.project-ds-zoom-overlay { position: fixed; inset: 0; z-index: 65; display: grid; place-items: center; padding: 20px; background: rgba(12, 13, 20, 0.72); backdrop-filter: blur(4px); animation: fade .15s ease; }
+.project-ds-zoom-modal { display: flex; flex-direction: column; max-width: min(520px, 95vw); max-height: 92vh; padding: 16px; border: 1px solid var(--border-strong); border-radius: 18px; background: var(--bg-surface); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48); animation: pop .18s ease; }
+.project-ds-zoom-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.project-ds-zoom-head > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.project-ds-zoom-head strong { font-size: 14px; color: var(--text-primary); }
+.project-ds-zoom-head small { font-size: 11.5px; color: var(--text-muted); }
+.project-ds-zoom-body { display: flex; justify-content: center; overflow: auto; }
 .project-ds-option .btn { min-height: 36px; padding: 7px 8px; font-size: 11px; }
 .project-ds-gallery-note { margin: 12px 2px 0; text-align: center; }
 .project-ds-saved { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0; padding: 13px; border: 1px solid color-mix(in srgb, var(--mint) 45%, transparent); border-radius: 12px; color: var(--mint); background: var(--mint-soft); }

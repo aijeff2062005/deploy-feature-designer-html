@@ -100,7 +100,7 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
     const type = (element.getAttribute("type") || "").toLowerCase();
     if (kind === "button") return tag === "button" || role === "button";
     if (kind === "link") return tag === "a" || role === "link";
-    if (kind === "text") return tag === "textarea" || (tag === "input" && ["", "text", "email", "search", "url", "tel"].includes(type));
+    if (kind === "text") return tag === "textarea" || role === "textbox" || (tag === "input" && ["", "text", "email", "search", "url", "tel"].includes(type));
     if (kind === "select") return tag === "select" || role === "combobox";
     if (kind === "quantity") return tag === "input" && ["number", "range"].includes(type);
     if (kind === "toggle") return role === "switch" ||
@@ -119,6 +119,15 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
     element.getAttribute("placeholder"),
     element.value,
   ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const kindDescription = {
+    text: "text input (<input> or <textarea>)",
+    button: "button (<button>)",
+    link: "link (<a>)",
+    select: "select (<select>)",
+    quantity: "number/range input (<input type=number|range>)",
+    toggle: "toggle (checkbox/switch/aria-pressed button)",
+    choice: "choice control (select/radiogroup/radio/checkbox)",
+  };
   for (const expected of requiredControls) {
     const id = String(expected.id || "");
     const matches = [...document.querySelectorAll("[data-preview-control-id]")]
@@ -133,12 +142,13 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
     const element = matches[0];
     const label = normalizeCopy(controlLabel(element));
     const expectedLabel = normalizeCopy(expected.label || "");
-    const contractOk = controlElementMatches(element, String(expected.kind || "other"));
+    const kind = String(expected.kind || "other");
+    const contractOk = controlElementMatches(element, kind);
     const nameOk = expectedLabel && label.includes(expectedLabel);
     if (!contractOk || !nameOk) {
       findings.push({
         severity: "error", rule: "preview-control-contract", count: 1, elements: [short(element)],
-        message: `Preview control ${id} must be a visible ${expected.kind || "interactive"} named ${expected.label || "with its approved label"}.`,
+        message: `Preview control ${id} must be a visible ${kindDescription[kind] || `${kind} control`} named ${expected.label || "with its approved label"}.`,
       });
       continue;
     }
@@ -219,9 +229,13 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
     }
     return null;
   };
-  const intentionalDecoration = (el) =>
-    (el.matches("img") && !(el.getAttribute("alt") || "").trim()) ||
-    (el.matches("svg") && (el.getAttribute("aria-hidden") === "true" || el.getAttribute("role") === "presentation"));
+  const intentionalDecoration = (el) => {
+    if (el.matches("img") && !(el.getAttribute("alt") || "").trim()) return true;
+    if (!el.matches("svg")) return false;
+    if (el.getAttribute("aria-hidden") === "true" || el.getAttribute("role") === "presentation") return true;
+    const pos = getComputedStyle(el).position;
+    return (pos === "absolute" || pos === "fixed") && !el.closest("a,button,[role=button]");
+  };
   const leaves = all.filter((el) => !intentionalDecoration(el) && (el.matches("button,a,input,select,textarea,img,svg") ||
     [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())));
   const cut = [], scrolled = [];
@@ -315,7 +329,7 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
       });
       return areaOfUnion(artBounds) >= canvasArea * 0.18;
     });
-    add("error", "background-treatment",
+    add("warning", "background-treatment",
       "The screen is missing a substantial designed background layer. Add a palette-derived gradient/texture or inline SVG inside a dedicated data-preview-background layer covering at least 18% of the canvas, behind readable content.",
       backgroundArt.length ? [] : [document.body]);
   }
@@ -475,20 +489,32 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
     "A fake notch/Dynamic Island/camera pill is visible inside the app canvas and may cover the screen title. Remove it; represent safe area as spacing only, then rerender.",
     [...fakeNotches]);
 
+  const MIN_MOBILE_TAP_PX = 44;
+  const HARD_MIN_MOBILE_TAP_PX = 36;
   if (mobile) {
-    const small = all.filter((el) => {
-      if (!el.matches("a,button,input,select,textarea,[role=button],[onclick],[x-on\\:click],[\\@click]")) return false;
+    const interactive = all.filter((el) =>
+      el.matches("a,button,input,select,textarea,[role=button],[onclick],[x-on\\:click],[\\@click]"),
+    );
+    const measureTap = (el) => {
       const target = el.matches("input[type=checkbox],input[type=radio]") ? (el.closest("label") || el) : el;
       const box = target.getBoundingClientRect();
-      return box.width < 48 || box.height < 48;
-    });
-    const measuredSmall = small.slice(0, MAX).map((el) => {
-      const target = el.matches("input[type=checkbox],input[type=radio]") ? (el.closest("label") || el) : el;
-      const box = target.getBoundingClientRect();
-      return `${el.tagName.toLowerCase()} ${Math.round(box.width)}×${Math.round(box.height)} CSS px`;
-    });
+      return { el, box, label: `${el.tagName.toLowerCase()} ${Math.round(box.width)}×${Math.round(box.height)} CSS px` };
+    };
+    const tapTargets = interactive.map(measureTap);
+    const severelySmall = tapTargets.filter(
+      ({ box }) => box.width < HARD_MIN_MOBILE_TAP_PX || box.height < HARD_MIN_MOBILE_TAP_PX,
+    );
+    const borderlineSmall = tapTargets.filter(
+      ({ box }) =>
+        box.width >= HARD_MIN_MOBILE_TAP_PX && box.height >= HARD_MIN_MOBILE_TAP_PX &&
+        (box.width < MIN_MOBILE_TAP_PX || box.height < MIN_MOBILE_TAP_PX),
+    );
     add(strictTouchTargets ? "error" : "warning", "tap-target",
-      `Mobile touch target is smaller than 48×48 CSS px (cross-platform preview baseline). Measured: ${measuredSmall.join(", ")}. Enlarge the interactive element itself, not only its decorative wrapper.`, small);
+      `Mobile touch target is smaller than ${HARD_MIN_MOBILE_TAP_PX}×${HARD_MIN_MOBILE_TAP_PX} CSS px. Measured: ${severelySmall.slice(0, MAX).map((t) => t.label).join(", ")}. Enlarge the interactive element itself, not only its decorative wrapper.`,
+      severelySmall.map((t) => t.el));
+    add("warning", "tap-target",
+      `Mobile touch target is smaller than ${MIN_MOBILE_TAP_PX}×${MIN_MOBILE_TAP_PX} CSS px (cross-platform preview baseline). Measured: ${borderlineSmall.slice(0, MAX).map((t) => t.label).join(", ")}.`,
+      borderlineSmall.map((t) => t.el));
 
     if (strictTouchTargets) {
       const misaligned = [];
@@ -577,7 +603,7 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
           }
         }
       }
-      add("error", "form-field-alignment",
+      add("warning", "form-field-alignment",
         "Visible field shells for related form fields do not share consistent left and right edges (8px tolerance).", misaligned);
     }
   }

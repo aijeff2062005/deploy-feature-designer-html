@@ -227,6 +227,12 @@ body.platform-embed .top-bar { display: none !important; }
   font-weight: 700;
   white-space: nowrap;
 }
+.agent-choice-badge--optional {
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  vertical-align: middle;
+}
 .agent-choice-check {
   width: 18px;
   height: 18px;

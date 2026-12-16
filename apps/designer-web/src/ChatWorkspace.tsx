@@ -25,7 +25,7 @@ import {
     ZoomOut,
     X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { MentionMenu } from "./MentionMenu";
 import {
     ATTACH_EVENT,
@@ -77,15 +77,28 @@ interface StylePreviewOption {
     review_notes?: string[];
     html?: string;
     compiled_css?: string;
+    fonts?: string[];
     preview_width?: number;
     preview_height?: number;
 }
 
+const GOOGLE_FONT_PREFIX = "https://fonts.googleapis.com/";
+
+function previewFontLinks(fonts?: string[]): string {
+    if (!Array.isArray(fonts)) return "";
+    return fonts
+        .filter((url) => typeof url === "string" && url.startsWith(GOOGLE_FONT_PREFIX))
+        .map((url) => `<link rel="stylesheet" href="${url.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">`)
+        .join("");
+}
+
 function previewDocument(option: StylePreviewOption): string | undefined {
     if (!option.html || !option.compiled_css) return undefined;
-    const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+    const policy = "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; img-src data: blob: https:; font-src data: https://fonts.gstatic.com; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
     const css = option.compiled_css.replace(/<\/style/gi, "<\\/style");
-    return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${css}</style></head><body>${option.html}</body></html>`;
+    const fontLinks = previewFontLinks(option.fonts);
+    const frameCss = "*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}";
+    return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${policy}">${fontLinks}<style>${css}\n${frameCss}</style></head><body>${option.html}</body></html>`;
 }
 
 function LiveStylePreview({ option, className = "", zoom = 1, scrollable = false }: { option: StylePreviewOption; className?: string; zoom?: number; scrollable?: boolean }) {
@@ -110,7 +123,7 @@ function LiveStylePreview({ option, className = "", zoom = 1, scrollable = false
     if (srcDoc) {
         return <div ref={stageRef} className={classes} style={outerStyle}>
             <div className="live-style-preview-sized" style={{ width: width * scale, height: height * scale }}>
-                <iframe title={`Bản xem trước ${option.name}`} srcDoc={srcDoc} sandbox="" style={{ width, height, transform: `scale(${scale})` }} />
+                <iframe title={`Bản xem trước ${option.name}`} srcDoc={srcDoc} sandbox="" style={{ width, height, zoom: scale } as CSSProperties} />
             </div>
         </div>;
     }
@@ -165,7 +178,7 @@ function StylePreviewDialog({
                             <span>{Math.round(zoom * 100)}%</span>
                             <button type="button" aria-label="Phóng to" onClick={() => setZoom((value) => Math.min(2.5, value + 0.15))}><ZoomIn size={16} /></button>
                         </div>
-                        <LiveStylePreview option={option} className="style-preview-dialog-frame" zoom={zoom} />
+                        <LiveStylePreview option={option} className="style-preview-dialog-frame" zoom={zoom} scrollable />
                     </div>
                     {options.length > 1 && <button type="button" className="style-preview-dialog-arrow" aria-label="Hướng tiếp theo" onClick={() => onActiveIndex((activeIndex + 1) % options.length)}><ChevronRight /></button>}
                 </div>}
@@ -290,7 +303,7 @@ function InheritedStylePreview({
             <div className="inherited-style-preview-image">
                 <span className="inherited-style-preview-badge"><Sparkles size={13} /> Kế thừa Wiki</span>
                 <button type="button" className="inherited-style-open-preview" aria-label="Phóng to màn hình xem trước" onClick={() => setDialogOpen(true)}>
-                    <LiveStylePreview option={option} />
+                    <LiveStylePreview option={option} scrollable />
                     <span><Maximize2 size={14} /> Xem lớn</span>
                 </button>
             </div>

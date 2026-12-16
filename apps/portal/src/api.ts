@@ -26,7 +26,7 @@ export type DesignerChatSession = { id: string; project_id: string; title: strin
 export type DesignerChatRun = { id: string; status: string; prompt?: string; assistant_message?: string | null; created_at?: string; error?: { message?: string } | null };
 export type ProjectStyleOption = {
   key: string; name: string; tagline?: string; direction?: string; html: string; compiled_css: string;
-  preview_width?: number; preview_height?: number; recommended?: boolean;
+  fonts?: string[]; preview_width?: number; preview_height?: number; recommended?: boolean;
 };
 export type FigmaAnalysis = {
   filename: string;
