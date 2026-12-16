@@ -129,6 +129,7 @@ async def approve_project_template(
         "platform": platform,
         "preview_width": int(option.get("preview_width") or 390),
         "preview_height": int(option.get("preview_height") or 844),
+        "media_attribution": option.get("media_attribution") or [],
         "html_path": f"{sample_base}.html",
         "css_path": f"{sample_base}.css",
         "preview_path": f"{sample_base}.jpg",

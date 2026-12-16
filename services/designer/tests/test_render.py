@@ -149,3 +149,63 @@ def test_conditional_first_paint_finding_identifies_placeholder_copy():
     finding = next(item for item in result.findings if item["rule"] == "conditional-content-on-first-paint")
     assert finding["elements"]
     assert any(item["conditionalText"] == "Enter verification code" for item in finding["elements"])
+
+
+def test_preview_control_contract_requires_the_declared_semantic_button_and_label():
+    result = render(
+        '<main><a data-preview-control-id="adopt" class="inline-flex min-h-12 min-w-12 items-center justify-center">Open</a></main>',
+        width=390,
+        screenshot=None,
+        axe=False,
+        required_controls=[{"id": "adopt", "kind": "button", "label": "Nhận nuôi"}],
+    )
+
+    finding = next(item for item in result.findings if item["rule"] == "preview-control-contract")
+    assert finding["severity"] == "error"
+    assert "Nhận nuôi" in finding["message"]
+
+
+def test_preview_icon_action_must_have_visible_vector_or_image_artwork():
+    result = render(
+        '<main><button data-preview-control-id="favorite" aria-label="Lưu yêu thích" class="size-12 rounded-full"></button></main>',
+        width=390,
+        screenshot=None,
+        axe=False,
+        required_controls=[{"id": "favorite", "kind": "button", "label": "Lưu yêu thích"}],
+    )
+
+    assert "preview-empty-control" in {item["rule"] for item in result.blocking}
+
+
+def test_preview_choice_contract_accepts_accessible_radio_groups_and_selects():
+    radio_group = render(
+        '<main><div data-preview-control-id="category-filter" role="radiogroup" aria-label="Pet category">'
+        '<button role="radio" aria-checked="true">Cats</button><button role="radio">Dogs</button></div></main>',
+        width=390,
+        screenshot=None,
+        axe=False,
+        required_controls=[{"id": "category-filter", "kind": "choice", "label": "Pet category"}],
+    )
+    select = render(
+        '<main><select data-preview-control-id="category-filter" aria-label="Pet category">'
+        '<option>Cats</option><option>Dogs</option></select></main>',
+        width=390,
+        screenshot=None,
+        axe=False,
+        required_controls=[{"id": "category-filter", "kind": "choice", "label": "Pet category"}],
+    )
+
+    assert not any(item["rule"] == "preview-control-contract" for item in radio_group.blocking)
+    assert not any(item["rule"] == "preview-control-contract" for item in select.blocking)
+
+
+def test_preview_toggle_contract_accepts_aria_pressed_button():
+    result = render(
+        '<main><button data-preview-control-id="favorite" aria-pressed="false">Save favorite</button></main>',
+        width=390,
+        screenshot=None,
+        axe=False,
+        required_controls=[{"id": "favorite", "kind": "toggle", "label": "Save favorite"}],
+    )
+
+    assert not any(item["rule"] == "preview-control-contract" for item in result.blocking)

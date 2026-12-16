@@ -9,7 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..designsystem.scene import slug
-from ..models import DesignBrief, Platform, ScreenStateReference, StyleCandidate
+from ..models import DesignBrief, MediaSlot, Platform, ScreenStateReference, StyleCandidate
 
 HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
@@ -45,6 +45,62 @@ class PreviewContentContract(BaseModel):
     conditional_actions: list[str] = Field(default_factory=list, max_length=20)
 
 
+class PreviewControl(BaseModel):
+    """A fully populated illustrative control; never persisted as a feature requirement."""
+
+    id: str = Field(default="", max_length=64)
+    label: str = Field(min_length=1, max_length=120)
+    kind: Literal["text", "select", "choice", "quantity", "toggle", "button", "link", "other"] = Field(
+        description=(
+            "Use toggle for one on/off action; use select or choice only when the control presents multiple alternatives."
+        ),
+    )
+    value_or_placeholder: str = Field(min_length=1, max_length=240)
+    options: list[str] = Field(default_factory=list, max_length=12)
+
+    @field_validator("label", "value_or_placeholder")
+    @classmethod
+    def nonblank_control_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Illustrative controls must have a visible label and value or placeholder")
+        return value
+
+class PreviewScreenRegion(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    content: list[str] = Field(default_factory=list, max_length=20)
+    controls: list[PreviewControl] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def has_visible_content(self) -> "PreviewScreenRegion":
+        self.content = [item.strip() for item in self.content if item and item.strip()]
+        if not self.content and not self.controls:
+            raise ValueError("Every illustrative screen region must contain visible content or controls")
+        return self
+
+
+class PreviewScreenDraft(BaseModel):
+    """Complete illustrative first-paint content for a project style preview only."""
+
+    title: str = Field(min_length=1, max_length=160)
+    introduction: str = Field(default="", max_length=500)
+    regions: list[PreviewScreenRegion] = Field(min_length=1, max_length=16)
+    actions: list[str] = Field(default_factory=list, max_length=20)
+    assumptions: list[str] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def assign_control_ids(self) -> "PreviewScreenDraft":
+        ids: set[str] = set()
+        for region_index, region in enumerate(self.regions, start=1):
+            for control_index, control in enumerate(region.controls, start=1):
+                control_id = slug(control.id or f"region-{region_index}-control-{control_index}", "preview-control")
+                if control_id in ids:
+                    raise ValueError(f"Preview control id {control_id!r} must be unique")
+                control.id = control_id
+                ids.add(control_id)
+        return self
+
+
 class StylePreviewPlan(BaseModel):
     """Three project-specific art directions for the style-preview gallery."""
 
@@ -55,6 +111,12 @@ class StylePreviewPlan(BaseModel):
     )
     content_contract: PreviewContentContract = Field(
         description="Required classification of approved screen content by first-paint visibility before generating the gallery.",
+    )
+    preview_screen: PreviewScreenDraft = Field(
+        description=(
+            "Complete, shared illustrative screen content for the visual gallery. Fill unspecified presentation details "
+            "with plausible sample copy and values, and list assumptions. This draft is preview-only and never updates BA/spec data."
+        ),
     )
 
     @model_validator(mode="after")
@@ -71,6 +133,10 @@ class StylePreviewPlan(BaseModel):
             "muted_foreground", "border", "accent", "success", "warning", "destructive",
         }
         for item in self.options:
+            if any(not slot.subject_terms for slot in item.media_slots):
+                raise ValueError(
+                    f"Style option {item.key} must declare subject_terms for every real-photo slot"
+                )
             if not palette_roles.issubset(item.palette):
                 raise ValueError(f"Style option {item.key} must define every shared palette role")
             palette = Palette.model_validate(item.palette)
@@ -357,6 +423,10 @@ class ScreenSpec(BaseModel):
         description="Verbatim first-paint copy only, sourced from the approved visible_copy list; never component descriptions.",
     )
     visual_asset_role: Literal["none", "hero", "background"] = "none"
+    media_slots: list[MediaSlot] = Field(
+        default_factory=list, max_length=4,
+        description="Optional semantic photo placements; only use when approved screen content clearly benefits from real photography.",
+    )
     ux_query: str = ""
 
     @model_validator(mode="after")
@@ -365,6 +435,7 @@ class ScreenSpec(BaseModel):
         if self.platform == "responsive":
             self.platform = "desktop"
         self.navigation = [slug(s, "screen") for s in self.navigation]
+        self.media_slots = list({item.id: item for item in self.media_slots}.values())
         self.must_show = [t.strip() for t in self.must_show if t and t.strip()]
         return self
 

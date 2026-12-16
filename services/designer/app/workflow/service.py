@@ -174,6 +174,7 @@ async def _project_wiki_snapshot(store: Store, designer: HtmlDesigner, run_id: U
         "preview_height": int(selected_preview.get("preview_height") or 844),
         "asset_credit": selected_preview.get("asset_credit") or "",
         "asset_source_url": selected_preview.get("asset_source_url") or "",
+        "media_attribution": selected_preview.get("media_attribution") or [],
         "html_path": f"{sample_base}.html",
         "css_path": f"{sample_base}.css",
         "preview_path": f"{sample_base}.jpg",
@@ -670,6 +671,13 @@ class RunService:
 
     async def cancel(self, run_id: UUID) -> None:
         run = await self._require_run(run_id)
+        if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.BLOCKED, RunStatus.CANCELLED}:
+            await self._trace_decision(
+                run_id, run.revision, "cancel.terminal_run_check",
+                "run already has a terminal status", "preserve_terminal_status",
+                {"status": run.status.value, "stage": run.stage.value},
+            )
+            return
         task = self.tasks.pop(run_id, None)
         await self._trace_decision(run_id, run.revision, "cancel.active_task", "task exists and is not done", "cancel_task" if task and not task.done() else "no_active_task", {
             "task_found": task is not None, "task_done": task.done() if task else None,
