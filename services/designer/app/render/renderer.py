@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from playwright.async_api import Browser, Page, Playwright, Route, async_playwright
+from playwright.async_api import Browser, Page, Playwright, Route, TimeoutError as PlaywrightTimeoutError, async_playwright
 
 from .document import VENDOR_DIR, build_document
 
@@ -47,6 +47,7 @@ LAYOUT_JS = r"""() => {
     seen.set(signature, occurrence + 1);
     return [{
       key: `${signature}|${occurrence}`,
+      previewControlId: el.getAttribute('data-preview-control-id') || '',
       text,
       left: rect.left,
       top: rect.top,
@@ -149,11 +150,24 @@ class Renderer:
             # A real navigation (not set_content/document.write) so scripts load normally and
             # the CSP applies to a proper origin.
             await page.route("**/*", lambda route: self._route(route, document))
-            await page.goto(SCREEN_URL, wait_until="load")
+            # Remote images and web fonts are optional preview resources. Waiting
+            # for the browser's `load` event makes a slow third-party host fail the
+            # whole gallery even though our document and local renderer are ready.
+            await page.goto(SCREEN_URL, wait_until="domcontentloaded")
             await page.wait_for_function(READY_JS)
             if state:
                 await page.evaluate("s => document.documentElement.setAttribute('data-active-state', s)", state)
-            await page.evaluate("() => document.fonts.ready")
+            try:
+                await page.wait_for_function(
+                    "() => [...document.images].every(image => image.complete)",
+                    timeout=min(self.timeout_ms, 5_000),
+                )
+            except PlaywrightTimeoutError:
+                pending_images = await page.evaluate(
+                    "() => [...document.images].filter(image => !image.complete).length"
+                )
+                logger.warning("Continuing screen render with %s image(s) still loading", pending_images)
+            await page.evaluate("() => Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 2500))])")
             await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             yield page
         finally:
@@ -175,6 +189,7 @@ class Renderer:
         strict_touch_targets: bool = False,
         strict_visual_quality: bool = False,
         required_texts: list[str] | None = None,
+        required_controls: list[dict[str, Any]] | None = None,
         forbidden_texts: list[str] | None = None,
         max_height: int = 6000,
     ) -> RenderResult:
@@ -192,6 +207,7 @@ class Renderer:
                                                        "strictTouchTargets": strict_touch_targets,
                                                        "strictVisualQuality": strict_visual_quality,
                                                        "requiredTexts": required_texts or [],
+                                                       "requiredControls": required_controls or [],
                                                        "forbiddenTexts": forbidden_texts or []})
                 result.findings, result.text, result.height = report["findings"], report["text"], report["height"]
             else:

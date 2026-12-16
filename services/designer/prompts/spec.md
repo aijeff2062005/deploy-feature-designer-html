@@ -20,6 +20,7 @@ Required screen design knowledge (follow these rules):
 ## Screens
 For each `screens[]` item, create only the initial/default UI contract:
 - `id`, `name`, `platform`, `purpose`, `layout`, default-only `sections`, `data`, `must_show`, `navigation`, `source_ui_ids`, `visual_asset_role`, and a default-layout-only `ux_query`.
+- `media_slots`: up to four optional image placements, each with `id`, `purpose`, `query`, `subject_terms`, `orientation`, and `alt`. Add one only when real photography materially helps explain an approved region; ground its query in the approved screen content and keep it to 2–5 concise English subject/category keywords. `subject_terms` names the visible subject/category that must appear; equivalent terms are alternatives. Leave it empty for screens where photos would be decorative or misleading. Never create a new UI region solely to fit an image.
 - Treat `content_outline` as semantic descriptions of regions/components, not strings to print. Use only `visible_copy` as exact user-facing text; `must_show` contains only those exact strings. Use `default_actions` as the approved control/action inventory, translating its intent into concise user-facing labels where no exact text was supplied.
 - Copy the approved screen's structured `navigation` destination IDs exactly into `screens[].navigation`. This field is the contract for required prototype links; do not infer target IDs from button labels, action prose, or screen names. Keep it empty only when the approved source explicitly has no in-feature destinations.
 - Do not put state fields, conditional copy/actions, state rules, triggers, conditional regions, or state scenarios inside a `screens[]` item.
@@ -33,7 +34,7 @@ Keep the product screen a normal app screen at its approved platform and viewpor
 User-selected visual direction: {{style_selection}}
 Selected visual contract (authoritative for preview and final screens): {{visual_contract}}
 Apply this contract consistently across screens. Preserve its exact palette, font pair, radius, density, composition language, surfaces, shape language, and `background_treatment` unless an imported design system is authoritative. Do not substitute a different style from the product profile when the user selected a style.
-For each screen, set `visual_asset_role` to `hero` or `background` only when the selected local illustration supports that task; otherwise set `none`. The selected illustration is decorative and must never replace the wordmark. Use only user-provided assets or selected local illustrations; never source external photos or remote image URLs.
+For each screen, set `visual_asset_role` to `hero` or `background` only when the selected local illustration supports that task; otherwise set `none`. The selected illustration is decorative and must never replace the wordmark. Images are supplied only through backend-selected `media_slots` tokens or user-provided/local assets; never create remote image URLs yourself.
 
 Design system: {{design_system}}
 

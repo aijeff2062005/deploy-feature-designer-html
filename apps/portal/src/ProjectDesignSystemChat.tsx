@@ -46,7 +46,7 @@ function projectContextMessage(projectName: string, description: string): string
 }
 
 function previewDocument(option: ProjectStyleOption): string {
-  const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+  const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
   const css = (option.compiled_css || "").replace(/<\/style/gi, "<\\/style");
   const frameCss = "html,body{margin:0!important;overflow:hidden!important;scrollbar-width:none!important}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important}";
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${css}\n${frameCss}</style></head><body>${option.html}</body></html>`;

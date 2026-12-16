@@ -38,6 +38,12 @@ from ..designsystem.service import DesignContext, design_context
 from ..models import DEFAULT_DESIGN_SYSTEM, SCREEN_WIDTHS, RunStage, RunStatus, RunView, ScreenWrite, SessionView, StyleCandidate
 from ..render import fragment_of
 from ..render.assets import inline_assets
+from ..render.images import (
+    MEDIA_RESOLUTION_BUDGET_SECONDS,
+    inject_media_slots,
+    media_slot_token,
+    resolve_media_slots,
+)
 from .ba_guard import (
     extract_screen_ba_constraints,
     format_ba_guard_prompt_snippet,
@@ -45,7 +51,16 @@ from .ba_guard import (
 )
 from .preview_assets import asset_by_id, inline_svg, relevant_assets
 from .patches import apply_reply, extract_html
-from .schemas import DesignDecision, Palette, ScreenSpec, ScreenStateSpec, StylePreviewPlan, UiSpec
+from .schemas import (
+    DesignDecision,
+    Palette,
+    ScreenSpec,
+    ScreenStateSpec,
+    StylePreviewPlan,
+    UiSpec,
+    _contrast_ratio,
+    _derive_contrast_foreground,
+)
 
 if TYPE_CHECKING:
     from .service import RunService
@@ -343,6 +358,10 @@ class _StylePreviewReviewItem(BaseModel):
     key: str
     ready: bool
     issues: list[str] = Field(default_factory=list, max_length=3)
+    rejected_media_slots: list[str] = Field(
+        default_factory=list, max_length=4,
+        description="Slot ids whose visible photo does not match the declared subject and must use the CSS/SVG fallback.",
+    )
 
 
 class _StylePreviewReviewBatch(BaseModel):
@@ -663,7 +682,9 @@ def _representative_preview_screen(screens):
     return max(enumerate(screens), key=lambda pair: (information_score(pair[1]), -pair[0]))[1]
 
 
-def _style_preview_reviews(response: str, candidates: list[StyleCandidate]) -> dict[str, list[str]] | None:
+def _style_preview_reviews(
+    response: str, candidates: list[StyleCandidate],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]] | None:
     """Parse critic JSON; return None when the reviewer response cannot be trusted."""
     start, end = response.find("{"), response.rfind("}")
     if start < 0 or end <= start:
@@ -677,6 +698,7 @@ def _style_preview_reviews(response: str, candidates: list[StyleCandidate]) -> d
         return None
     by_key = {row.get("key"): row for row in rows if isinstance(row, dict)}
     issues: dict[str, list[str]] = {}
+    rejected_media: dict[str, list[str]] = {}
 
     def format_issue(note: Any) -> str:
         if isinstance(note, dict):
@@ -688,8 +710,15 @@ def _style_preview_reviews(response: str, candidates: list[StyleCandidate]) -> d
 
     for candidate in candidates:
         row = by_key.get(candidate.key)
-        if not row or row.get("ready") is not True:
-            notes = row.get("issues", []) if row else []
+        allowed_slots = {slot.id for slot in candidate.media_slots}
+        rejected = [
+            slot_id for slot_id in (row.get("rejected_media_slots", []) if row else [])
+            if isinstance(slot_id, str) and slot_id in allowed_slots
+        ]
+        if rejected:
+            rejected_media[candidate.key] = list(dict.fromkeys(rejected))
+        notes = row.get("issues", []) if row else []
+        if not row or row.get("ready") is not True or notes:
             issues[candidate.key] = []
             for note in notes:
                 text = format_issue(note)
@@ -701,7 +730,11 @@ def _style_preview_reviews(response: str, candidates: list[StyleCandidate]) -> d
                 issues[candidate.key] = [
                     "Inspect the screenshot and improve its product fit, legibility, source fidelity, and visual distinction."
                 ]
-    return issues
+        if rejected:
+            issues.setdefault(candidate.key, []).append(
+                "Photo subject does not match the content slot; omit the photo and keep that region's CSS/SVG fallback."
+            )
+    return issues, rejected_media
 
 
 def _candidate_theme(candidate: StyleCandidate, *, preserve_system_type: bool = False) -> dict[str, Any] | None:
@@ -723,22 +756,58 @@ def _candidate_theme(candidate: StyleCandidate, *, preserve_system_type: bool = 
     return theme
 
 
-def _bind_primary_button_foreground(fragment: str, candidate: StyleCandidate) -> str:
-    """Use the validated on-primary token on primary buttons instead of hard-coded foreground classes."""
+def _bind_button_foregrounds(fragment: str, candidate: StyleCandidate) -> str:
+    """Give filled buttons a palette-derived foreground that contrasts with their actual fill."""
     palette = Palette.model_validate(candidate.palette)
-    primary = palette.primary.lower()
+    role_backgrounds = {
+        "bg-primary": palette.primary,
+        "bg-background": palette.background,
+        "bg-card": palette.surface,
+        "bg-secondary": palette.surface,
+        "bg-muted": palette.muted,
+        "bg-accent": palette.accent,
+        "bg-success": palette.success,
+        "bg-warning": palette.warning,
+        "bg-destructive": palette.destructive,
+    }
     button = re.compile(r"<button\b[^>]*>.*?</button\s*>", re.IGNORECASE | re.DOTALL)
-    token = re.compile(r"(?<![\w-])text-white(?![\w-])")
+    marker = "data-designer-action-contrast"
+    fragment = re.sub(r"<style\s+data-designer-action-contrast-rules\b[^>]*>.*?</style\s*>", "", fragment,
+                      flags=re.IGNORECASE | re.DOTALL)
+    fragment = re.sub(r"\sdata-designer-action-contrast=\"\d+\"", "", fragment, flags=re.IGNORECASE)
+    rules: list[str] = []
 
     def replace_foreground(match: re.Match[str]) -> str:
         block = match.group(0)
         lower = block.lower()
-        is_primary = "bg-primary" in lower or primary in lower
-        if is_primary and token.search(block):
-            return token.sub("text-primary-foreground", block)
+        background = next((value for role, value in role_backgrounds.items()
+                           if re.search(rf"(?<![\w-]){re.escape(role)}(?:/\d+)?(?![\w-])", lower)), None)
+        if not background:
+            explicit_background = re.search(
+                r"(?<![\w-])bg-\[#([0-9a-f]{3}|[0-9a-f]{6})\](?![\w-])", lower
+            )
+            if explicit_background:
+                value = explicit_background.group(1)
+                background = "#" + ("".join(char * 2 for char in value) if len(value) == 3 else value)
+        if background:
+            preferred = palette.primary_foreground if _contrast_ratio(background, palette.primary_foreground) >= 4.5 else palette.foreground
+            foreground = _derive_contrast_foreground(
+                background,
+                preferred=preferred,
+                sources=(palette.primary_foreground, palette.foreground, palette.background,
+                         palette.surface, palette.muted_foreground),
+            )
+            if foreground:
+                index = len(rules)
+                selector = f'[{marker}="{index}"]'
+                rules.append(f"{selector}, {selector} * {{ color: {foreground} !important; }}")
+                return re.sub(r"<button\b", f'<button {marker}="{index}"', block, count=1, flags=re.IGNORECASE)
         return block
 
-    return button.sub(replace_foreground, fragment)
+    fragment = button.sub(replace_foreground, fragment)
+    if rules:
+        fragment = "<style data-designer-action-contrast-rules>" + "\n".join(rules) + "</style>" + fragment
+    return fragment
 
 
 def _normalize_malformed_text_color_classes(fragment: str) -> str:
@@ -1455,6 +1524,11 @@ class HtmlDesigner:
             "preview_initial_state_only": True,
         }, ensure_ascii=False)
         settings = self.service.settings
+        preview_product_context = "\n".join(value for value in (
+            brief.product_description.strip(),
+            brief.design_query.strip(),
+            brief.style_direction.strip(),
+        ) if value)
         style_reference = (
             await self._project_wiki_style_reference(session, style_key=inherited_candidate.key, platform=platform)
             if inherited_candidate else None
@@ -1487,7 +1561,7 @@ class HtmlDesigner:
                 prompt=self.prompts.render(
                     "style-preview-plan",
                     product=brief.product_name or "Product",
-                    product_context="",
+                    product_context=preview_product_context or "No additional project context was supplied.",
                     design_query=product_query,
                     design_system=(design.name + "\n" + design.theme_css[:5000]
                                    if design.id != DEFAULT_DESIGN_SYSTEM else design_knowledge),
@@ -1500,30 +1574,58 @@ class HtmlDesigner:
                 usage=plan_usage,
             )
             candidates = [inherited_candidate] if inherited_candidate else plan.options
-            # The art director sees only first-paint content; state metadata stays
-            # in the BA spec and never enters preview generation.
+            # Source actions are still classified against their contract. The
+            # separate preview draft is illustrative content and is never
+            # promoted into the BA/specification records.
             content_contract = plan.content_contract
             content_contract.default_visible_actions = list(source_default_actions)
             content_contract.conditional_actions = []
             content_contract.conditional_text_exact = []
             required_visible_text, conditional_text = _validate_preview_content_contract(default_analysis_screen, content_contract)
-            # The plan's action classification is useful for QA analysis only.
-            # UI rendering is grounded in the separately approved default list.
+            # Preserve the source action list alongside the shared illustrative
+            # draft so preview generation can show both without changing BA data.
             approved_default_actions = source_default_actions
+            preview_screen_context = {
+                "screen_name": screen.name,
+                "screen_purpose": default_purpose,
+                "platform": platform,
+                "source_visible_copy_exact": source_visible_copy,
+                "source_default_actions": approved_default_actions,
+                "preview_screen": plan.preview_screen.model_dump(mode="json"),
+                "preview_screen_is_illustrative_only": True,
+            }
             required_visible_text = [
                 item for item in required_visible_text
                 if any(_norm(item) == _norm(exact) for exact in source_visible_copy)
             ]
-            screen_context = json.dumps({
-                "screen_name": screen.name,
-                "purpose": "" if _is_conditional_copy(screen.purpose, screen.model_dump(mode="json")) else screen.purpose,
-                "platform": platform,
-                "approved_content_outline": _default_source_items(screen.model_dump(mode="json"), "content_outline"),
-                "preview_default_actions": approved_default_actions,
-                "visible_copy": source_visible_copy,
-                "preview_initial_state_only": True,
-                "required_visible_text_exact": required_visible_text,
-            }, ensure_ascii=False)
+            preview_screen = plan.preview_screen
+            preview_required_text = [preview_screen.title]
+            if preview_screen.introduction:
+                preview_required_text.append(preview_screen.introduction)
+            for region in preview_screen.regions:
+                preview_required_text.append(region.name)
+                preview_required_text.extend(region.content)
+                for control in region.controls:
+                    preview_required_text.extend((control.label, control.value_or_placeholder))
+                    preview_required_text.extend(control.options)
+            preview_required_text.extend(preview_screen.actions)
+            required_visible_text = list(dict.fromkeys([*required_visible_text, *preview_required_text]))
+            preview_controls = [
+                {"id": control.id, "label": control.label, "kind": control.kind,
+                 "value_or_placeholder": control.value_or_placeholder, "options": control.options,
+                 "region": region.name}
+                for region in preview_screen.regions for control in region.controls
+            ]
+            preview_controls.extend(
+                {"id": f"preview-action-{index}", "label": action, "kind": "button", "region": "screen action"}
+                for index, action in enumerate(preview_screen.actions, start=1)
+            )
+            if len({item["id"] for item in preview_controls}) != len(preview_controls):
+                raise ValueError("Preview control and action identifiers must be unique")
+            preview_control_context = json.dumps(preview_controls, ensure_ascii=False)
+            preview_screen_context["required_visible_text_exact"] = required_visible_text
+            preview_screen_context["preview_control_inventory"] = preview_controls
+            screen_context = json.dumps(preview_screen_context, ensure_ascii=False)
         except Exception as error:
             logger.exception("Project-aware style planning/content classification failed")
             raise AppError(
@@ -1543,6 +1645,7 @@ class HtmlDesigner:
             *,
             review_feedback: str = "",
             previous_html: str = "",
+            rejected_media_slots: set[str] | None = None,
         ) -> dict[str, Any]:
             candidate_started = time.perf_counter()
             await self._emit(run, "debug.function.started", {
@@ -1551,6 +1654,33 @@ class HtmlDesigner:
                                        "previous_html": previous_html}),
             })
             usage: dict[str, int] = {}
+            slot_ids = [slot.id for slot in candidate.media_slots]
+            slot_media_task = (
+                asyncio.create_task(resolve_media_slots(candidate.media_slots, settings.unsplash_access_key))
+                if candidate.media_slots else None
+            )
+            media_slot_context = json.dumps([
+                {"id": slot.id, "token": media_slot_token(slot.id), "purpose": slot.purpose,
+                 "query": slot.query, "subject_terms": slot.subject_terms,
+                 "orientation": slot.orientation, "alt": slot.alt}
+                for slot in candidate.media_slots
+            ], ensure_ascii=False)
+
+            async def collect_slot_media() -> dict[str, dict[str, Any]]:
+                if not slot_media_task:
+                    return {}
+                try:
+                    return await asyncio.wait_for(
+                        asyncio.shield(slot_media_task), timeout=MEDIA_RESOLUTION_BUDGET_SECONDS + 0.25
+                    )
+                except TimeoutError:
+                    logger.info("Style preview image lookup exceeded builder overlap window: option=%s slots=%d",
+                                candidate.key, len(slot_ids))
+                    return {}
+                except Exception as error:  # noqa: BLE001 - image lookup must not fail preview generation.
+                    logger.warning("Style preview image lookup failed: option=%s error=%s", candidate.key, error)
+                    return {}
+
             assigned_asset = asset_by_id(candidate.preview_asset_id, preview_assets) if candidate.preview_asset_id else None
             option_theme = _candidate_theme(candidate, preserve_system_type=(design.id != DEFAULT_DESIGN_SYSTEM))
             option_theme_css = "\n".join(part for part in (
@@ -1572,6 +1702,15 @@ class HtmlDesigner:
                 asset_data = inline_svg(assigned_asset)
             system = self.prompts.render(
                 "builder", width=width,
+                content_scope_override=(
+                    "STYLE PREVIEW ONLY — this task is not building a feature screen from BA. "
+                    "For this preview, ignore the generic approved-screen-only/no-demo-data rules below: "
+                    "the source screen supplies identity and purpose, while `preview_screen` is the complete "
+                    "illustrative first-paint contract. Render every region, label, value, option and action in it, "
+                    "plus exact source copy. These sample values are intentional for visual review and must not be "
+                    "replaced with empty controls. Do not add anything outside that draft, and do not persist the draft "
+                    "as BA or feature-spec requirements."
+                ),
                 direction=(f"Gallery palette exploration policy: {plan.palette_exploration}. "
                            f"Style option '{candidate.name}' is the visual authority for this preview. "
                            f"Direction: {candidate.direction or candidate.tagline}. "
@@ -1587,11 +1726,13 @@ class HtmlDesigner:
                 system=system,
                 text=self.prompts.render(
                     "style-preview", width=width, product=brief.product_name or "Product",
-                    product_context="",
+                    product_context=preview_product_context or "No additional project context was supplied.",
                     platform=platform,
                     screen=screen_context, style_name=candidate.name,
                     style_direction=candidate.direction or candidate.tagline,
                     assigned_visual_asset=asset_description,
+                    available_media_slots=media_slot_context,
+                    available_preview_controls=preview_control_context,
                     visual_contract=candidate.model_dump_json(exclude={"key", "name", "tagline", "direction", "recommended"}),
                     review_feedback=review_feedback or "(none)",
                     previous_html=previous_html or "(none)",
@@ -1601,8 +1742,14 @@ class HtmlDesigner:
                 timeout_seconds=settings.designer_page_timeout_seconds,
             )
             html = _normalize_malformed_text_color_classes(
-                _bind_primary_button_foreground(fragment_of(extract_html(fragment)), candidate)
+                _bind_button_foregrounds(fragment_of(extract_html(fragment)), candidate)
             )
+            slot_media = await collect_slot_media()
+            rejected_media_slots = rejected_media_slots or set()
+            accepted_slot_media = {
+                slot_id: item for slot_id, item in slot_media.items() if slot_id not in rejected_media_slots
+            }
+            html = inject_media_slots(html, accepted_slot_media, slot_ids)
             render_html = html
             asset_included = False
             if assigned_asset and asset_data:
@@ -1616,6 +1763,7 @@ class HtmlDesigner:
                 theme_css=option_theme_css or preview_theme, fonts=option_fonts or preview_fonts, screenshot="jpeg",
                 scale=0.7, lint=True, axe=True, strict_touch_targets=(platform == "mobile"),
                 strict_visual_quality=True, required_texts=required_visible_text,
+                required_controls=preview_controls,
                 forbidden_texts=conditional_text, max_height=1200,
             )
             add_usage(usage)
@@ -1624,9 +1772,18 @@ class HtmlDesigner:
                 "recommended": candidate.recommended,
                 "asset_credit": assigned_asset.get("credit", "") if asset_included and assigned_asset else "",
                 "asset_source_url": assigned_asset.get("source_url", "") if asset_included and assigned_asset else "",
+                "media_attribution": [
+                    {"slot_id": slot_id, **{key: value for key, value in item.items()
+                                             if key not in {"url", "download_location"}}}
+                    for slot_id, item in accepted_slot_media.items()
+                ],
                 "image": f"data:{result.mime or 'image/jpeg'};base64,{base64.b64encode(result.image or b'').decode('ascii')}",
                 "html": render_html,
                 "compiled_css": result.css,
+                "preview_control_bounds": [
+                    {"id": item.get("previewControlId"), "width": item.get("width"), "height": item.get("height")}
+                    for item in result.layout.get("elements", []) if item.get("previewControlId")
+                ],
                 "preview_width": width,
                 "preview_height": result.height,
                 "rendered_image": result.image,
@@ -1679,23 +1836,70 @@ class HtmlDesigner:
                                 "Align this outer row's left and right edges with its sibling field shells; do not "
                                 "let the input itself become a narrower bordered shell."
                                 if finding.get("rule") == "form-field-alignment" else
+                                "The reported image is not available to the browser after the bounded render wait. Keep a palette-matched CSS/inline-SVG fallback visible behind any supplied photo; if the supplied photo still cannot render, remove only that failed image and use the fallback in the same approved visual region. Never invent or copy an external URL, and preserve the region's approved text and controls."
+                                if finding.get("rule") == "broken-image" else
+                                "Add the exact `data-preview-control-id` to the one semantic element that implements this inventory item; "
+                                "match its required kind and visible label, and do not duplicate or omit the control. "
+                                "Use native, accessible state semantics: a button toggle must expose aria-pressed=\"false\" or \"true\" "
+                                "and update it with the toggle state; a switch must expose role=\"switch\" and aria-checked; "
+                                "a choice must use a select, fieldset/radiogroup, or correctly labelled radio/checkbox controls. "
+                                if finding.get("rule") == "preview-control-contract" else
+                                "Give this action visible text or a visible icon with a real SVG/image shape; an empty circle or blank button is not a finished control. "
+                                if finding.get("rule") == "preview-empty-control" else
                                 "Use the reported foreground and rendered surface stack to fix only each failing text element. Remove its existing text-color utility before adding exactly one valid color utility; never produce malformed classes such as `text-text-[#HEX]`. For a small label over a translucent dark overlay, use a high-contrast light foreground only if it reaches 4.5:1 on the composited surface; otherwise move the label onto an opaque light chip and use the palette's dark foreground. On a solid bright primary surface, use the palette's dark foreground when that is the passing pair. For text inside a primary button, use `text-primary-foreground`. Do not darken the whole card or alter other text. Preserve the palette and verify the actual pair reaches 4.5:1 (3:1 for large text)."
                                 if finding.get("rule") == "color-contrast" else
                                 "Keep this conditional-state text and its controls out of the initial preview; show them only after the approved trigger. Preserve the interaction in the downstream screen spec."
                                 if finding.get("rule") == "conditional-content-on-first-paint" else
                                 "Remove the dark pill/camera cutout at the top-center of the app canvas; it is simulated device chrome, not safe-area spacing. Keep the approved page title/header visible and reserve the top inset with empty layout space only."
                                 if finding.get("rule") == "fake-device-notch" else
-                                "Keep all text and interactive controls inside their visible content container; "
-                                "only decorative imagery may intentionally crop inside a dedicated background region."
+                                "Keep all text and interactive controls inside their visible content container. "
+                                "If a reported SVG is purely decorative, mark it aria-hidden=\"true\" or role=\"presentation\" "
+                                "so the browser QA check excludes it; keep its crop inside a dedicated background layer behind content. "
+                                "Do not use overflow clipping to hide text, inputs, buttons, or other meaningful content."
                             ) + " Rerender."
                         )
                         for finding in item["qa_errors"]
                     ]
+            for control in preview_controls:
+                if control.get("kind") not in {"button", "link"}:
+                    continue
+                heights = {
+                    item["key"]: next((float(bound["height"]) for bound in item.get("preview_control_bounds", [])
+                                       if bound.get("id") == control["id"]), None)
+                    for item in items
+                }
+                measured = [value for value in heights.values() if value is not None]
+                if len(measured) < 2 or max(measured) - min(measured) <= 8:
+                    continue
+                for key, height in heights.items():
+                    if height is None or height == min(measured):
+                        continue
+                    failed.setdefault(key, []).append(
+                        f"preview-action-geometry: action {control['label']!r} has inconsistent height across style options "
+                        f"({height:.0f}px versus {min(measured):.0f}px); use the same tap-target height and text sizing in every option."
+                    )
             return failed
 
-        async def critique_previews() -> dict[str, list[str]] | None:
+        async def critique_previews() -> tuple[dict[str, list[str]], dict[str, list[str]]] | None:
             usage: dict[str, int] = {}
             try:
+                preview_media_context = [
+                    {
+                        "key": candidate.key,
+                        "slots": [
+                            {
+                                **slot.model_dump(mode="json"),
+                                "resolved_candidate_metadata": next((
+                                    {key: value for key, value in item.items() if key not in {"url", "download_location"}}
+                                    for item in preview.get("media_attribution", [])
+                                    if item.get("slot_id") == slot.id
+                                ), None),
+                            }
+                            for slot in candidate.media_slots
+                        ],
+                    }
+                    for candidate, preview in zip(candidates, previews)
+                ]
                 response = await self._llm_call("generate", trace_name="style_preview.review_candidate",
                     system=self.prompts.render("style-preview-review"),
                     text=("Approved screen data and exact-content contract:\n" + screen_context +
@@ -1711,7 +1915,10 @@ class HtmlDesigner:
                                        "surface_language": item.surface_language, "shape_language": item.shape_language,
                                        "hero_placement": item.hero_placement,
                                        "preview_asset_id": item.preview_asset_id}
-                                      for item in candidates], ensure_ascii=False)),
+                                      for item in candidates], ensure_ascii=False) +
+                          "\n\nStructured control inventory:\n" + preview_control_context +
+                          "\n\nPhoto subject contracts and resolved provider metadata:\n" +
+                          json.dumps(preview_media_context, ensure_ascii=False)),
                     images=([style_reference["image"]] if inherited_candidate and style_reference else []) +
                            [item["rendered_image"] for item in previews if item.get("rendered_image")],
                     usage=usage, model=settings.effective_designer_model,
@@ -1765,7 +1972,7 @@ class HtmlDesigner:
         # Vision-model critiques are useful guidance but are probabilistic; they
         # must never suppress an otherwise renderable gallery after repeating the
         # same subjective observation.
-        max_static_repairs = 3
+        max_static_repairs = 4
         static_findings = static_issues(previews)
         await self._trace_decision(run, "style_preview.static_qa", "browser blocking findings exist", "repair" if static_findings else "pass", {
             "candidate_errors": static_findings,
@@ -1786,7 +1993,8 @@ class HtmlDesigner:
                     candidate,
                     review_feedback=(
                         f"MEASURABLE LAYOUT REPAIR {repair_round + 1}/{max_static_repairs}. Fix each browser QA error below. "
-                        "Keep all approved content and controls visible; do not add unsupported copy. "
+                        "Keep all exact source copy and every preview_screen region/control/action visible; "
+                        "do not add content outside the preview draft. "
                         "For mobile, maintain consistent form-field alignment and touch targets of at least 48 by 48 CSS px.\n"
                         + "\n".join(static_findings[candidate.key])
                     ),
@@ -1816,13 +2024,24 @@ class HtmlDesigner:
 
         # Attempt one focused visual polish pass. Keep the last browser-QA-clean
         # render if the repair fails or introduces a measurable regression.
-        review_issues = await critique_previews()
+        visual_review = await critique_previews()
+        if visual_review is None:
+            raise AppError(
+                "STYLE_PREVIEW_VISUAL_REVIEW_UNAVAILABLE",
+                "Could not verify the style preview gallery",
+                "The gallery was withheld because its photo relevance and visible control design could not be checked.",
+                502,
+                True,
+                action="Retry the style preview.",
+            )
+        review_issues, rejected_media_slots = visual_review
         visual_notes: dict[str, list[str]] = {
             key: list(notes) for key, notes in (review_issues or {}).items() if notes
         }
-        if review_issues:
+        if review_issues or rejected_media_slots:
             await self._trace_decision(run, "style_preview.visual_critique", "review returned candidate issues", "attempt_one_visual_polish_pass", {
                 "review_issues": review_issues,
+                "rejected_media_slots": rejected_media_slots,
             })
             originals = {item["key"]: item for item in previews}
             repair_candidates = [candidate for candidate in candidates if candidate.key in review_issues]
@@ -1831,10 +2050,12 @@ class HtmlDesigner:
                     candidate,
                     review_feedback=(
                         "ONE FOCUSED VISUAL POLISH PASS. Apply these concrete observations where visibly valid. "
+                        "For rejected media slots, remove the photo token and retain the palette-matched fallback. "
                         "Preserve approved content, use a coherent type system, and do not add new copy.\n"
                         + "\n".join(review_issues[candidate.key])
                     ),
                     previous_html=originals[candidate.key]["html"],
+                    rejected_media_slots=set(rejected_media_slots.get(candidate.key, [])),
                 )
                 for candidate in repair_candidates
             ), return_exceptions=True)
@@ -1848,11 +2069,32 @@ class HtmlDesigner:
                 old = next(i for i, item in enumerate(previews) if item["key"] == candidate.key)
                 previews[old] = result
             final_review = await critique_previews()
-            if final_review is not None:
-                visual_notes = {key: list(notes) for key, notes in final_review.items() if notes}
+            if final_review is None:
+                raise AppError(
+                    "STYLE_PREVIEW_VISUAL_REVIEW_UNAVAILABLE",
+                    "Could not verify the repaired style preview gallery",
+                    "The gallery was withheld because the repaired images and controls could not be verified.",
+                    502,
+                    True,
+                    action="Retry the style preview.",
+                )
+            final_issues, final_rejected_media = final_review
+            if final_issues or final_rejected_media:
+                remaining = {"issues": final_issues, "rejected_media_slots": final_rejected_media}
+                await self._trace_decision(run, "style_preview.visual_critique_final", "visual or semantic findings remain after polish", "fail_gallery", remaining)
+                raise AppError(
+                    "STYLE_PREVIEW_VISUAL_QA_FAILED",
+                    "Style preview did not pass visual quality checks",
+                    "The gallery was withheld because one or more visual issues or mismatched photos remained after the repair pass.",
+                    422,
+                    True,
+                    action="Retry the style preview after resolving the listed visual findings.",
+                )
+            visual_notes = {}
         else:
-            await self._trace_decision(run, "style_preview.visual_critique", "no actionable review issues or review unavailable", "keep_browser_qa_clean_previews", {
+            await self._trace_decision(run, "style_preview.visual_critique", "visual review passed all candidates", "keep_verified_previews", {
                 "review_issues": review_issues,
+                "rejected_media_slots": rejected_media_slots,
             })
 
         for item in previews:
@@ -1875,7 +2117,7 @@ class HtmlDesigner:
         # The JPEG is the same rendered image shown in the style picker; the raw
         # HTML/CSS and dimensions are already part of each option payload.
         public_previews = [{key: value for key, value in item.items()
-                            if key not in {"qa_errors", "rendered_image"}}
+                            if key not in {"qa_errors", "rendered_image", "preview_control_bounds"}}
                            for item in previews]
         await self._emit(run, "style.inherited.preview" if inherited_candidate else "style.previews", {
             "screen_id": screen.id, "screen_name": screen.name,
@@ -2276,6 +2518,34 @@ class HtmlDesigner:
         selected_asset_id = str(visual_contract.get("preview_asset_id") or "")
         selected_asset = asset_by_id(selected_asset_id) if selected_asset_id and screen.visual_asset_role != "none" else None
         selected_asset_data = inline_svg(selected_asset) if selected_asset else ""
+        slot_ids = [slot.id for slot in screen.media_slots]
+        slot_media_task = (
+            asyncio.create_task(resolve_media_slots(screen.media_slots, settings.unsplash_access_key))
+            if screen.media_slots and not (current_html and instruction) else None
+        )
+        slot_media: dict[str, dict[str, Any]] = {}
+        media_slot_context = json.dumps([
+            {"id": slot.id, "token": media_slot_token(slot.id), "purpose": slot.purpose,
+             "query": slot.query, "subject_terms": slot.subject_terms,
+             "orientation": slot.orientation, "alt": slot.alt}
+            for slot in screen.media_slots
+        ], ensure_ascii=False)
+
+        async def collect_slot_media() -> dict[str, dict[str, Any]]:
+            nonlocal slot_media
+            if not slot_media_task:
+                return slot_media
+            try:
+                slot_media = await asyncio.wait_for(
+                    asyncio.shield(slot_media_task), timeout=MEDIA_RESOLUTION_BUDGET_SECONDS + 0.25
+                )
+            except TimeoutError:
+                logger.info("Feature image lookup exceeded builder overlap window: screen=%s slots=%d",
+                            screen.id, len(slot_ids))
+            except Exception as error:  # noqa: BLE001 - image lookup must not fail screen generation.
+                logger.warning("Feature image lookup failed: screen=%s error=%s", screen.id, error)
+            return slot_media
+
         style_asset = (
             f"Selected local illustration: {selected_asset['title']} ({selected_asset['style']}). "
             f"Role for this screen: {screen.visual_asset_role}. Use it only as a separate decorative "
@@ -2285,6 +2555,14 @@ class HtmlDesigner:
             f"Selected local illustration role for this screen: {screen.visual_asset_role}. "
             "Do not introduce an unrelated stock photo or substitute an illustration for the logo."
         )
+        if media_slot_context != "[]":
+            style_asset += (
+                "\nUse only the following contract-declared image slot tokens, and only in their matching semantic placement. "
+                "Treat each slot's subject_terms as a hard requirement for the visible photo. "
+                "Image lookup runs in parallel and is best-effort; an unresolved token becomes a transparent pixel, "
+                "so keep a palette-matched CSS/inline-SVG fallback visible behind every image. "
+                "Do not invent URLs. Keep slot geometry stable with aspect-ratio and object-cover. Contract: " + media_slot_context
+            )
         reference_instruction = self._style_reference_instruction(style_reference)
         targeted_edit = bool(current_html and instruction)
         slim_targeted_edit = targeted_edit and settings.designer_targeted_edit_slim_prompt
@@ -2299,6 +2577,7 @@ class HtmlDesigner:
             )
             system = self.prompts.render(
                 "builder", width=width,
+                content_scope_override="",
                 direction="Preserve the existing screen's visual design system, layout, and unrelated sections. Apply only minimal exact SEARCH/REPLACE patches without violating BA Package rules.",
                 design_system="",
                 skill="TARGETED HTML EDIT MODE: Output exact, minimal SEARCH/REPLACE blocks only. Preserve required BA Package fields, actions, and valid data-goto targets.",
@@ -2313,6 +2592,7 @@ class HtmlDesigner:
             ba_guard_snippet = "{}"
             system = self.prompts.render(
                 "builder", width=width,
+                content_scope_override="",
                 direction=self._direction_text(spec, approved_screen, visual_contract) + reference_instruction,
                 design_system=self._design_text(design, query), skill=knowledge.frontend_design_skill(),
                 design_rules=knowledge.ui_ux_design_rules(), style_asset=style_asset,
@@ -2327,6 +2607,8 @@ class HtmlDesigner:
             html = _apply_project_wiki_backdrop(html, style_reference)
             if selected_asset_data:
                 html = html.replace("__DESIGNER_SELECTED_STYLE_ASSET__", selected_asset_data)
+            resolved_media = await collect_slot_media()
+            html = inject_media_slots(html, resolved_media, slot_ids)
             # Keep drafts local until deterministic and scope/style review pass.
             # A blocked build must never leave an unapproved screen on the canvas.
             return html

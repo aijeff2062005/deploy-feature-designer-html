@@ -1,7 +1,7 @@
 // Layout lint on the rendered DOM. Evaluated by Playwright after runtime.js:
 //   await page.evaluate(LINT_JS, {mobile, axe})  ->  {findings, text, height}
 // Accessibility and contrast come from axe-core; the geometry rules are ours.
-async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, requiredTexts = [], forbiddenTexts = [] }) => {
+async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, requiredTexts = [], requiredControls = [], forbiddenTexts = [] }) => {
   const findings = [];
   const MAX = 5;
   const visibleBounds = (el) => {
@@ -91,6 +91,72 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
       severity: "error", rule: "required-content", count: missingCopy.length, elements: [],
       message: `Approved UI text is missing: ${missingCopy.join("; ")}. Preserve all confirmed labels and actions.`,
     });
+  }
+
+  const controlElementMatches = (element, kind) => {
+    if (!element) return false;
+    const tag = element.tagName.toLowerCase();
+    const role = (element.getAttribute("role") || "").toLowerCase();
+    const type = (element.getAttribute("type") || "").toLowerCase();
+    if (kind === "button") return tag === "button" || role === "button";
+    if (kind === "link") return tag === "a" || role === "link";
+    if (kind === "text") return tag === "textarea" || (tag === "input" && ["", "text", "email", "search", "url", "tel"].includes(type));
+    if (kind === "select") return tag === "select" || role === "combobox";
+    if (kind === "quantity") return tag === "input" && ["number", "range"].includes(type);
+    if (kind === "toggle") return role === "switch" ||
+      ((tag === "button" || role === "button") && element.hasAttribute("aria-pressed")) ||
+      (tag === "input" && ["checkbox", "radio"].includes(type));
+    if (kind === "choice") return tag === "fieldset" || tag === "select" ||
+      ["group", "radiogroup", "listbox", "tablist", "navigation"].includes(role) ||
+      ["button", "radio", "checkbox"].includes(role) || ["button", "radio", "checkbox"].includes(type);
+    return true;
+  };
+  const controlLabel = (element) => [
+    element.getAttribute("aria-label"),
+    element.labels ? [...element.labels].map((label) => label.innerText).join(" ") : "",
+    element.getAttribute("aria-labelledby") ? element.ownerDocument.getElementById(element.getAttribute("aria-labelledby"))?.innerText : "",
+    element.innerText,
+    element.getAttribute("placeholder"),
+    element.value,
+  ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  for (const expected of requiredControls) {
+    const id = String(expected.id || "");
+    const matches = [...document.querySelectorAll("[data-preview-control-id]")]
+      .filter((element) => element.getAttribute("data-preview-control-id") === id);
+    if (!id || matches.length !== 1) {
+      findings.push({
+        severity: "error", rule: "preview-control-contract", count: 1, elements: matches.slice(0, MAX).map(short),
+        message: `Preview control ${id || "(missing id)"} occurs ${matches.length} times; expected exactly once.`,
+      });
+      continue;
+    }
+    const element = matches[0];
+    const label = normalizeCopy(controlLabel(element));
+    const expectedLabel = normalizeCopy(expected.label || "");
+    const contractOk = controlElementMatches(element, String(expected.kind || "other"));
+    const nameOk = expectedLabel && label.includes(expectedLabel);
+    if (!contractOk || !nameOk) {
+      findings.push({
+        severity: "error", rule: "preview-control-contract", count: 1, elements: [short(element)],
+        message: `Preview control ${id} must be a visible ${expected.kind || "interactive"} named ${expected.label || "with its approved label"}.`,
+      });
+      continue;
+    }
+    const textRange = document.createRange();
+    textRange.selectNodeContents(element);
+    const hasVisibleText = [...textRange.getClientRects()].some((rect) => rect.width >= 8 && rect.height >= 8);
+    const hasVisiblePayload = hasVisibleText ||
+      [...element.querySelectorAll("svg,img,[data-lucide]")].some((graphic) => {
+        const rect = graphic.getBoundingClientRect();
+        const style = getComputedStyle(graphic);
+        const hasImage = graphic.matches("img") && graphic.complete && graphic.naturalWidth > 0;
+        const hasVector = graphic.matches("svg") && Boolean(graphic.querySelector("path,line,polyline,polygon,circle,ellipse,rect"));
+        return rect.width >= 8 && rect.height >= 8 && style.visibility !== "hidden" && Number(style.opacity) > 0 &&
+          (hasImage || hasVector);
+      });
+    if (["button", "link"].includes(String(expected.kind || "")) && !hasVisiblePayload) {
+      add("error", "preview-empty-control", "A preview action has no visible text or icon.", [element]);
+    }
   }
   // Match whole text tokens/phrases. A plain substring check incorrectly
   // treats the reward label "+100 Xu" as the unavailable-balance state "0 Xu".
@@ -254,8 +320,11 @@ async ({ mobile, axe, strictTouchTargets = false, strictVisualQuality = false, r
       backgroundArt.length ? [] : [document.body]);
   }
 
-  const broken = [...document.images].filter((img) => img.complete && img.naturalWidth === 0);
-  add("error", "broken-image", "Image failed to load.", broken);
+  // An image that is still pending after the renderer's bounded network wait is
+  // just as unusable in a captured preview as one that finished with an error.
+  // Do not gate on `complete`: browsers leave it false for stalled requests.
+  const broken = [...document.images].filter((img) => img.naturalWidth === 0);
+  add("error", "broken-image", "Image failed to load or remained unavailable after the render wait.", broken);
 
   // Two independent controls must not occupy the same tap area. Ignore nested
   // descendants such as an icon or label inside its owning button.

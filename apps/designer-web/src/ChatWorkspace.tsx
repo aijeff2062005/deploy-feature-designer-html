@@ -83,7 +83,7 @@ interface StylePreviewOption {
 
 function previewDocument(option: StylePreviewOption): string | undefined {
     if (!option.html || !option.compiled_css) return undefined;
-    const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+    const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
     const css = option.compiled_css.replace(/<\/style/gi, "<\\/style");
     return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${css}</style></head><body>${option.html}</body></html>`;
 }

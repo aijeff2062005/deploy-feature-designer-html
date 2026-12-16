@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from enum import StrEnum
+import re
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -112,6 +113,39 @@ class ScreenBrief(BaseModel):
         return self
 
 
+class MediaSlot(BaseModel):
+    """A semantic, optional photo slot declared by a screen or style contract."""
+
+    id: str = Field(min_length=1, max_length=64)
+    purpose: str = Field(default="", max_length=240)
+    query: str = Field(default="", max_length=240)
+    subject_terms: list[str] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Exact subject/category terms that must describe the visible photo; equivalent terms are alternatives.",
+    )
+    orientation: Literal["landscape", "portrait", "squarish"] = "landscape"
+    alt: str = Field(default="", max_length=240)
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value: str) -> str:
+        value = re.sub(r"[^a-z0-9_-]+", "-", value.strip().lower()).strip("-_")
+        if not value:
+            raise ValueError("Media slot id must contain letters or numbers")
+        return value
+
+    @field_validator("query")
+    @classmethod
+    def normalize_query(cls, value: str) -> str:
+        return " ".join(value.split())
+
+    @field_validator("subject_terms")
+    @classmethod
+    def normalize_subject_terms(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(" ".join(term.split()) for term in value if term and term.strip()))
+
+
 class StyleCandidate(BaseModel):
     key: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=120)
@@ -120,6 +154,7 @@ class StyleCandidate(BaseModel):
     recommended: bool = False
     # Optional project-matched decorative illustration selected from the local catalog.
     preview_asset_id: str = Field(default="", max_length=120)
+    media_slots: list[MediaSlot] = Field(default_factory=list, max_length=4)
     # A reproducible design contract, shared by the preview, UI spec, builder and reviewer.
     palette: dict[str, str] = Field(default_factory=dict)
     heading_font: str = ""
