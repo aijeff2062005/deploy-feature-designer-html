@@ -25,9 +25,76 @@ from utils import logging
 
 logger = logging()
 
+FD_SCREEN_SPECS_FLAG_ID = "FD-F7"
+FD_SCREEN_SPECS_FLAG_LABEL = "Danh sách màn hình & điều hướng (Screen Specs)"
+
+
+def validate_screen_specs_contract(raw_specs: Any) -> tuple[str, str]:
+    """Validate feature_definition.screen_specs against Designer's navigation contract.
+
+    Returns ``(status, detail)`` where ``status`` is one of ``PASS``,
+    ``MISSING_VALUE``, or ``FAIL``.
+    """
+    if not isinstance(raw_specs, list) or not raw_specs:
+        return (
+            MISSING_VALUE,
+            "Chưa khai báo danh sách màn hình (screen_specs) cho Designer. "
+            "Cần ít nhất 1 màn hình kèm mã screen_id và danh sách điều hướng (navigation).",
+        )
+    if any(not isinstance(item, dict) for item in raw_specs):
+        return (
+            FAIL,
+            "Mỗi mục trong screen_specs phải là một đối tượng hợp lệ gồm screen_id và navigation.",
+        )
+
+    screen_ids: set[str] = set()
+    missing_id_indexes: list[str] = []
+    for idx, item in enumerate(raw_specs, start=1):
+        sid = str(item.get("screen_id") or item.get("id") or "").strip()
+        if not sid:
+            missing_id_indexes.append(f"#{idx}")
+        else:
+            screen_ids.add(sid)
+    if missing_id_indexes:
+        return (
+            FAIL,
+            "Các màn hình trong screen_specs thiếu mã screen_id: "
+            + ", ".join(missing_id_indexes)
+            + ".",
+        )
+
+    unreviewed = [
+        str(item.get("screen_id") or item.get("id") or item.get("name") or "unnamed")
+        for item in raw_specs
+        if not isinstance(item.get("navigation"), list)
+    ]
+    if unreviewed:
+        return (
+            FAIL,
+            "Chưa rà soát điều hướng (navigation) cho các màn hình: "
+            + ", ".join(unreviewed)
+            + " (dùng [] nếu màn hình không có điều hướng nội bộ).",
+        )
+
+    invalid_targets = [
+        f"{item.get('screen_id') or item.get('id')} → {target}"
+        for item in raw_specs
+        for target in item.get("navigation", [])
+        if str(target).strip() not in screen_ids
+    ]
+    if invalid_targets:
+        return (
+            FAIL,
+            "Đích điều hướng trong screen_specs không khớp screen_id nào của feature: "
+            + ", ".join(invalid_targets)
+            + ".",
+        )
+
+    return PASS, ""
+
 
 def check_fd_flags_logic(ctx) -> dict[str, Any]:
-    """Evaluate 6 completion flags for Feature Definition artifacts."""
+    """Evaluate 7 completion flags for Feature Definition artifacts."""
     fd = ctx.state.get("artifacts", {}).get("feature_definition", {})
     logger.info(f"check_fd_flags_logic: [ARTIFACT STATE] FD Artifact = {fd}")
 
@@ -211,6 +278,16 @@ def check_fd_flags_logic(ctx) -> dict[str, Any]:
         )
     else:
         flags["FD-F6"] = _flag(6, "Liên kết giữa các feature", PASS)
+
+    # P7: FD-F7 Screen Specs & in-feature navigation contract — logic blocker flag
+    specs_status, specs_detail = validate_screen_specs_contract(fd.get("screen_specs"))
+    flags[FD_SCREEN_SPECS_FLAG_ID] = _flag(
+        7,
+        FD_SCREEN_SPECS_FLAG_LABEL,
+        specs_status,
+        specs_detail,
+    )
+
     all_flags = dict(ctx.state.get("flags", {}))
     all_flags["fd"] = flags
     ctx.state["flags"] = all_flags

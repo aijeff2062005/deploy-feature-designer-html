@@ -839,7 +839,7 @@ def test_router_redirects_explicit_cross_section_fix_comment() -> None:
                 SECTION_USE_CASES: "in_progress",
             },
             "flags": {
-                "fd": {"FD-F1": {"status": "PASS"}, "FD-F2": {"status": "PASS"}, "FD-F3": {"status": "PASS"}, "FD-F5": {"status": "PASS"}, "FD-F6": {"status": "PASS"}},
+                "fd": {"FD-F1": {"status": "PASS"}, "FD-F2": {"status": "PASS"}, "FD-F3": {"status": "PASS"}, "FD-F5": {"status": "PASS"}, "FD-F6": {"status": "PASS"}, "FD-F7": {"status": "PASS"}},
                 "br": {"BR-F1": {"status": "PASS"}, "BR-F3": {"status": "PASS"}, "BR-F4": {"status": "PASS"}},
                 "wf": {"WF-F1": {"status": "PASS"}, "WF-F2": {"status": "PASS"}, "WF-F4": {"status": "PASS"}, "WF-F5": {"status": "PASS"}, "WF-F6": {"status": "PASS"}, "WF-F7": {"status": "PASS"}},
             },
@@ -1294,6 +1294,7 @@ def test_loop_guard_detects_loop_reconciles_stale_flags_and_isolates_history() -
                 "FD-F3": {"status": "PASS"},
                 "FD-F5": {"status": "PASS", "_hash": content_hash({"in": fd["scope_in"], "out": fd["scope_out"]})},
                 "FD-F6": {"status": "PASS"},
+                "FD-F7": {"status": "PASS"},
             },
             "br": {
                 "BR-F1": {"status": "PASS"},
@@ -1661,3 +1662,278 @@ def test_mark_completed_section_questions_optional() -> None:
     marked_closing = mark_completed_section_questions_optional(closing_msg, section_completed=True)
     assert "**(Optional) Bạn có muốn điều chỉnh thêm gì không?**" in marked_closing
     assert '"question":"Lưu bản cập nhật?"' in marked_closing
+
+
+def test_internal_start_validation_and_prompts_for_all_tier1_sections() -> None:
+    import pytest
+    from fastapi import HTTPException
+    from agents.ba_agent.constants import (
+        INTERNAL_START_TOKEN,
+        SECTION_BUSINESS_RULES,
+        SECTION_FEATURE_DEFINITION,
+        SECTION_OPEN_QUESTIONS,
+        SECTION_USE_CASES,
+        SECTION_WORKFLOW,
+        TIER1_SECTIONS,
+    )
+    from managers.service.api import (
+        INTERNAL_START_PROMPTS,
+        _internal_start_message,
+        _validate_chat_input,
+    )
+    from managers.service.schema import AgentChatRequest, TicketType
+
+    prompts = set()
+    for section in TIER1_SECTIONS:
+        req = AgentChatRequest(
+            user_id="user-1",
+            ticket_type=TicketType.NEW_FEATURE,
+            user_message=INTERNAL_START_TOKEN,
+            active_section=section,
+            internal_start=True,
+        )
+        _validate_chat_input("session-1", req)
+        msg = _internal_start_message(section)
+        assert msg.startswith(f"{INTERNAL_START_TOKEN}\n")
+        prompt_body = msg.split("\n", 1)[1]
+        assert prompt_body == INTERNAL_START_PROMPTS[section]
+        prompts.add(prompt_body)
+
+    assert len(prompts) == 4
+    assert "Feature Definition" in INTERNAL_START_PROMPTS[SECTION_FEATURE_DEFINITION]
+    assert "Business Rules" in INTERNAL_START_PROMPTS[SECTION_BUSINESS_RULES]
+    assert "Workflow" in INTERNAL_START_PROMPTS[SECTION_WORKFLOW]
+    assert "User Stories" in INTERNAL_START_PROMPTS[SECTION_USE_CASES]
+
+    req_oq = AgentChatRequest(
+        user_id="user-1",
+        ticket_type=TicketType.NEW_FEATURE,
+        user_message=INTERNAL_START_TOKEN,
+        active_section=SECTION_OPEN_QUESTIONS,
+        internal_start=True,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        _validate_chat_input("session-1", req_oq)
+    assert exc_info.value.status_code == 400
+
+
+def test_internal_start_skips_auto_extraction_for_br_wf_and_uc() -> None:
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.ba_agent.constants import INTERNAL_START_TOKEN
+    from agents.sub_graph.business_rules.nodes.extractor.callback import (
+        br_extractor_inject_callback,
+    )
+    from agents.sub_graph.use_cases.agent import uc_extractor_inject
+    from agents.sub_graph.workflow.agent import wf_extractor_inject
+
+    msg = f"{INTERNAL_START_TOKEN}\nPropose initial draft."
+    ctx = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {"goal": "G", "actors": ["A", "B"], "scope_in": ["S1"]},
+                "business_rules": [],
+                "workflow": {},
+                "use_cases": [],
+            },
+            "flags": {},
+            "active_user_story_id": None,
+        },
+        user_content=types.Content(role="user", parts=[types.Part(text=msg)]),
+    )
+    req = SimpleNamespace(
+        contents=[types.Content(role="user", parts=[types.Part(text=msg)])],
+        config=types.GenerateContentConfig(),
+    )
+
+    br_resp = asyncio.run(br_extractor_inject_callback(ctx, req))
+    assert br_resp is not None
+    assert not json.loads(br_resp.content.parts[0].text)["business_rules"]
+
+    wf_resp = asyncio.run(wf_extractor_inject(ctx, req))
+    assert wf_resp is not None
+    wf_payload = json.loads(wf_resp.content.parts[0].text)
+    assert not wf_payload.get("workflow_md_content")
+
+    uc_resp = asyncio.run(uc_extractor_inject(ctx, req))
+    assert uc_resp is not None
+    assert not json.loads(uc_resp.content.parts[0].text)["use_cases"]
+
+
+def test_build_section_guidance_block_splits_required_and_optional_warnings() -> None:
+    from agents.sub_graph.shared.choices_prompt import build_section_guidance_block
+
+    completed_state = {
+        "sections_status": {"business_rules": "completed"},
+        "last_validation": {"status": "passed"},
+    }
+    warning_only_checklist = [
+        {"priority": 1, "field": "source", "required": False, "message": "Nên ghi nguồn."}
+    ]
+    completed_block = build_section_guidance_block(
+        completed_state, "business_rules", warning_only_checklist
+    )
+    assert "status: completed | required_open: 0 | optional_warnings: 1" in completed_block
+    assert "KHÔNG hỏi lại xác nhận lưu" in completed_block
+    assert "(Optional)" in completed_block
+    assert "SEC-07" in completed_block
+
+    in_progress_state = {"sections_status": {"workflow": "in_progress"}}
+    required_checklist = [
+        {"priority": 1, "flag_id": "WF-F2", "required": True, "message": "Thiếu bước."},
+        {"priority": 2, "flag_id": "WF-F3", "required": False, "message": "Thiếu exception."},
+    ]
+    in_progress_block = build_section_guidance_block(
+        in_progress_state, "workflow", required_checklist
+    )
+    assert "status: in_progress | required_open: 1 | optional_warnings: 1" in in_progress_block
+    assert "required=true" in in_progress_block
+
+
+def test_sanitize_multiple_choice_blocks_and_vague_options() -> None:
+    from agents.sub_graph.shared.choices_prompt import sanitize_agent_choice_cards
+
+    two_blocks = (
+        "Chốt quy tắc và nhắc nhẹ.\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"business_rules","question":"Chọn ngưỡng OTP?","multi":false,"options":[{"label":"Tối đa 3 lần sai","value":"Khóa sau 3 lần nhập sai OTP."},{"label":"Tối đa 5 lần sai","value":"Khóa sau 5 lần nhập sai OTP."}]} -->\n\n'
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"business_rules","question":"Chốt OQ-001?","multi":false,"options":[{"label":"Phương án A: Async","value":"Chốt OQ-001 async"},{"label":"Phương án B: Sync","value":"Chốt OQ-001 sync"}]} -->'
+    )
+    sanitized = sanitize_agent_choice_cards(two_blocks, active_section="business_rules")
+    assert "Chọn ngưỡng OTP?" in sanitized
+    assert "Chốt OQ-001?" not in sanitized
+
+    bare_generic = (
+        "Chọn đi?\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"clarify_field","section":"business_rules","question":"Áp dụng quy tắc mới?","multi":false,"options":[{"label":"Có","value":"Có"},{"label":"Không","value":"Không"}]} -->'
+    )
+    assert "AGENT_CHOICES_JSON" not in sanitize_agent_choice_cards(
+        bare_generic, active_section="business_rules"
+    )
+
+
+def test_redundant_save_variants_and_cross_section_comparison_guard() -> None:
+    import json
+    from agents.sub_graph.shared.choices_prompt import (
+        ensure_confirmation_choice_card,
+        sanitize_agent_choice_cards,
+    )
+
+    for variant in (
+        "Bạn có muốn tôi lưu vào artifact không?",
+        "Xác nhận ghi nhận bản hiện tại vào hệ thống chứ?",
+    ):
+        assert "AGENT_CHOICES_JSON" not in ensure_confirmation_choice_card(
+            variant, active_section="feature_definition", section_completed=True
+        )
+        tagged = (
+            f"{variant}\n\n"
+            f'<!-- AGENT_CHOICES_JSON:{{"kind":"confirm_update","section":"feature_definition","question":"{variant}","multi":false,"options":[{{"label":"Đồng ý: Lưu","value":"Lưu"}},{{"label":"Chưa","value":"Chưa"}}]}} -->'
+        )
+        assert "AGENT_CHOICES_JSON" not in sanitize_agent_choice_cards(
+            tagged, active_section="feature_definition", section_completed=True
+        )
+
+    comparison_msg = "Bạn có muốn tôi sửa bước 2 cho khớp với Actor ở Feature Definition không?"
+    out_comp = ensure_confirmation_choice_card(
+        comparison_msg, active_section="workflow", section_completed=False
+    )
+    payload_comp = json.loads(
+        out_comp.split("<!-- AGENT_CHOICES_JSON:", 1)[1].rsplit("-->", 1)[0]
+    )
+    assert "target_section" not in payload_comp["options"][0]
+    assert "Không, để tôi tự chỉnh sửa" in payload_comp["options"][1]["value"]
+
+
+def test_structured_choice_skips_llm_on_completed_open_invitation(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    import litellm
+    from agents.sub_graph.shared.choices_prompt import ensure_structured_choice_card
+
+    calls = {"count": 0}
+
+    async def _fail_if_called(**kwargs):
+        calls["count"] += 1
+        return SimpleNamespace(choices=[])
+
+    monkeypatch.setattr(litellm, "acompletion", _fail_if_called)
+
+    open_inv = (
+        "Đã hoàn tất Business Rules.\n\n"
+        "Bạn có muốn điều chỉnh thêm quy tắc nào trước khi chuyển tiếp không?"
+    )
+    out = asyncio.run(
+        ensure_structured_choice_card(
+            open_inv, active_section="business_rules", section_completed=True
+        )
+    )
+    assert out == open_inv
+    assert calls["count"] == 0
+
+
+def test_mark_completed_section_questions_optional_partial_and_multi_line() -> None:
+    from agents.sub_graph.shared.choices_prompt import mark_completed_section_questions_optional
+
+    partial_msg = (
+        "Các mục chính đã lưu tự động (phần dưới đây là optional).\n"
+        "1. (Optional) Câu 1 đã đánh dấu?\n"
+        "2. Câu 2 chưa đánh dấu?"
+    )
+    out_partial = mark_completed_section_questions_optional(
+        partial_msg, section_completed=True
+    )
+    assert "2. (Optional) Câu 2 chưa đánh dấu?" in out_partial
+
+    two_prose_questions = (
+        "Đã hoàn thành.\n"
+        "Bạn có muốn thêm ngoại lệ nào khác không?\n"
+        "**Bạn có muốn điều chỉnh bước kiểm tra cuối không?**"
+    )
+    out_two = mark_completed_section_questions_optional(
+        two_prose_questions, section_completed=True
+    )
+    assert "(Optional) Bạn có muốn thêm ngoại lệ nào khác không?" in out_two
+    assert "**(Optional) Bạn có muốn điều chỉnh bước kiểm tra cuối không?**" in out_two
+
+
+def test_wf_change_review_after_marks_optional_when_completed(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import types
+    from agents.sub_graph.workflow import agent as wf_agent
+
+    monkeypatch.setenv("BA_ENABLE_STRUCTURED_CHOICE_FALLBACK", "false")
+
+    ctx = SimpleNamespace(
+        state={
+            "current_turn": 3,
+            "sections_status": {"workflow": "completed"},
+            "last_validation": {"status": "passed"},
+            "_ba_change_review": {
+                "edited_section": "workflow",
+                "turn": 3,
+                "failed_checks": [],
+            },
+            "flags": {"wf": {"WF-F7": {"status": "PASS"}}},
+        }
+    )
+    resp = SimpleNamespace(
+        content=types.Content(
+            role="model",
+            parts=[
+                types.Part(
+                    text=(
+                        "Đã cập nhật Workflow.\n\n"
+                        "Bạn có muốn bổ sung thêm luồng ngoại lệ nào không?\n\n"
+                        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"workflow","question":"Bạn có muốn tôi lưu bản Workflow này vào hệ thống không?","multi":false,"options":[{"label":"Đồng ý: Lưu ngay","value":"Lưu ngay"},{"label":"Chưa","value":"Chưa"}]} -->'
+                    )
+                )
+            ],
+        )
+    )
+    asyncio.run(wf_agent.wf_change_review_after(ctx, resp))
+    out = resp.content.parts[0].text
+    assert "AGENT_CHOICES_JSON" not in out
+    assert "(Optional) Bạn có muốn bổ sung thêm luồng ngoại lệ nào không?" in out

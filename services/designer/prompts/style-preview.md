@@ -37,6 +37,10 @@ ASSIGNED LOCAL ILLUSTRATION (may be empty)
 - When an illustration is assigned, include it as an `<img>` and set `src="__DESIGNER_PREVIEW_ASSET__"`. The renderer replaces this exact token with the local SVG. Use the complete illustration as a substantial decorative background/scene layer in a dedicated hero or screen-background region, behind or beside content with a readable surface/gradient overlay as needed. Preserve aspect ratio and set `alt=""`. Never crop, shrink, or repurpose it as the logo, app icon, small badge, avatar, or header ornament. Keep the actual wordmark separate. Do not draw a duplicate illustration or add user-facing labels for the asset.
 - When no illustration is assigned, use an original inline SVG/CSS motif only if it fits the product and direction.
 
+ASSIGNED BRAND LOGO (may be empty)
+{{assigned_brand_logo}}
+- When a brand logo is assigned, you MUST render it prominently in the header/brand region as an `<img src="__DESIGNER_BRAND_LOGO__" alt="{{product}} logo" class="h-9 max-w-[160px] w-auto object-contain" />` (or a similar balanced compact size suited to the header). The backend replaces `__DESIGNER_BRAND_LOGO__` with the confirmed logo image. Do not invent a second competing logo or replace it with an icon.
+
 VISUAL REVIEW NOTES (empty on the first draft)
 {{review_feedback}}
 

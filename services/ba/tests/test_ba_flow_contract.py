@@ -49,6 +49,8 @@ def _fd_complete_flags() -> dict:
         "FD-F3": {"status": "PASS"},
         "FD-F4": {"status": "WARNING"},
         "FD-F5": {"status": "PASS"},
+        "FD-F6": {"status": "PASS"},
+        "FD-F7": {"status": "PASS"},
     }
 
 

@@ -13,6 +13,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.adk.workflow import Workflow
 from google.genai import types
 
+from agents.ba_agent.constants import INTERNAL_START_TOKEN
 from agents.sub_graph.shared.constants import PENDING_SEMANTIC
 from agents.sub_graph.shared.context_trim import (
     empty_extractor_response,
@@ -22,6 +23,7 @@ from agents.sub_graph.shared.context_trim import (
 from agents.sub_graph.shared.discussion_tools import discussion_tools
 from agents.sub_graph.shared.choices_prompt import (
     USER_CHOICES_INSTRUCTION,
+    build_section_guidance_block,
     ensure_choice_card_after_model,
 )
 from agents.sub_graph.shared.semantic_flags import (
@@ -72,6 +74,8 @@ async def uc_extractor_inject(
     callback_context: CallbackContext, llm_request: LlmRequest
 ) -> LlmResponse | None:
     user_text = extract_latest_user_text(callback_context, llm_request)
+    if user_text.lstrip().startswith(INTERNAL_START_TOKEN):
+        return empty_extractor_response(UseCasesData().model_dump_json())
     if should_skip_extractor_for_question(user_text):
         return empty_extractor_response(UseCasesData().model_dump_json())
     cases = callback_context.state.get("artifacts", {}).get("use_cases", [])
@@ -222,7 +226,8 @@ async def uc_discussion_inject(
         f"=== USER STORIES (use_cases) ===\n{json.dumps(cases, ensure_ascii=False, indent=2)}\n\n"
         f"=== ACTIVE USER STORY ===\n{json.dumps({'id': active, 'complete': is_user_story_row_complete(active_row), 'row': active_row}, ensure_ascii=False, indent=2)}\n\n"
         f"=== CHECKLIST ===\n{json.dumps(checklist, ensure_ascii=False, indent=2)}\n\n"
-        f"=== OPEN QUESTIONS ===\n{json.dumps(callback_context.state.get('open_questions', []), ensure_ascii=False)}\n\n"
+        f"{build_section_guidance_block(callback_context.state, 'use_cases', checklist)}\n\n"
+        f"=== OPEN QUESTIONS (tham khảo — chốt ở SEC-07, KHÔNG tạo Choice Card) ===\n{json.dumps(callback_context.state.get('open_questions', []), ensure_ascii=False)}\n\n"
         f"=== ASSUMPTIONS ===\n{json.dumps(callback_context.state.get('assumptions', []), ensure_ascii=False)}"
         f"{completion_note}",
     )
@@ -286,7 +291,7 @@ async def uc_discussion_after(
         sections_status = state.get("sections_status") or {}
         has_open_uc_issue = any(
             str((info or {}).get("status") or "").upper()
-            in {"FAIL", "MISSING_VALUE", "NOT_YET_REASONABLE", "PENDING_SEMANTIC", "WARNING"}
+            in {"FAIL", "MISSING_VALUE", "NOT_YET_REASONABLE", "PENDING_SEMANTIC"}
             for info in uc_flags.values()
             if isinstance(info, dict)
         )

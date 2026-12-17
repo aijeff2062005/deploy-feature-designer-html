@@ -16,7 +16,10 @@ from agents.sub_graph.feature_definition.constants import (
     PENDING_SEMANTIC,
 )
 from callbacks.inject_context import insert_context
-from agents.sub_graph.shared.choices_prompt import ensure_choice_card_after_model
+from agents.sub_graph.shared.choices_prompt import (
+    build_section_guidance_block,
+    ensure_choice_card_after_model,
+)
 from agents.sub_graph.shared.context_trim import trim_workflow
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from agents.sub_graph.shared.project_context import fd_context_prompt
@@ -61,6 +64,12 @@ PRIORITY_RULES = (
         "continuity",
         True,
         "Cần xác nhận feature tiếp nối, trạng thái bàn giao và phạm vi được chuyển tiếp.",
+    ),
+    (
+        "FD-F7",
+        "screen_specs",
+        True,
+        "Cần khai báo đầy đủ danh sách màn hình (screen_specs) và rà soát điều hướng (navigation) giữa các màn hình trong feature trước khi sang bước tiếp theo.",
     ),
 )
 
@@ -123,7 +132,8 @@ async def fd_discussion_inject_callback(
         fd_context_prompt(state.get("project_context")),
         f"=== CURRENT ARTIFACT DATA ===\n{json.dumps(current_artifact_data, ensure_ascii=False, indent=2)}",
         f"=== CHECKLIST ===\n{json.dumps(checklist, ensure_ascii=False, indent=2)}",
-        f"=== OPEN QUESTIONS ===\n{json.dumps(oqs, ensure_ascii=False, indent=2)}",
+        build_section_guidance_block(state, "feature_definition", checklist),
+        f"=== OPEN QUESTIONS (tham khảo — chốt ở SEC-07, KHÔNG tạo Choice Card) ===\n{json.dumps(oqs, ensure_ascii=False, indent=2)}",
         f"=== ASSUMPTIONS ===\n{json.dumps(asms, ensure_ascii=False, indent=2)}",
         f"=== OQ ARTIFACT SYNC RESULT ===\n{json.dumps(state.get('_oq_sync_result') or {}, ensure_ascii=False, indent=2)}",
     ]

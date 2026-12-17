@@ -1326,6 +1326,36 @@ type Guide =
   | { kind: "finished"; journey: Journey }
   | { kind: "locked"; step: JourneyStep };
 
+const BA_SCREEN_ERROR_PREFIX = "BA_SCREEN_";
+
+interface ParsedHandoffError {
+  code?: string;
+  title: string;
+  detail?: string;
+  action?: string;
+}
+
+function parseHandoffError(raw: string): ParsedHandoffError {
+  const jsonStart = raw.indexOf("{");
+  const jsonEnd = raw.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>;
+      if (typeof parsed.title === "string" && parsed.title.trim()) {
+        return {
+          code: typeof parsed.code === "string" ? parsed.code : undefined,
+          title: parsed.title,
+          detail: typeof parsed.detail === "string" ? parsed.detail : undefined,
+          action: typeof parsed.action === "string" ? parsed.action : undefined,
+        };
+      }
+    } catch {
+      /* fall through to raw message */
+    }
+  }
+  return { title: raw };
+}
+
 function JourneyPage({
   projectId,
   featureId,
@@ -1338,6 +1368,7 @@ function JourneyPage({
   const { projects } = useContext(Shell);
   const [journey, setJourney] = useState<Journey | null>(null);
   const [error, setError] = useState("");
+  const [handoffError, setHandoffError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [guide, setGuide] = useState<Guide | null>(null);
   const [handingOff, setHandingOff] = useState(false);
@@ -1406,13 +1437,14 @@ function JourneyPage({
 
   const startDesign = async () => {
     setHandingOff(true);
+    setHandoffError(null);
     try {
       if (!previous.current?.designer.session_id) await api.handoff(featureId);
       await load();
       setSelected("design_scope");
       setGuide(null);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setHandoffError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setHandingOff(false);
     }
@@ -1530,10 +1562,12 @@ function JourneyPage({
         <GuideDialog
           guide={guide}
           busy={handingOff}
+          handoffError={handoffError}
           onClose={() => {
             if (guide.kind === "welcome") {
               try { localStorage.setItem(seenKey, "1"); } catch { /* ignore */ }
             }
+            setHandoffError(null);
             setGuide(null);
           }}
           onGo={(key) => {
@@ -1541,6 +1575,7 @@ function JourneyPage({
               try { localStorage.setItem(seenKey, "1"); } catch { /* ignore */ }
             }
             const target = journey.steps.find((s) => s.key === key);
+            setHandoffError(null);
             setGuide(null);
             if (target) choose(target);
           }}
@@ -1554,12 +1589,14 @@ function JourneyPage({
 function GuideDialog({
   guide,
   busy,
+  handoffError,
   onClose,
   onGo,
   onStartDesign,
 }: {
   guide: Guide;
   busy: boolean;
+  handoffError?: string | null;
   onClose: () => void;
   onGo: (key: string) => void;
   onStartDesign: () => void;
@@ -1604,6 +1641,8 @@ function GuideDialog({
   }
   if (guide.kind === "role") {
     const v = guide.journey.ba_package.latest_version;
+    const parsedError = handoffError ? parseHandoffError(handoffError) : null;
+    const needsBaScreenSpecs = Boolean(parsedError?.code?.startsWith(BA_SCREEN_ERROR_PREFIX));
     return (
       <Modal title="Phân tích BA đã xong — sang Thiết kế" onClose={onClose} wide>
         <div className="guide-callout done"><Check size={16} /> BA package {v ? `v${v}` : ""} đã được bàn giao và lưu trong Assets.</div>
@@ -1617,8 +1656,22 @@ function GuideDialog({
           bạn chốt phạm vi, duyệt spec, rồi agent dựng màn hình tương tác ngay trên trang.
         </p>
         <p className="muted small">Các bước BA vẫn xem được trên thanh hành trình. Nếu BA thay đổi, thiết kế sẽ được đánh dấu "cần xem lại".</p>
+        {parsedError && (
+          <div className="alert" role="alert" style={{ marginBottom: 14 }}>
+            <div style={{ fontWeight: 650, marginBottom: parsedError.detail || parsedError.action ? 4 : 0 }}>
+              Không thể chuyển sang Designer: {parsedError.title}
+            </div>
+            {parsedError.detail && <div style={{ marginBottom: parsedError.action ? 4 : 0 }}>{parsedError.detail}</div>}
+            {parsedError.action && <div style={{ opacity: 0.9 }}>{parsedError.action}</div>}
+          </div>
+        )}
         <div className="dialog-actions">
           <button className="btn ghost" onClick={onClose}>Để sau</button>
+          {needsBaScreenSpecs && (
+            <button className="btn" onClick={() => onGo("export")}>
+              Về BA bổ sung màn hình
+            </button>
+          )}
           <button className="btn primary" disabled={busy} onClick={onStartDesign}>
             {busy ? <span className="spinner sm" /> : <>Bắt đầu thiết kế <ArrowRight size={14} /></>}
           </button>

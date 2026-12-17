@@ -52,7 +52,7 @@ def sqlite_sync_db():
 
 
 def test_required_blockers_cover_tier1():
-    assert REQUIRED_BLOCKERS["fd"] == frozenset({"FD-F1", "FD-F2", "FD-F3", "FD-F5", "FD-F6"})
+    assert REQUIRED_BLOCKERS["fd"] == frozenset({"FD-F1", "FD-F2", "FD-F3", "FD-F5", "FD-F6", "FD-F7"})
     assert REQUIRED_BLOCKERS["br"] == frozenset({"BR-F1", "BR-F3", "BR-F4"})
     assert REQUIRED_BLOCKERS["wf"] == frozenset({"WF-F1", "WF-F2", "WF-F4", "WF-F5", "WF-F6", "WF-F7"})
     assert REQUIRED_BLOCKERS["uc"] == frozenset(
@@ -270,6 +270,25 @@ def test_export_and_readonly_lifecycle(sqlite_sync_db):
     assert "VALIDATED" in denied.json()["detail"]
 
     anyio.run(persist_control_delta, session_id, {"feature_status": "VALIDATED"})
+
+    missing_specs = client.post(f"/api/features/{session_id}/export")
+    assert missing_specs.status_code == 422
+    assert "screen_specs" in missing_specs.json()["detail"]
+
+    anyio.run(
+        persist_control_delta,
+        session_id,
+        {
+            "feature_status": "VALIDATED",
+            "artifacts": {
+                "feature_definition": {
+                    "screen_specs": [
+                        {"screen_id": "SCR-01", "name": "Demo Screen", "navigation": []}
+                    ]
+                }
+            },
+        },
+    )
 
     exported = client.post(f"/api/features/{session_id}/export")
     assert exported.status_code == 200
@@ -605,3 +624,61 @@ def test_status_helpers():
     assert is_readonly("EXPORTED") is True
     assert is_chat_frozen("VALIDATED", True) is True
     assert is_chat_frozen("VALIDATED", False) is False
+
+
+def test_fd_f7_screen_specs_contract():
+    from types import SimpleNamespace
+    from agents.sub_graph.feature_definition.nodes.flags_checker.logic import check_fd_flags_logic
+
+    base_fd = {
+        "goal": "Cho phép người dùng quản lý phiên đăng nhập an toàn",
+        "actors": ["ACT-USER: Người dùng", "ACT-AUTH: Hệ thống xác thực"],
+        "scope_in": ["Đăng nhập bằng mật khẩu"],
+        "continuity": {"has_predecessor": False, "has_successor": False},
+    }
+
+    ctx_missing = SimpleNamespace(state={"artifacts": {"feature_definition": dict(base_fd)}, "flags": {}})
+    flags_missing = check_fd_flags_logic(ctx_missing)
+    assert flags_missing["FD-F7"]["status"] == "MISSING_VALUE"
+
+    ctx_unreviewed = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {
+                    **base_fd,
+                    "screen_specs": [{"screen_id": "SCR-01", "name": "Login", "navigation": None}],
+                }
+            },
+            "flags": {},
+        }
+    )
+    assert check_fd_flags_logic(ctx_unreviewed)["FD-F7"]["status"] == "FAIL"
+
+    ctx_bad_target = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {
+                    **base_fd,
+                    "screen_specs": [{"screen_id": "SCR-01", "name": "Login", "navigation": ["SCR-99"]}],
+                }
+            },
+            "flags": {},
+        }
+    )
+    assert check_fd_flags_logic(ctx_bad_target)["FD-F7"]["status"] == "FAIL"
+
+    ctx_valid = SimpleNamespace(
+        state={
+            "artifacts": {
+                "feature_definition": {
+                    **base_fd,
+                    "screen_specs": [
+                        {"screen_id": "SCR-01", "name": "Login", "navigation": ["SCR-02"]},
+                        {"screen_id": "SCR-02", "name": "OTP", "navigation": []},
+                    ],
+                }
+            },
+            "flags": {},
+        }
+    )
+    assert check_fd_flags_logic(ctx_valid)["FD-F7"]["status"] == "PASS"

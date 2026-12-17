@@ -40,6 +40,8 @@ COMPLETE_FLAGS = {
         "FD-F2": {"status": "PASS"},
         "FD-F3": {"status": "PASS"},
         "FD-F5": {"status": "PASS"},
+        "FD-F6": {"status": "PASS"},
+        "FD-F7": {"status": "PASS"},
     },
     "br": {"BR-F1": {"status": "PASS"}, "BR-F4": {"status": "PASS"}},
     "wf": {
@@ -88,6 +90,9 @@ def _complete_package() -> dict:
                 "goal": "Theo dõi phiếu chi",
                 "actors": ["ACT-KE-TOAN: Kế toán", "ACT-PO: PO"],
                 "scope_in": ["Tạo phiếu"],
+                "screen_specs": [
+                    {"screen_id": "SCR-01", "name": "Tạo phiếu chi", "navigation": []}
+                ],
             },
             "business_rules": [
                 {"id": "BR-01", "statement": "Phiếu chi phải có mục đích", "source": "PO"},

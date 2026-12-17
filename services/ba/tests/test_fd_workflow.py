@@ -303,6 +303,8 @@ def test_update_feature_flag_status_pass():
                 "FD-F3": {"status": "PASS"},
                 "FD-F4": {"status": "PASS"},
                 "FD-F5": {"status": "PASS"},
+                "FD-F6": {"status": "PASS"},
+                "FD-F7": {"status": "PASS"},
             }
         }
     }
@@ -328,6 +330,8 @@ def test_update_feature_flag_status_not_yet_reasonable():
                 "FD-F3": {"status": "PASS"},
                 "FD-F4": {"status": "PASS"},
                 "FD-F5": {"status": "PASS"},
+                "FD-F6": {"status": "PASS"},
+                "FD-F7": {"status": "PASS"},
             }
         }
     }
