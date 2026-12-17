@@ -1,6 +1,6 @@
 """Stock photo search for screens (no key needed): Unsplash when UNSPLASH_ACCESS_KEY is set,
-otherwise Openverse (CC-licensed, mostly Flickr) and Wikimedia Commons fallback.
-Results are cached per query; a slow or failing source is skipped.
+otherwise Openverse (CC-licensed, mostly Flickr), Wikimedia Commons, and DDGS (last resort,
+watermark-filtered) fallback. Results are cached per query; a slow or failing source is skipped.
 """
 
 from __future__ import annotations
@@ -29,6 +29,10 @@ MAX_IMAGE_QUERY_VARIANTS = 4
 MIN_OPENVERSE_RESULTS = 2
 WIKIMEDIA_COOLDOWN_SECONDS = 60.0
 UNSPLASH_COOLDOWN_SECONDS = 120.0
+DDGS_MAX_CONCURRENCY = 2
+DDGS_TIMEOUT_SECONDS = 4.0
+DDGS_COOLDOWN_SECONDS = 90.0
+DDGS_MAX_RESULTS = 10
 MAX_FALLBACK_VARIANTS_WITH_UNSPLASH = 2
 _cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
 _cache_expiry: dict[tuple[str, str], float] = {}
@@ -40,6 +44,7 @@ _GENERIC_SEARCH_TERMS = {
 MIN_IMAGE_RELEVANCE = 0.35
 EXACT_SUBJECT_MIN_RELEVANCE = 0.65
 PARTIAL_SUBJECT_MIN_RELEVANCE = 0.45
+SOFT_SUBJECT_MIN_RELEVANCE = 0.38
 TITLE_SUBJECT_BOOST_EXACT = 0.10
 TITLE_SUBJECT_BOOST_PARTIAL = 0.05
 PREFERRED_SOURCE_BONUS = 0.06
@@ -69,9 +74,26 @@ MAX_EXTREME_ASPECT_RATIO = 3.2
 SQUARISH_MIN_RATIO = 0.75
 SQUARISH_MAX_RATIO = 1.35
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WATERMARK_DOMAINS = frozenset({
+    "shutterstock.com", "gettyimages.com", "istockphoto.com", "alamy.com",
+    "depositphotos.com", "dreamstime.com", "123rf.com", "vecteezy.com",
+    "stock.adobe.com", "bigstockphoto.com", "canstockphoto.com", "pond5.com",
+    "agefotostock.com", "storyblocks.com", "pngtree.com", "lovepik.com",
+    "pikbest.com", "freepik.com", "envato.com", "elements.envato.com",
+    "dissolve.com", "superstock.com", "megapixl.com", "clipartkey.com",
+    "pngwing.com", "cleanpng.com", "nicepng.com", "kindpng.com",
+})
+_WATERMARK_TEXT_RE = re.compile(
+    r"\b(?:watermark(?:ed)?|shutterstock|getty\s*images|istockphoto|alamy|depositphotos|dreamstime|123rf)\b",
+    re.I,
+)
 _wikimedia_cooldown_until: float = 0.0
 _unsplash_cooldown_until: float = 0.0
+_ddgs_cooldown_until: float = 0.0
 _wikimedia_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+_ddgs_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
 
@@ -83,6 +105,26 @@ def _wikimedia_semaphore() -> asyncio.Semaphore:
         sem = asyncio.Semaphore(WIKIMEDIA_MAX_CONCURRENCY)
         _wikimedia_semaphores[loop] = sem
     return sem
+
+
+def _ddgs_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _ddgs_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(DDGS_MAX_CONCURRENCY)
+        _ddgs_semaphores[loop] = sem
+    return sem
+
+
+def _is_watermarked_candidate(url: str, source_url: str = "", title: str = "") -> bool:
+    """Reject URLs or titles matching watermarked stock agencies or watermark markers."""
+    for candidate_url in (url, source_url):
+        if not candidate_url:
+            continue
+        host = (urllib.parse.urlsplit(candidate_url).hostname or "").lower().removeprefix("www.")
+        if host and any(host == domain or host.endswith(f".{domain}") for domain in _WATERMARK_DOMAINS):
+            return True
+    return bool(_WATERMARK_TEXT_RE.search(url) or _WATERMARK_TEXT_RE.search(title))
 
 
 def _clean_metadata_text(value: Any) -> str:
@@ -194,7 +236,16 @@ def _candidate_relevance(candidate: dict[str, Any], slot: dict[str, Any]) -> flo
     partial_match = bool(
         required_subjects and any(len(terms) >= 3 and len(terms & candidate_terms) >= 2 for terms in required_subjects)
     )
-    if required_subjects and not exact_match and not partial_match:
+    all_subject_terms = set().union(*required_subjects) if required_subjects else set()
+    query_core_terms = _normalize_subject_terms(str(slot.get("query") or ""))
+    soft_subject_match = bool(
+        required_subjects
+        and not exact_match
+        and not partial_match
+        and bool(all_subject_terms & candidate_terms)
+        and len((all_subject_terms | query_core_terms) & candidate_terms) >= 2
+    )
+    if required_subjects and not exact_match and not partial_match and not soft_subject_match:
         return 0.0
 
     field_weights = (("query", 0.65), ("purpose", 0.15), ("alt", 0.05))
@@ -246,6 +297,8 @@ def _candidate_relevance(candidate: dict[str, Any], slot: dict[str, Any]) -> flo
             relevance,
             PARTIAL_SUBJECT_MIN_RELEVANCE + TITLE_SUBJECT_BOOST_PARTIAL * title_subject_ratio,
         )
+    elif soft_subject_match:
+        relevance = max(relevance, SOFT_SUBJECT_MIN_RELEVANCE)
 
     source = str(candidate.get("source") or candidate.get("provider") or "").strip().lower()
     if source in _PREFERRED_SOURCES:
@@ -377,6 +430,48 @@ def _wikimedia(query: str, orientation: str) -> list[dict[str, Any]]:
     return out
 
 
+def _ddgs(query: str, orientation: str) -> list[dict[str, Any]]:
+    """Last-resort DuckDuckGo image search with safesearch, dimension checks, and watermark filtering."""
+    from ddgs import DDGS
+
+    layout = {"landscape": "Wide", "portrait": "Tall", "squarish": "Square"}.get(orientation)
+    client = DDGS(timeout=int(DDGS_TIMEOUT_SECONDS))
+    raw_items = client.images(
+        query,
+        safesearch="on",
+        layout=layout,
+        max_results=DDGS_MAX_RESULTS,
+    )
+    out: list[dict[str, Any]] = []
+    for r in raw_items or []:
+        url = str(r.get("image") or "").strip()
+        if not url.startswith("https://"):
+            continue
+        source_url = str(r.get("url") or "").strip()
+        title = str(r.get("title") or "").strip()
+        if _is_watermarked_candidate(url, source_url, title):
+            continue
+        width = int(r.get("width") or 0)
+        height = int(r.get("height") or 0)
+        if not _candidate_dimensions_ok({"width": width, "height": height}, orientation):
+            continue
+        source_name = str(r.get("source") or "").strip()
+        out.append({
+            "url": url,
+            "width": width,
+            "height": height,
+            "title": title,
+            "description": title,
+            "tags": "",
+            "credit": f"{source_name or 'Web'} / DDGS",
+            "provider": "ddgs",
+            "source_url": source_url,
+            "author": source_name,
+            "license": "Web Search (Preview Only)",
+        })
+    return out
+
+
 def _track_unsplash_selection(location: str, key: str) -> None:
     if not location or not key:
         return
@@ -387,17 +482,26 @@ def _track_unsplash_selection(location: str, key: str) -> None:
 
 
 async def _search_provider(provider: str, search: Any, query: str) -> list[dict[str, Any]]:
-    global _wikimedia_cooldown_until, _unsplash_cooldown_until
+    global _wikimedia_cooldown_until, _unsplash_cooldown_until, _ddgs_cooldown_until
     started = time.perf_counter()
     try:
         results = await asyncio.to_thread(search)
     except Exception as error:  # noqa: BLE001 - each provider can fail independently.
         code = getattr(error, "code", None)
         msg = str(error)
+        msg_lower = msg.lower()
         if provider == "wikimedia" and (code == 429 or "429" in msg):
             _wikimedia_cooldown_until = time.monotonic() + WIKIMEDIA_COOLDOWN_SECONDS
         elif provider == "unsplash" and (code in (403, 429) or "429" in msg or "403" in msg):
             _unsplash_cooldown_until = time.monotonic() + UNSPLASH_COOLDOWN_SECONDS
+        elif provider == "ddgs" and (
+            code in (403, 429)
+            or "429" in msg
+            or "403" in msg
+            or "ratelimit" in msg_lower
+            or "timeout" in msg_lower
+        ):
+            _ddgs_cooldown_until = time.monotonic() + DDGS_COOLDOWN_SECONDS
         logger.warning("Image provider failed: provider=%s query=%r error=%s duration_ms=%d",
                        provider, query[:120], error, round((time.perf_counter() - started) * 1000))
         return []
@@ -406,16 +510,38 @@ async def _search_provider(provider: str, search: Any, query: str) -> list[dict[
     return results
 
 
+async def _search_ddgs(query: str, orientation: str) -> list[dict[str, Any]]:
+    global _ddgs_cooldown_until
+    if time.monotonic() < _ddgs_cooldown_until:
+        logger.debug("Skipping DDGS during cooldown: query=%r", query[:120])
+        return []
+    async with _ddgs_semaphore():
+        try:
+            return await asyncio.wait_for(
+                _search_provider("ddgs", lambda: _ddgs(query, orientation), query),
+                timeout=DDGS_TIMEOUT_SECONDS + 0.5,
+            )
+        except TimeoutError:
+            _ddgs_cooldown_until = time.monotonic() + DDGS_COOLDOWN_SECONDS
+            logger.warning("DDGS search timed out after %.1fs: query=%r", DDGS_TIMEOUT_SECONDS, query[:120])
+            return []
+
+
 async def _search_open_providers(query: str, orientation: str) -> list[dict[str, Any]]:
     openverse_results = await _search_provider("openverse", lambda: _openverse(query, orientation), query)
     if len(openverse_results) >= MIN_OPENVERSE_RESULTS:
         return openverse_results[:10]
+    wiki_results: list[dict[str, Any]] = []
     if time.monotonic() < _wikimedia_cooldown_until:
         logger.debug("Skipping Wikimedia during 429 cooldown: query=%r", query[:120])
-        return openverse_results[:10]
-    async with _wikimedia_semaphore():
-        wiki_results = await _search_provider("wikimedia", lambda: _wikimedia(query, orientation), query)
-    return [*openverse_results, *wiki_results][:10]
+    else:
+        async with _wikimedia_semaphore():
+            wiki_results = await _search_provider("wikimedia", lambda: _wikimedia(query, orientation), query)
+    combined = [*openverse_results, *wiki_results]
+    if combined:
+        return combined[:10]
+    ddgs_results = await _search_ddgs(query, orientation)
+    return ddgs_results[:10]
 
 
 async def _fetch_images(query: str, orientation: str, unsplash_key: str) -> list[dict[str, Any]]:

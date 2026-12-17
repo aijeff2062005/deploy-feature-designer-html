@@ -9,4 +9,5 @@ mcp>=2,<3
 psycopg[binary,pool]>=3.2,<4
 zstandard>=0.23,<1
 pillow>=10,<12
+ddgs>=7,<11
 playwright==1.60.0
