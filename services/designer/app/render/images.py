@@ -1,5 +1,5 @@
 """Stock photo search for screens (no key needed): Unsplash when UNSPLASH_ACCESS_KEY is set,
-otherwise Openverse (CC-licensed, mostly Flickr) and Wikimedia Commons in parallel.
+otherwise Openverse (CC-licensed, mostly Flickr) and Wikimedia Commons fallback.
 Results are cached per query; a slow or failing source is skipped.
 """
 
@@ -21,11 +21,15 @@ logger = logging.getLogger("designer_agent.images")
 
 USER_AGENT = "platform-designer/1.0 (internal UI design tool)"
 TIMEOUT = 12
-MEDIA_SEARCH_BUDGET_SECONDS = 6
+MEDIA_SEARCH_BUDGET_SECONDS = 10
 UNSPLASH_TRACKING_BUDGET_SECONDS = 1
 MEDIA_RESOLUTION_BUDGET_SECONDS = MEDIA_SEARCH_BUDGET_SECONDS + UNSPLASH_TRACKING_BUDGET_SECONDS + 0.25
-MEDIA_RESULT_CACHE_SECONDS = 30
+MEDIA_RESULT_CACHE_SECONDS = 60
 MAX_IMAGE_QUERY_VARIANTS = 4
+MIN_OPENVERSE_RESULTS = 2
+WIKIMEDIA_COOLDOWN_SECONDS = 60.0
+UNSPLASH_COOLDOWN_SECONDS = 120.0
+MAX_FALLBACK_VARIANTS_WITH_UNSPLASH = 2
 _cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
 _cache_expiry: dict[tuple[str, str], float] = {}
 _inflight: dict[tuple[str, str], asyncio.Task[list[dict[str, Any]]]] = {}
@@ -65,6 +69,8 @@ MAX_EXTREME_ASPECT_RATIO = 3.2
 SQUARISH_MIN_RATIO = 0.75
 SQUARISH_MAX_RATIO = 1.35
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_wikimedia_cooldown_until: float = 0.0
+_unsplash_cooldown_until: float = 0.0
 _wikimedia_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
@@ -381,10 +387,17 @@ def _track_unsplash_selection(location: str, key: str) -> None:
 
 
 async def _search_provider(provider: str, search: Any, query: str) -> list[dict[str, Any]]:
+    global _wikimedia_cooldown_until, _unsplash_cooldown_until
     started = time.perf_counter()
     try:
         results = await asyncio.to_thread(search)
     except Exception as error:  # noqa: BLE001 - each provider can fail independently.
+        code = getattr(error, "code", None)
+        msg = str(error)
+        if provider == "wikimedia" and (code == 429 or "429" in msg):
+            _wikimedia_cooldown_until = time.monotonic() + WIKIMEDIA_COOLDOWN_SECONDS
+        elif provider == "unsplash" and (code in (403, 429) or "429" in msg or "403" in msg):
+            _unsplash_cooldown_until = time.monotonic() + UNSPLASH_COOLDOWN_SECONDS
         logger.warning("Image provider failed: provider=%s query=%r error=%s duration_ms=%d",
                        provider, query[:120], error, round((time.perf_counter() - started) * 1000))
         return []
@@ -394,19 +407,19 @@ async def _search_provider(provider: str, search: Any, query: str) -> list[dict[
 
 
 async def _search_open_providers(query: str, orientation: str) -> list[dict[str, Any]]:
-    async def run_wikimedia() -> list[dict[str, Any]]:
-        async with _wikimedia_semaphore():
-            return await _search_provider("wikimedia", lambda: _wikimedia(query, orientation), query)
-
-    results = await asyncio.gather(
-        _search_provider("openverse", lambda: _openverse(query, orientation), query),
-        run_wikimedia(),
-    )
-    return [item for source in results for item in source][:10]
+    openverse_results = await _search_provider("openverse", lambda: _openverse(query, orientation), query)
+    if len(openverse_results) >= MIN_OPENVERSE_RESULTS:
+        return openverse_results[:10]
+    if time.monotonic() < _wikimedia_cooldown_until:
+        logger.debug("Skipping Wikimedia during 429 cooldown: query=%r", query[:120])
+        return openverse_results[:10]
+    async with _wikimedia_semaphore():
+        wiki_results = await _search_provider("wikimedia", lambda: _wikimedia(query, orientation), query)
+    return [*openverse_results, *wiki_results][:10]
 
 
 async def _fetch_images(query: str, orientation: str, unsplash_key: str) -> list[dict[str, Any]]:
-    if unsplash_key:
+    if unsplash_key and time.monotonic() >= _unsplash_cooldown_until:
         images = await _search_provider("unsplash", lambda: _unsplash(query, orientation, unsplash_key), query)
         if images:
             return images[:10]
@@ -426,7 +439,8 @@ async def _load_and_cache(cache_key: tuple[str, str], query: str, orientation: s
 
 async def find_images(query: str, orientation: str = "landscape", unsplash_key: str = "") -> list[dict[str, Any]]:
     normalized_query = query.strip()
-    cache_key = (normalized_query.lower(), f"{orientation}:{'unsplash' if unsplash_key else 'openverse'}")
+    unsplash_active = bool(unsplash_key and time.monotonic() >= _unsplash_cooldown_until)
+    cache_key = (normalized_query.lower(), f"{orientation}:{'unsplash' if unsplash_active else 'openverse'}")
     expiry = _cache_expiry.get(cache_key)
     if cache_key in _cache and (expiry is None or expiry > asyncio.get_running_loop().time()):
         logger.debug("Image query cache hit: query=%r results=%d", normalized_query[:120], len(_cache[cache_key]))
@@ -491,17 +505,26 @@ async def _fetch_slot_candidates(
         )
         candidates = _filter_slot_candidates(raw_candidates, orientation, blocked_urls)
         if not _has_relevant_result(_rank_candidates(candidates, values)) and len(variants) > 1:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining > 0:
-                fallback_batches = await asyncio.wait_for(
-                    asyncio.gather(*(find_images(variant, orientation, unsplash_key) for variant in variants[1:])),
+            fallback_variants = (
+                variants[1 : 1 + MAX_FALLBACK_VARIANTS_WITH_UNSPLASH]
+                if unsplash_key
+                else variants[1:]
+            )
+            for variant in fallback_variants:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                batch = await asyncio.wait_for(
+                    find_images(variant, orientation, unsplash_key),
                     timeout=remaining,
                 )
                 candidates = _filter_slot_candidates(
-                    [*candidates, *(item for batch in fallback_batches for item in batch)],
+                    [*candidates, *batch],
                     orientation,
                     blocked_urls,
                 )
+                if _has_relevant_result(_rank_candidates(candidates, values)):
+                    break
     except TimeoutError:
         logger.warning("Image search budget exceeded: slot=%s queries=%r budget_seconds=%.2f",
                        slot_id, variants, MEDIA_SEARCH_BUDGET_SECONDS)

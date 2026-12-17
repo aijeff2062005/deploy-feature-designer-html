@@ -26,22 +26,28 @@ _STYLE = re.compile(r"<style[^>]*>.*?</style>", re.S | re.I)
 _INLINE_FONT_RE = re.compile(r"font-family\s*:\s*([^;}<>\n]+)", re.I)
 _FONT_PARAM_RE = re.compile(r"family=([^&:]+)", re.I)
 _VALID_FONT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 \-]{0,60}$")
-_SYSTEM_FONTS = {
+SYSTEM_FONTS = {
     "system-ui",
+    "ui-sans-serif",
+    "ui-serif",
+    "ui-monospace",
     "sans-serif",
     "serif",
     "monospace",
     "cursive",
     "fantasy",
     "georgia",
+    "cambria",
     "arial",
     "helvetica",
+    "times",
     "times new roman",
     "courier new",
     "verdana",
     "tahoma",
     "trebuchet ms",
 }
+_SYSTEM_FONTS = SYSTEM_FONTS
 
 
 def _extract_extra_font_urls(fragment: str, existing_urls: list[str] | tuple[str, ...]) -> list[str]:
@@ -117,6 +123,7 @@ def build_document(
 @layer base {{
   *, *::before, *::after {{ box-sizing: border-box; }}
   html, body {{ background: var(--color-background); color: var(--color-foreground); font-family: var(--font-sans); overflow-x: hidden; }}
+  h1, h2, h3 {{ font-family: var(--font-heading, var(--font-sans)); }}
   input, select, textarea, button, img {{ max-width: 100%; }}
   @media (max-width: {MOBILE_VIEWPORT_MAX_PX}px) {{
     button, select, input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), [role="button"] {{ min-height: {MIN_MOBILE_TAP_PX}px; }}

@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote_plus
 
 from ..figio import container
-from ..render.document import DEFAULT_THEME
+from ..render.document import DEFAULT_THEME, SYSTEM_FONTS
 from .convert import Converter
 from .scene import Node, Scene, slug
 from .tokens import ICON_FONT, Tokens, extract_tokens, theme_css
@@ -109,7 +110,18 @@ def _description(node: Node) -> str:
 
 def font_urls(families: list[str]) -> list[str]:
     """One Google Fonts stylesheet per text family; families Google lacks just fall back."""
-    return [GOOGLE_FONTS.format(f.replace(" ", "+")) for f in families if not ICON_FONT.search(f)][:4]
+    seen: set[str] = set()
+    urls: list[str] = []
+    for raw in families:
+        primary = str(raw or "").split(",")[0].strip(" '\"\t\r\n")
+        key = primary.lower()
+        if not primary or ICON_FONT.search(primary) or key in SYSTEM_FONTS or key in seen:
+            continue
+        seen.add(key)
+        urls.append(GOOGLE_FONTS.format(quote_plus(primary)))
+        if len(urls) >= 4:
+            break
+    return urls
 
 
 def import_fig(data: bytes, name: str) -> ImportedDesignSystem:

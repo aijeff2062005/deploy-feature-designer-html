@@ -39,7 +39,7 @@ ASSIGNED LOCAL ILLUSTRATION (may be empty)
 
 ASSIGNED BRAND LOGO (may be empty)
 {{assigned_brand_logo}}
-- When a brand logo is assigned, you MUST render it prominently in the header/brand region as an `<img src="__DESIGNER_BRAND_LOGO__" alt="{{product}} logo" class="h-9 max-w-[160px] w-auto object-contain" />` (or a similar balanced compact size suited to the header). The backend replaces `__DESIGNER_BRAND_LOGO__` with the confirmed logo image. Do not invent a second competing logo or replace it with an icon.
+- When a brand logo is assigned, you MUST render it prominently in the header/brand region using `<img src="__DESIGNER_BRAND_LOGO__" alt="{{product}} logo" ... />` with the exact recommended size classes stated in `ASSIGNED BRAND LOGO` (defaulting to `h-14 max-w-[200px] w-auto object-contain` for square/emblem logos or `h-11 max-w-[210px] w-auto object-contain` for wide horizontal wordmarks; never shrink the logo below `h-10` / 40px). The backend replaces `__DESIGNER_BRAND_LOGO__` with the confirmed logo image. Do not invent a second competing logo or replace it with an icon.
 
 VISUAL REVIEW NOTES (empty on the first draft)
 {{review_feedback}}
