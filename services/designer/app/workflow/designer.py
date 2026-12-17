@@ -81,6 +81,23 @@ _PROJECT_WIKI_STYLE_LOCK = re.compile(r"<style id=\"project-wiki-style-lock\">.*
 _TARGETED_EDIT_MAX_CHANGE_RATIO = 0.15
 _TARGETED_EDIT_LAYOUT_DRIFT_FRACTION = 0.06
 _STYLE_PREVIEW_HARD_BLOCK_RULES = frozenset({"broken-image", "page-overflow", "interactive-overlap"})
+_LOGO_SQUARE_ASPECT_MAX = 1.35
+_LOGO_BALANCED_ASPECT_MAX = 2.4
+_LOGO_SIZE_CLASS_SQUARE = "h-14 sm:h-16 max-w-[180px] w-auto object-contain"
+_LOGO_SIZE_CLASS_BALANCED = "h-12 max-w-[200px] w-auto object-contain"
+_LOGO_SIZE_CLASS_WIDE = "h-10 max-w-[220px] w-auto object-contain"
+
+
+def _brand_logo_size_classes(width: int, height: int) -> str:
+    """Return balanced Tailwind header sizing classes matched to the logo's aspect ratio."""
+    if width <= 0 or height <= 0:
+        return _LOGO_SIZE_CLASS_SQUARE
+    aspect = width / height
+    if aspect <= _LOGO_SQUARE_ASPECT_MAX:
+        return _LOGO_SIZE_CLASS_SQUARE
+    if aspect <= _LOGO_BALANCED_ASPECT_MAX:
+        return _LOGO_SIZE_CLASS_BALANCED
+    return _LOGO_SIZE_CLASS_WIDE
 _SPEC_REWRITE_RE = re.compile(
     r"(?:lập lại|viết lại|cập nhật lại|tạo lại)\s+(?:ui\s*)?spec"
     r"|rewrite\s+(?:the\s+)?(?:ui\s*)?spec|regenerate\s+(?:the\s+)?(?:ui\s*)?spec"
@@ -1578,8 +1595,12 @@ class HtmlDesigner:
             if inherited_candidate else None
         )
         reference_instruction = self._style_reference_instruction(style_reference)
-        preview_theme = design.theme_css if design.id != DEFAULT_DESIGN_SYSTEM else None
-        preview_fonts = design.fonts if design.id != DEFAULT_DESIGN_SYSTEM else None
+        preserve_system_type = (
+            design.id != DEFAULT_DESIGN_SYSTEM
+            and session.source != "project-design-system"
+        )
+        preview_theme = design.theme_css if preserve_system_type else None
+        preview_fonts = design.fonts if preserve_system_type else None
         # Product descriptions and prior conversation can contain state
         # analysis. Derive generation context only from the approved default
         # screen contract so state prose cannot enter a preview prompt/query.
@@ -1594,10 +1615,13 @@ class HtmlDesigner:
             raw_logo = read_asset(session.project_id, brief.brand_logo.asset_id)
             if raw_logo:
                 brand_logo_data_url = logo_data_url(raw_logo, brief.brand_logo.mime_type)
+                logo_size_classes = _brand_logo_size_classes(brief.brand_logo.width, brief.brand_logo.height)
                 brand_logo_description = (
                     f"Confirmed brand logo '{brief.brand_logo.name or brief.product_name}' "
                     f"({brief.brand_logo.width}x{brief.brand_logo.height}, {brief.brand_logo.mime_type}). "
-                    "Render it using <img src=\"__DESIGNER_BRAND_LOGO__\" ...> in the screen header/brand area."
+                    "Render it prominently in the header/brand region using "
+                    f"<img src=\"__DESIGNER_BRAND_LOGO__\" alt=\"{brief.product_name or 'Brand'} logo\" "
+                    f"class=\"{logo_size_classes}\" /> (do not shrink below h-10 / 40px)."
                 )
 
         total_usage: dict[str, int] = {}
@@ -1765,13 +1789,13 @@ class HtmlDesigner:
                 return resolved[0].get(candidate.key, {}) if pre_resolved_media_task is not None else resolved
 
             assigned_asset = asset_by_id(candidate.preview_asset_id, preview_assets) if candidate.preview_asset_id else None
-            option_theme = _candidate_theme(candidate, preserve_system_type=(design.id != DEFAULT_DESIGN_SYSTEM))
+            option_theme = _candidate_theme(candidate, preserve_system_type=preserve_system_type)
             option_theme_css = "\n".join(part for part in (
-                design.theme_css if design.id != DEFAULT_DESIGN_SYSTEM else "",
+                design.theme_css if preserve_system_type else "",
                 option_theme.get("css") if option_theme else "",
             ) if part) or None
             option_fonts = (option_theme.get("fonts") if option_theme else None) or (
-                design.fonts if design.id != DEFAULT_DESIGN_SYSTEM else None
+                design.fonts if preserve_system_type else None
             )
             asset_description = "(none — use an original motif only if appropriate)"
             asset_data = ""
