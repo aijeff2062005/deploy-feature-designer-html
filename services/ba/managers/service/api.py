@@ -17,9 +17,14 @@ from google.genai import types
 from agents.ba_agent.constants import (
     DEFAULT_SECTION,
     INTERNAL_START_TOKEN,
+    SECTION_BUSINESS_RULES,
+    SECTION_FEATURE_DEFINITION,
     SECTION_OPEN_QUESTIONS,
+    SECTION_USE_CASES,
+    SECTION_WORKFLOW,
     STATE_ACTIVE_SECTION,
     STATE_TICKET_TYPE,
+    TIER1_SECTIONS,
 )
 from agents.ba_agent.open_questions import format_open_questions_reply
 from managers.runner_context import APP_NAME, get_runner, get_session_service, sse_event
@@ -43,6 +48,34 @@ INTERNAL_START_PROMPT = (
     "Do NOT assume or claim that these suggested fields have already been saved into CURRENT ARTIFACT DATA — ask the user to confirm (e.g. apply the proposal) or adjust them, and ask only focused questions for any unclear or missing details. "
     "Do not mention that no context was found and do not invent applicability."
 )
+INTERNAL_START_PROMPTS: dict[str, str] = {
+    SECTION_FEATURE_DEFINITION: INTERNAL_START_PROMPT,
+    SECTION_BUSINESS_RULES: (
+        "Read the completed Feature Definition (Goal, Actors, Scope In, Scope Out, Continuity) and any injected approved Project Wiki or project-memory sources, "
+        "then present a clear, structured initial proposal of Business Rules (at least 2 measurable condition -> outcome rules consistent with Scope In, noting the source when known) for the user to review. "
+        "Do NOT assume or claim that these suggested rules have already been saved into BUSINESS RULES — ask the user to confirm (e.g. apply the proposal) or adjust them, and ask only focused questions for any unclear or missing policy details. "
+        "Do not mention that no context was found and do not invent applicability."
+    ),
+    SECTION_WORKFLOW: (
+        "Read the completed Feature Definition (Actors, Scope In, Continuity handoffs), Business Rules, and any injected approved Project Wiki or project-memory sources, "
+        "then present a clear, structured initial proposal of the Workflow (Main Flow >= 3 steps covering Scope In using Feature Definition actors and referencing relevant Business Rules, plus suggested Alternative/Exception Flows and End States matching any continuity handoffs) for the user to review. "
+        "Do NOT assume or claim that this suggested workflow has already been saved into CURRENT WORKFLOW — ask the user to confirm (e.g. apply the proposal) or adjust the steps and branches, and ask only focused questions for any unclear flow details. "
+        "Do not mention that no context was found and do not invent applicability."
+    ),
+    SECTION_USE_CASES: (
+        "Read the completed Feature Definition, Business Rules, Workflow, and any injected approved Project Wiki or project-memory sources, "
+        "then present a clear, structured initial proposal of User Stories ('Là …, tôi muốn … để …') with Given/When/Then Acceptance Criteria covering the main Feature Definition actors and Scope In (and referencing relevant Business Rules) for the user to review. "
+        "Do NOT assume or claim that these suggested stories have already been saved into USER STORIES — ask the user to confirm (e.g. apply the proposal) or adjust them, and ask only focused questions for any unclear acceptance details. "
+        "Do not mention that no context was found and do not invent applicability."
+    ),
+}
+
+
+def _internal_start_message(active_section: str | None) -> str:
+    """Build the hidden internal-start prompt for the given Tier-1 section."""
+    section_key = (active_section or DEFAULT_SECTION).strip() or DEFAULT_SECTION
+    prompt = INTERNAL_START_PROMPTS.get(section_key, INTERNAL_START_PROMPT)
+    return f"{INTERNAL_START_TOKEN}\n{prompt}"
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Unify AI Agent - V1"])
 TURN_TIMEOUT_SECONDS = 300
@@ -90,8 +123,8 @@ def _validate_chat_input(session_id: str, req: AgentChatRequest) -> None:
 
     if not req.user_message or not req.user_message.strip():
         raise HTTPException(status_code=400, detail="user_message không được để trống")
-    if req.internal_start and (req.active_section or DEFAULT_SECTION) != DEFAULT_SECTION:
-        raise HTTPException(status_code=400, detail="Internal start is only valid for Feature Definition")
+    if req.internal_start and (req.active_section or DEFAULT_SECTION) not in TIER1_SECTIONS:
+        raise HTTPException(status_code=400, detail="Internal start is only valid for Tier-1 BA sections")
 
 
 async def _reject_if_chat_frozen(
@@ -199,7 +232,7 @@ async def chat_message_sync(session_id: str, req: AgentChatRequest):
 
     content = types.Content(
         role="user",
-        parts=[types.Part.from_text(text=(f"{INTERNAL_START_TOKEN}\n{INTERNAL_START_PROMPT}" if req.internal_start else user_message))],
+        parts=[types.Part.from_text(text=(_internal_start_message(req.active_section) if req.internal_start else user_message))],
     )
 
     agent_text = ""
@@ -304,7 +337,7 @@ async def chat_message_stream(session_id: str, req: AgentChatRequest):
 
     content = types.Content(
         role="user",
-        parts=[types.Part.from_text(text=(f"{INTERNAL_START_TOKEN}\n{INTERNAL_START_PROMPT}" if req.internal_start else req.user_message))],
+        parts=[types.Part.from_text(text=(_internal_start_message(req.active_section) if req.internal_start else req.user_message))],
     )
 
     async def event_generator():

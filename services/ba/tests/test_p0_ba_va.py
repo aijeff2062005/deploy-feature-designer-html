@@ -66,6 +66,8 @@ def test_router_br_when_fd_complete():
                     "FD-F2": {"status": "PASS"},
                     "FD-F3": {"status": "PASS"},
                     "FD-F5": {"status": "PASS"},
+                    "FD-F6": {"status": "PASS"},
+                    "FD-F7": {"status": "PASS"},
                 }
             },
             "sections_status": {"feature_definition": "completed"},
@@ -247,6 +249,8 @@ def test_section_complete_helper():
                 "FD-F2": {"status": "PASS"},
                 "FD-F3": {"status": "PASS"},
                 "FD-F5": {"status": "PASS"},
+                "FD-F6": {"status": "PASS"},
+                "FD-F7": {"status": "PASS"},
             }
         }
     }
@@ -376,6 +380,8 @@ def _tier1_pass_flags() -> dict:
             "FD-F2": {"status": "PASS"},
             "FD-F3": {"status": "PASS"},
             "FD-F5": {"status": "PASS"},
+            "FD-F6": {"status": "PASS"},
+            "FD-F7": {"status": "PASS"},
         },
         "br": {"BR-F1": {"status": "PASS"}, "BR-F4": {"status": "PASS"}},
         "wf": {

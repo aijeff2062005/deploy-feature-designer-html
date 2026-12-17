@@ -28,6 +28,23 @@ export type ProjectStyleOption = {
   key: string; name: string; tagline?: string; direction?: string; html: string; compiled_css: string;
   fonts?: string[]; preview_width?: number; preview_height?: number; recommended?: boolean;
 };
+export type ProjectLogoCandidate = {
+  key: string; name: string; style_label: string; rationale: string; svg: string;
+  width: number; height: number; data_url: string;
+};
+export type ProjectBrandLogo = {
+  source: "agent" | "upload"; asset_id: string; original_asset_id?: string; mime_type: string; name: string; style_label: string;
+  width: number; height: number; original_width: number; original_height: number;
+  auto_cropped: boolean; background_removed?: boolean; crop_note: string;
+};
+export type ProjectLogoState = {
+  logo_step_shown: boolean;
+  logo_confirmed: boolean;
+  brand_logo: ProjectBrandLogo | null;
+  brand_logo_data_url: string | null;
+  original_logo_data_url?: string | null;
+  candidates: ProjectLogoCandidate[];
+};
 export type FigmaAnalysis = {
   filename: string;
   summary: { colors?: number; texts?: number; shadows?: number; radii?: number; spacing?: number; fonts?: string[] };
@@ -196,6 +213,51 @@ export const api = {
     modulePost<{ version: number; name: string; template_key: string }>(
       `/designer/api/v1/project-wiki/approve-template?project_id=${encodeURIComponent(projectId)}`,
       { session_id: sessionId, run_id: runId, option_key: optionKey },
+    ),
+  getProjectLogoState: (sessionId: string) =>
+    moduleGet<ProjectLogoState>(
+      `/designer/api/v1/project-design-system/sessions/${encodeURIComponent(sessionId)}/logo/state`,
+    ),
+  suggestProjectLogos: (sessionId: string) =>
+    modulePost<{ candidates: ProjectLogoCandidate[] }>(
+      `/designer/api/v1/project-design-system/sessions/${encodeURIComponent(sessionId)}/logo/suggest`,
+      {},
+    ),
+  uploadProjectLogo: async (sessionId: string, file: File, removeBackground = true) => {
+    const query = new URLSearchParams({
+      filename: file.name,
+      remove_background: String(removeBackground),
+    });
+    const res = await fetch(
+      `/designer/api/v1/project-design-system/sessions/${encodeURIComponent(sessionId)}/logo/upload?${query}`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+      },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      const detail = body?.detail;
+      throw new ApiError(res.status, typeof detail === "string" ? detail : detail?.message ?? detail?.detail ?? res.statusText);
+    }
+    return res.json() as Promise<{ logo: ProjectBrandLogo; data_url: string; original_data_url?: string | null }>;
+  },
+  cropProjectLogo: (sessionId: string, rect: { x: number; y: number; width: number; height: number; remove_background?: boolean }) =>
+    modulePost<{ logo: ProjectBrandLogo; data_url: string; original_data_url?: string | null }>(
+      `/designer/api/v1/project-design-system/sessions/${encodeURIComponent(sessionId)}/logo/crop`,
+      rect,
+    ),
+  toggleProjectLogoBackground: (sessionId: string, removeBackground: boolean) =>
+    modulePost<{ logo: ProjectBrandLogo; data_url: string; original_data_url?: string | null }>(
+      `/designer/api/v1/project-design-system/sessions/${encodeURIComponent(sessionId)}/logo/background`,
+      { remove_background: removeBackground },
+    ),
+  confirmProjectLogo: (sessionId: string, payload: { source: "agent" | "upload"; candidate_key?: string }) =>
+    modulePost<{ logo: ProjectBrandLogo; data_url: string | null; run: DesignerChatRun }>(
+      `/designer/api/v1/project-design-system/sessions/${encodeURIComponent(sessionId)}/logo/confirm`,
+      payload,
     ),
   wiki: (projectId: string) => moduleGet<WikiList>(`/ba/api/wiki/pages?project_id=${encodeURIComponent(projectId)}`),
   me: () => call<User>("/me"),

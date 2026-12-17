@@ -64,7 +64,7 @@ _LEADING_CONFIRM_RE = re.compile(
     re.I,
 )
 _OPEN_EDIT_INVITATION_RE = re.compile(
-    r"(?:có muốn|muốn)\s+(?:điều chỉnh|chỉnh sửa|sửa|thay đổi|thêm|bớt)\b[^?]{0,120}(?:nào|gì|không|trước khi)",
+    r"(?:có muốn|muốn)\s+(?:điều\s+chỉnh|chỉnh\s+sửa|sửa|thay\s+đổi|bổ\s+sung(?:\s+thêm)?|thêm|bớt)\b[^?]{0,120}(?:nào|gì|không|trước khi)",
     re.I,
 )
 _SAVE_APPLY_ACTION_RE = re.compile(
@@ -77,7 +77,7 @@ _PROPOSAL_CONFIRM_RE = re.compile(
 )
 _TRAILING_CONFIRM_RE = re.compile(r"(?:\s+(?:không|chưa|nhé|nha|chứ|ạ))*\s*\?+\s*$", re.I)
 _REDUNDANT_SAVE_RE = re.compile(
-    r"\blưu(?:\s+ngay)?\s+(?:bản|nội\s+dung|dữ\s+liệu|artifact|section|sec[-\s]?0?[1-4])?[^?]{0,80}(?:này|hiện\s+tại|vào\s+hệ\s+thống)",
+    r"(?:\blưu(?:\s+ngay)?\s+(?:bản|nội\s+dung|dữ\s+liệu|artifact|section|sec[-\s]?0?[1-4])?[^?]{0,80}(?:này|hiện\s+tại|vào\s+(?:hệ\s+thống|artifact))|(?:ghi\s+nhận|xác\s+nhận\s+lưu)(?:\s+(?:bản|nội\s+dung|dữ\s+liệu|artifact|section|sec[-\s]?0?[1-4]))?[^?]{0,60}(?:này|hiện\s+tại|vào\s+(?:hệ\s+thống|artifact))?)",
     re.I,
 )
 _CONCRETE_CHANGE_RE = re.compile(
@@ -92,6 +92,62 @@ _LIST_QUESTION_LINE_RE = re.compile(
     r"^(\s*(?:\d+\.|[-*+])\s+)(.+?\?.*)$",
     re.M,
 )
+_OPTIONAL_LABEL_RE = re.compile(r"\boptional\b|tùy\s*chọn|không\s*bắt\s*buộc", re.I)
+_BARE_GENERIC_OPTION_RE = re.compile(
+    r"^(?:phương\s*án\s*\d+|tùy\s*chọn\s*[a-z0-9]+|option\s*\d+|có|không|đồng\s*ý|chấp\s*nhận|từ\s*chối|bỏ\s*qua|khác)$",
+    re.I,
+)
+_COMPARISON_CUE_RE = re.compile(r"\b(?:khớp(?:\s+với)?|theo|từ|so\s+với|như)\b", re.I)
+_SECTION_DISPLAY_LABELS: dict[str, str] = {
+    "feature_definition": "SEC-01 (Feature Definition)",
+    "business_rules": "SEC-02 (Business Rules)",
+    "workflow": "SEC-03 (Workflow)",
+    "use_cases": "SEC-04 (User Stories)",
+}
+
+
+def build_section_guidance_block(
+    state: dict | None,
+    section_id: str,
+    checklist: list[dict] | None,
+) -> str:
+    """Build explicit per-turn status and question-policy guidance for discussion agents."""
+    st = state or {}
+    sections_status = st.get("sections_status") or {}
+    last_validation = st.get("last_validation") or {}
+    has_failed_val = str(last_validation.get("status") or "").lower() == "failed"
+    section_completed = (
+        str(sections_status.get(section_id) or "").lower() == "completed"
+        and not has_failed_val
+    )
+    items = [item for item in (checklist or []) if isinstance(item, dict)]
+    required_items = [item for item in items if item.get("required")]
+    optional_warnings = [item for item in items if not item.get("required")]
+    label = _SECTION_DISPLAY_LABELS.get(section_id, section_id)
+
+    lines = [
+        "=== SECTION STATUS & QUESTION POLICY ===",
+        (
+            f"- Section: {label} | status: {'completed' if section_completed else 'in_progress'} "
+            f"| required_open: {len(required_items)} | optional_warnings: {len(optional_warnings)}"
+        ),
+    ]
+    if section_completed and not required_items:
+        lines.extend([
+            "- Chính sách lượt này: Dữ liệu bắt buộc đã ĐẠT và ĐÃ TỰ ĐỘNG LƯU vào artifact.",
+            "- KHÔNG hỏi lại xác nhận lưu vào hệ thống; KHÔNG coi optional_warnings là lỗi chặn.",
+            "- Mọi câu hỏi mở rộng hoặc góp ý thêm đều là tùy chọn: BẮT BUỘC gắn nhãn `(Optional)` và nêu rõ người dùng có thể bỏ qua để sang bước tiếp theo.",
+            "- CHỈ gắn `AGENT_CHOICES_JSON` (`kind=\"confirm_update\"`) nếu người dùng vừa yêu cầu sửa hoặc bạn đề xuất một thay đổi/bổ sung cụ thể mới trong lượt này; KHÔNG lặp lại lỗi cũ đã sửa xong.",
+        ])
+    else:
+        lines.extend([
+            "- Chính sách lượt này: Ưu tiên xử lý các mục `required=true` trong CHECKLIST (hoặc lỗi Validate nếu có) trước.",
+            "- Khi đề xuất phương án/nội dung mẫu cụ thể cho các mục còn thiếu hoặc cần sửa, hãy gắn `AGENT_CHOICES_JSON` (`clarify_field` hoặc `confirm_update`, tối đa 4 câu hỏi, mỗi phương án viết tiếng Việt rõ nghĩa).",
+        ])
+    lines.append(
+        "- Lưu ý `OPEN QUESTIONS`: CHỈ dùng để tham khảo (người dùng tự chốt ở SEC-07) — TUYỆT ĐỐI KHÔNG biến OQ thành câu hỏi chốt hay `AGENT_CHOICES_JSON`."
+    )
+    return "\n".join(lines)
 
 
 def _is_redundant_save_question(question: str) -> bool:
@@ -157,6 +213,8 @@ def _is_forbidden_choice_block(
         if _OPEN_EDIT_INVITATION_RE.search(q_text) and not _SAVE_APPLY_ACTION_RE.search(q_text):
             return True
         opts = [o for o in (q.get("options") or []) if isinstance(o, dict)]
+        if opts and all(_BARE_GENERIC_OPTION_RE.match(str(o.get("label") or "").strip()) for o in opts):
+            return True
         if opts and any(
             _FORBIDDEN_CHOICE_TOPIC_RE.search(f"{o.get('label', '')} {o.get('value', '')}")
             or (
@@ -179,14 +237,18 @@ def sanitize_agent_choice_cards(
     raw = str(text or "")
     if not raw.strip():
         return raw
-    existing = _CHOICE_BLOCK_RE.search(raw)
-    if existing and _is_forbidden_choice_block(
-        existing.group(1),
-        active_section=active_section,
-        section_completed=section_completed,
-    ):
-        return _CHOICE_BLOCK_RE.sub("", raw).rstrip()
-    return raw
+
+    def _filter_match(match: re.Match[str]) -> str:
+        if _is_forbidden_choice_block(
+            match.group(1),
+            active_section=active_section,
+            section_completed=section_completed,
+        ):
+            return ""
+        return match.group(0)
+
+    cleaned = _CHOICE_BLOCK_RE.sub(_filter_match, raw)
+    return cleaned.rstrip() if cleaned != raw else raw
 
 
 _CROSS_SECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -202,7 +264,10 @@ def _infer_cross_section_target(text: str, active_section: str | None) -> str | 
         return None
     current = active_section.strip().lower()
     for sec_id, pattern in _CROSS_SECTION_PATTERNS:
-        if sec_id != current and pattern.search(text or ""):
+        if sec_id == current:
+            continue
+        match = pattern.search(text or "")
+        if match and not _COMPARISON_CUE_RE.search(match.group(0)):
             return sec_id
     return None
 
@@ -267,7 +332,7 @@ def ensure_confirmation_choice_card(
             agree_option,
             {
                 "label": "Chưa áp dụng: Tôi muốn chỉnh sửa thêm trước khi lưu",
-                "value": "Chưa lưu vội, tôi muốn chỉnh sửa thêm nội dung trước khi áp dụng.",
+                "value": "Không, để tôi tự chỉnh sửa thêm trước khi áp dụng.",
             },
         ],
     }
@@ -349,6 +414,10 @@ def _serialize_structured_choices(
             value = str(opt.value or "").strip()
             if not label or not value:
                 continue
+            if label.lower() in {"khác", "other"}:
+                continue
+            if " " not in value and re.match(r"^[a-z0-9_:-]+$", value, re.I) and len(label) > len(value):
+                value = label
             item: dict[str, object] = {"label": label, "value": value}
             if opt.recommended:
                 item["recommended"] = True
@@ -418,6 +487,14 @@ async def ensure_structured_choice_card(
     ):
         return raw
 
+    if section_completed:
+        last_q = _extract_last_question_sentence(raw)
+        if last_q and (
+            _is_redundant_save_question(last_q)
+            or (_OPEN_EDIT_INVITATION_RE.search(last_q) and not _SAVE_APPLY_ACTION_RE.search(last_q))
+        ):
+            return raw
+
     try:
         import litellm
         from config.model_config import api_base_url, api_key, fast_model
@@ -426,8 +503,14 @@ async def ensure_structured_choice_card(
         if not model_id:
             return raw
 
+        completed_hint = (
+            "\nTrạng thái section: ĐÃ HOÀN THÀNH (CHỈ đặt should_show=true nếu có đề xuất cập nhật/tinh chỉnh cụ thể; "
+            "đặt should_show=false nếu chỉ hỏi mở hoặc hỏi lưu lại bản đã lưu)."
+            if section_completed
+            else ""
+        )
         user_prompt = (
-            f"Section hiện tại: {active_section or 'unknown'}\n\n"
+            f"Section hiện tại: {active_section or 'unknown'}{completed_hint}\n\n"
             f"Nội dung trả lời của assistant:\n{raw}"
         )
         response = await litellm.acompletion(
@@ -479,24 +562,31 @@ def mark_completed_section_questions_optional(
         body = raw
         suffix = ""
 
-    if "?" not in body or re.search(r"\boptional\b|tùy\s*chọn|không\s*bắt\s*buộc", body, re.I):
+    if "?" not in body:
         return raw
 
-    updated, heading_hits = _QUESTION_HEADING_RE.subn(r"\1 (Optional)", body)
-    updated, list_hits = _LIST_QUESTION_LINE_RE.subn(r"\1(Optional) \2", updated)
+    had_structural_questions = bool(
+        _QUESTION_HEADING_RE.search(body) or _LIST_QUESTION_LINE_RE.search(body)
+    )
+    updated = _QUESTION_HEADING_RE.sub(
+        lambda m: m.group(1) if _OPTIONAL_LABEL_RE.search(m.group(1)) else f"{m.group(1)} (Optional)",
+        body,
+    )
+    updated = _LIST_QUESTION_LINE_RE.sub(
+        lambda m: m.group(0) if _OPTIONAL_LABEL_RE.search(m.group(0)) else f"{m.group(1)}(Optional) {m.group(2)}",
+        updated,
+    )
 
-    if heading_hits == 0 and list_hits == 0:
+    if not had_structural_questions:
         lines = updated.splitlines()
-        for idx in range(len(lines) - 1, -1, -1):
-            line = lines[idx]
-            if "?" in line and line.strip():
+        for idx, line in enumerate(lines):
+            if "?" in line and line.strip() and not _OPTIONAL_LABEL_RE.search(line):
                 stripped = line.lstrip()
                 indent = line[: len(line) - len(stripped)]
                 if stripped.startswith("**"):
                     lines[idx] = f"{indent}**(Optional) {stripped[2:]}"
                 else:
                     lines[idx] = f"{indent}(Optional) {stripped}"
-                break
         updated = "\n".join(lines)
 
     return f"{updated}{suffix}" if suffix else updated

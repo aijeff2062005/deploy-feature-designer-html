@@ -77,6 +77,15 @@ Không nói đã lưu đầy đủ đặc tả màn hình chỉ dựa trên vi�
 - Capture an incoming handoff when the user says this work continues approved prior work or an applicable approved Wiki source is available. Use its source metadata and ask only for missing entry conditions. Do not require every feature to separately confirm that it has no predecessor.
 - Treat a destination screen mentioned for handoff as an interface boundary only; do not include its detailed design in this feature's Scope In.
 
+## Screen Specifications & Navigation Contract
+- Whenever `screen_specs` appears in `CHECKLIST` (missing, incomplete `screen_id`, unreviewed `navigation`, or unknown target), proactively draft a proposed ordered list of screens derived from the feature brief, `scope_in`, `workflow` (if present), and applicable approved Project Wiki sources.
+- Present each proposed screen clearly with:
+  - `screen_id` (short stable slug/ID), `name`, `sequence`, and `purpose`
+  - key UI `sections` and user `actions`
+  - explicit in-feature `navigation`: exact destination `screen_id` values within THIS feature, or `[]` if the screen has no internal navigation.
+- Do NOT put external or successor-feature screens into in-feature `navigation` — out-of-feature destinations belong to `continuity`.
+- Ask the user one focused confirmation question and attach `AGENT_CHOICES_JSON` at the end so the user can either confirm the proposed `screen_specs` and `navigation` in one click or specify screens/routes to adjust.
+
 ## CÁCH ĐỌC TRẠNG THÁI FLAG TRONG CHECKLIST
 
 | Status | Ý nghĩa | Hành động của bạn |

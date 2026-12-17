@@ -34,10 +34,12 @@ from pydantic import BaseModel, Field
 from .. import knowledge
 from ..core.errors import AppError
 from ..designsystem.direction import direction_theme
+from ..designsystem.logo import logo_data_url
 from ..designsystem.service import DesignContext, design_context
 from ..models import DEFAULT_DESIGN_SYSTEM, SCREEN_WIDTHS, RunStage, RunStatus, RunView, ScreenWrite, SessionView, StyleCandidate
 from ..render import fragment_of
 from ..render.assets import inline_assets
+from ..storage.assets import read_asset
 from ..render.images import (
     MEDIA_RESOLUTION_BUDGET_SECONDS,
     inject_media_slots,
@@ -1032,8 +1034,8 @@ class HtmlDesigner:
                 "Do not include that line when no question is being asked. The user can always answer in their own words. "
                 "Once context is sufficient, summarize it and ask the user to confirm or correct it. Then propose a representative "
                 "screen grounded in the confirmed project purpose and ask for approval. Only after approval, mark one representative "
-                "screen and its content confirmed in the brief, set scope_confirmed=true, and proceed to the rendered three-style "
-                "preview gallery. The gallery options must be genuinely distinct directions generated for this product. "
+                "screen and its content confirmed in the brief, set scope_confirmed=true, and let the workflow ask for brand logo creation "
+                "before generating the rendered three-style preview gallery. The gallery options must be genuinely distinct directions generated for this product. "
                 "Do not start a feature UI spec after the user selects a gallery option; that selection saves the project-wide baseline."
             )
             run_prompt = project_context + "\n\nProject title and description are already in Current brief.\nUser message: " + user_prompt
@@ -1112,8 +1114,12 @@ class HtmlDesigner:
                 decision.brief = brief
                 decision.intent = "start_design"
                 decision.reply = f"Đã chọn phong cách {selected.name}. Mình sẽ dùng hướng này để lập UI spec cho các screen đã chốt."
-        # Style candidates are generated and stored by the backend; do not let a
-        # later router turn accidentally replace or hallucinate the gallery.
+        # Style & logo state are managed by backend endpoints/workflow; do not let
+        # a later router turn accidentally wipe them.
+        decision.brief.brand_logo = brief.brand_logo
+        decision.brief.logo_candidates = brief.logo_candidates
+        decision.brief.logo_step_shown = brief.logo_step_shown
+        decision.brief.logo_confirmed = brief.logo_confirmed
         decision.brief.style_candidates = brief.style_candidates
         decision.brief.style_preview_shown = brief.style_preview_shown
         decision.brief.selected_style_key = brief.selected_style_key
@@ -1162,6 +1168,24 @@ class HtmlDesigner:
             and any(candidate.key == brief.selected_style_key for candidate in brief.style_candidates)
         )
         if decision.intent == "start_design" and not valid_style_choice:
+            if session.source == "project-design-system" and not brief.logo_confirmed:
+                brief.logo_step_shown = True
+                await self.store.save_design_brief(session.id, brief)
+                logo_prompt_msg = (
+                    "Trước khi mình dựng 3 màn hình gợi ý cho dự án, bạn muốn chuẩn bị logo thương hiệu theo cách nào? "
+                    "Bạn có thể để mình gợi ý 3 phong cách logo hoặc tự tải file logo sẵn có (PNG, SVG, WebP) ngay bên dưới nhé."
+                )
+                await self._trace_decision(run, "logo_step.gate", "project-design-system requires confirmed logo before 3 previews", "prompt_logo_step", {
+                    "logo_step_shown": brief.logo_step_shown,
+                    "logo_confirmed": brief.logo_confirmed,
+                })
+                await self._emit(run, "assistant.message", {"intent": "gather", "message": logo_prompt_msg})
+                await self._emit(run, "logo.setup", {
+                    "product_name": brief.product_name,
+                    "allowed_formats": ["png", "svg", "webp"],
+                })
+                await self._stage(run, RunStage.FINISHED, RunStatus.COMPLETED, intent="gather", assistant_message=logo_prompt_msg)
+                return
             await self._trace_decision(run, "style_choice.validation", "intent == start_design and not valid_style_choice", "generate_style_previews", {
                 "style_preview_shown": brief.style_preview_shown,
                 "style_direction_present": bool(brief.style_direction),
@@ -1564,6 +1588,17 @@ class HtmlDesigner:
         preview_assets = relevant_assets(f"{product_query} {screen.name} {default_purpose}")
         asset_catalog = [{key: value for key, value in asset.items() if key != "path"}
                          for asset in preview_assets]
+        brand_logo_data_url = ""
+        brand_logo_description = "(none)"
+        if brief.brand_logo:
+            raw_logo = read_asset(session.project_id, brief.brand_logo.asset_id)
+            if raw_logo:
+                brand_logo_data_url = logo_data_url(raw_logo, brief.brand_logo.mime_type)
+                brand_logo_description = (
+                    f"Confirmed brand logo '{brief.brand_logo.name or brief.product_name}' "
+                    f"({brief.brand_logo.width}x{brief.brand_logo.height}, {brief.brand_logo.mime_type}). "
+                    "Render it using <img src=\"__DESIGNER_BRAND_LOGO__\" ...> in the screen header/brand area."
+                )
 
         total_usage: dict[str, int] = {}
 
@@ -1779,6 +1814,7 @@ class HtmlDesigner:
                     screen=screen_context, style_name=candidate.name,
                     style_direction=candidate.direction or candidate.tagline,
                     assigned_visual_asset=asset_description,
+                    assigned_brand_logo=brand_logo_description,
                     available_media_slots=media_slot_context,
                     available_preview_controls=preview_control_context,
                     visual_contract=candidate.model_dump_json(exclude={"key", "name", "tagline", "direction", "recommended"}),
@@ -1812,6 +1848,8 @@ class HtmlDesigner:
                         html = html.replace(html_lib.escape(blocked_url, quote=True), token).replace(blocked_url, token)
             html = inject_media_slots(html, accepted_slot_media, slot_ids)
             render_html = html
+            if brand_logo_data_url and "__DESIGNER_BRAND_LOGO__" in render_html:
+                render_html = render_html.replace("__DESIGNER_BRAND_LOGO__", brand_logo_data_url)
             asset_included = False
             if assigned_asset and asset_data:
                 if "__DESIGNER_PREVIEW_ASSET__" in render_html:

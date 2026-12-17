@@ -633,8 +633,16 @@ export const BRIDGE_SCRIPT_JS = `
         break;
       }
     }
+    var veId = el.getAttribute("data-ve-id") || "";
+    var matchIndex = 0;
+    if (veId) {
+      var sameNodes = document.querySelectorAll('[data-ve-id="' + CSS.escape(veId) + '"]');
+      var idx = Array.prototype.indexOf.call(sameNodes, el);
+      if (idx >= 0) matchIndex = idx;
+    }
     return {
-      veId: el.getAttribute("data-ve-id") || "",
+      veId: veId,
+      matchIndex: matchIndex,
       tag: el.tagName.toLowerCase(),
       idAttr: el.getAttribute("id") || "",
       className: typeof el.className === "string" ? el.className : "",
@@ -1140,7 +1148,9 @@ export const BRIDGE_SCRIPT_JS = `
         window.scrollTo(0, payload.scrollY);
       }
       if (payload.veId) {
-        var found = document.querySelector('[data-ve-id="' + CSS.escape(payload.veId) + '"]');
+        var rMatches = document.querySelectorAll('[data-ve-id="' + CSS.escape(payload.veId) + '"]');
+        var targetIdx = typeof payload.matchIndex === "number" && payload.matchIndex >= 0 ? payload.matchIndex : 0;
+        var found = rMatches[targetIdx] || rMatches[0];
         if (found) selectElement(found, true);
       }
     } else if (msg.type === "load-font") {

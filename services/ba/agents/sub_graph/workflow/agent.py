@@ -15,6 +15,7 @@ from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
+from agents.ba_agent.constants import INTERNAL_START_TOKEN
 from agents.sub_graph.shared.constants import (
     PENDING_SEMANTIC,
     WF_DISCUSSION_HISTORY_TURNS,
@@ -40,8 +41,10 @@ from agents.sub_graph.shared.response_sanitize import strip_internal_package_cha
 from agents.sub_graph.shared.wiki_context import format_approved_wiki_context
 from agents.sub_graph.shared.choices_prompt import (
     USER_CHOICES_INSTRUCTION,
+    build_section_guidance_block,
     ensure_choice_card_after_model,
     ensure_structured_choice_card,
+    mark_completed_section_questions_optional,
     sanitize_agent_choice_cards,
 )
 from agents.sub_graph.workflow.schemas import WorkflowData, WorkflowPatch
@@ -427,6 +430,8 @@ async def wf_extractor_inject(
     callback_context: CallbackContext, llm_request: LlmRequest
 ) -> LlmResponse | None:
     user_text = extract_latest_user_text(callback_context, llm_request)
+    if user_text.lstrip().startswith(INTERNAL_START_TOKEN):
+        return empty_extractor_response(WorkflowData().model_dump_json())
     if should_skip_extractor_for_question(user_text):
         return empty_extractor_response(WorkflowData().model_dump_json())
     # Fast-path direct ingest when user pastes a complete structured Markdown workflow table.
@@ -655,8 +660,9 @@ async def wf_discussion_inject(
         f"=== BUSINESS RULES ===\n{json.dumps(br, ensure_ascii=False, indent=2)}\n\n"
         f"=== WORKFLOW ===\n{json.dumps(wf, ensure_ascii=False, indent=2)}\n\n"
         f"=== CHECKLIST ===\n{json.dumps(checklist, ensure_ascii=False, indent=2)}\n\n"
+        f"{build_section_guidance_block(callback_context.state, 'workflow', checklist)}\n\n"
         f"=== PACKAGE CHANGE REVIEW (deterministic checks; source of truth) ===\n{json.dumps(current_review, ensure_ascii=False, indent=2)}\n\n"
-        f"=== OPEN QUESTIONS ===\n{json.dumps(trim_open_items(callback_context.state.get('open_questions', [])), ensure_ascii=False)}\n\n"
+        f"=== OPEN QUESTIONS (tham khảo — chốt ở SEC-07, KHÔNG tạo Choice Card) ===\n{json.dumps(trim_open_items(callback_context.state.get('open_questions', [])), ensure_ascii=False)}\n\n"
         f"=== ASSUMPTIONS ===\n{json.dumps(trim_open_items(callback_context.state.get('assumptions', [])), ensure_ascii=False)}\n\n"
         f"=== OQ SYNC RESULT ===\n{json.dumps(callback_context.state.get('_oq_sync_result') or {}, ensure_ascii=False)}\n"
         f"=== EXPLICIT OQ ANSWER IDS THIS TURN ===\n{json.dumps(callback_context.state.get('_oq_user_explicit_answer_ids') or [], ensure_ascii=False)}",
@@ -792,10 +798,17 @@ async def wf_change_review_after(
             "hoặc điểm đích (`Target`) tường minh nên chưa thể sinh sơ đồ BPMN."
             + choice_tail
         )
+    sections_status = state.get("sections_status") or {}
+    last_validation = state.get("last_validation") or {}
+    has_failed_val = str(last_validation.get("status") or "").lower() == "failed"
+    wf_completed = (
+        str(sections_status.get("workflow") or "").lower() == "completed"
+        and not has_failed_val
+    )
     base_text = sanitize_agent_choice_cards(
         base_text,
         active_section="workflow",
-        section_completed=False,
+        section_completed=wf_completed,
     )
     extra_block = "\n".join(lines)
     choice_marker = "<!-- AGENT_CHOICES_JSON:"
@@ -809,6 +822,8 @@ async def wf_change_review_after(
         if wf_f7_failed:
             wf_f7_choice = json.dumps(
                 {
+                    "kind": "confirm_update",
+                    "section": "workflow",
                     "question": "Bạn muốn xử lý lỗi kết nối các nhánh Workflow (WF-F7) như thế nào?",
                     "multi": False,
                     "options": [
@@ -819,23 +834,20 @@ async def wf_change_review_after(
                         },
                         {
                             "label": "Phương án 2: Tôi sẽ tự mô tả lại nguồn và đích cho từng nhánh",
-                            "value": "Tôi muốn tự mô tả lại Source Step và điểm đích cho từng nhánh bị lỗi kết nối.",
+                            "value": "Không, để tôi tự mô tả lại Source Step và điểm đích cho từng nhánh.",
                         },
                     ],
                 },
                 ensure_ascii=False,
             )
             updated_text = f"{updated_text}\n\n<!-- AGENT_CHOICES_JSON:{wf_f7_choice} -->"
-    sections_status = state.get("sections_status") or {}
-    last_validation = state.get("last_validation") or {}
-    has_failed_val = str(last_validation.get("status") or "").lower() == "failed"
-    wf_completed = (
-        str(sections_status.get("workflow") or "").lower() == "completed"
-        and not has_failed_val
-    )
-    llm_response.content.parts[0].text = await ensure_structured_choice_card(
+    enriched = await ensure_structured_choice_card(
         updated_text,
         active_section="workflow",
+        section_completed=wf_completed,
+    )
+    llm_response.content.parts[0].text = mark_completed_section_questions_optional(
+        enriched,
         section_completed=wf_completed,
     )
 

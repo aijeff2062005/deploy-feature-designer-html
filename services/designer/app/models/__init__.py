@@ -175,6 +175,32 @@ class StyleCandidate(BaseModel):
     )
 
 
+class LogoCandidate(BaseModel):
+    key: str = Field(min_length=1, max_length=60)
+    name: str = Field(min_length=1, max_length=120)
+    style_label: str = ""
+    rationale: str = ""
+    svg: str = Field(min_length=10, max_length=60_000)
+    width: int = Field(default=240, ge=16, le=2048)
+    height: int = Field(default=80, ge=16, le=2048)
+
+
+class BrandLogo(BaseModel):
+    source: Literal["agent", "upload"] = "upload"
+    asset_id: str = Field(min_length=1, max_length=80)
+    original_asset_id: str = ""
+    mime_type: str = Field(min_length=1, max_length=120)
+    name: str = ""
+    style_label: str = ""
+    width: int = Field(default=240, ge=1, le=4096)
+    height: int = Field(default=80, ge=1, le=4096)
+    original_width: int = Field(default=240, ge=1, le=16384)
+    original_height: int = Field(default=80, ge=1, le=16384)
+    auto_cropped: bool = False
+    background_removed: bool = False
+    crop_note: str = ""
+
+
 class DesignBrief(BaseModel):
     product_name: str = ""
     product_description: str = ""
@@ -185,6 +211,10 @@ class DesignBrief(BaseModel):
     scope_confirmed: bool = False
     # English keywords (product type, industry, audience, platform) to retrieve design knowledge.
     design_query: str = ""
+    brand_logo: BrandLogo | None = None
+    logo_candidates: list[LogoCandidate] = Field(default_factory=list, max_length=5)
+    logo_step_shown: bool = False
+    logo_confirmed: bool = False
     style_candidates: list[StyleCandidate] = Field(default_factory=list, max_length=5)
     selected_style_key: str = ""
     style_direction: str = ""

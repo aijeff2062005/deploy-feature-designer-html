@@ -6,17 +6,27 @@ import hashlib
 import json
 import logging
 import re
+from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, status
 from platform_core.fastapi import auth_disabled, require_project
 from pydantic import BaseModel, Field
 
-from ..core.errors import not_found
-from ..models import RunCreate, RunView
-from .access import DESIGNER_ROLE, current_username
+from ..core.errors import AppError, not_found
+from ..designsystem.logo import (
+    crop_logo_manual,
+    logo_data_url,
+    process_uploaded_logo,
+    sanitize_svg_keep_viewbox,
+    sanitize_svg_logo,
+    save_brand_logo_asset,
+)
+from ..models import BrandLogo, LogoCandidate, RunCreate, RunView, SessionView
+from ..storage.assets import read_asset
+from .access import DESIGNER_ROLE, current_user_id, current_username
 from ..storage.layout import project_design_wiki_key
-from ..models import SessionView
 
 router = APIRouter(prefix="/api/v1", tags=["Project Wiki"])
 logger = logging.getLogger(__name__)
@@ -42,6 +52,45 @@ class CreateProjectDesignSession(BaseModel):
     project_name: str = Field(min_length=1, max_length=200)
     project_description: str = Field(default="", max_length=4_000)
     design_system_id: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class LogoSuggestionSet(BaseModel):
+    candidates: list[LogoCandidate] = Field(min_length=3, max_length=3)
+
+
+class ConfirmProjectLogo(BaseModel):
+    source: Literal["agent", "upload"]
+    candidate_key: str | None = Field(default=None, max_length=60)
+
+
+class ManualCropLogo(BaseModel):
+    x: float = Field(ge=0.0, lt=1.0)
+    y: float = Field(ge=0.0, lt=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+    remove_background: bool = True
+
+
+class ToggleLogoBackground(BaseModel):
+    remove_background: bool
+
+
+def _logo_candidate_payload(item: LogoCandidate) -> dict[str, object]:
+    data = item.model_dump(mode="json")
+    data["data_url"] = logo_data_url(item.svg.encode("utf-8"), "image/svg+xml")
+    return data
+
+
+def _brand_logo_data_url(
+    logo: BrandLogo | None, project_id: str | None, *, use_original: bool = False
+) -> str | None:
+    if not logo:
+        return None
+    target_id = (logo.original_asset_id or logo.asset_id) if use_original else logo.asset_id
+    raw = read_asset(project_id, target_id)
+    if not raw:
+        return None
+    return logo_data_url(raw, logo.mime_type)
 
 
 def _require(project_id: str, role: str | None = None) -> None:
@@ -162,6 +211,7 @@ async def approve_project_template(
         "source_session_id": str(session.id), "source_run_id": str(run.id),
         "selected_style_contract": candidate.model_dump(mode="json"),
         "selected_preview": selected_sample, "preview_image_mime": image_mime,
+        "brand_logo": brief.brand_logo.model_dump(mode="json") if brief.brand_logo else None,
         "design_system_path": design_system_path, "design_system": design_system,
     })
     template_body = (
@@ -194,6 +244,7 @@ async def approve_project_template(
     contract = candidate.model_dump(mode="json")
     baseline = {
         "contract": contract,
+        "brand_logo": brief.brand_logo.model_dump(mode="json") if brief.brand_logo else None,
         "design_system_id": session.design_system_id,
         "platforms": brief.platforms or [preview_event.payload.get("platform", "responsive")],
         "selected_ui_sample": selected_sample,
@@ -206,9 +257,21 @@ async def approve_project_template(
         "source_feature_title": None,
     }
     palette = contract.get("palette", {})
+    logo_lines = (
+        [
+            "## Brand Logo",
+            f"- Source: {brief.brand_logo.source}",
+            f"- Asset ID: `{brief.brand_logo.asset_id}`",
+            f"- Dimensions: {brief.brand_logo.width}×{brief.brand_logo.height}",
+            "",
+        ]
+        if brief.brand_logo
+        else []
+    )
     markdown = "\n".join([
         "# Project Design System", "",
         "Reusable project-wide visual baseline and selected rendered UI sample.", "",
+        *logo_lines,
         "## Approved direction", f"- Name: {candidate.name}", f"- Summary: {candidate.direction or candidate.tagline}",
         f"- Density: {candidate.density}", f"- Radius: {candidate.radius}", "",
         "## Semantic color tokens", *[f"- {name}: `{value}`" for name, value in palette.items()], "",
@@ -465,3 +528,308 @@ async def create_style_previews(request: Request, session_id: UUID) -> RunView:
     })
     request.app.state.runs.start(run.id)
     return run
+
+
+@router.get("/project-design-system/sessions/{session_id}/logo/state")
+async def get_project_logo_state(request: Request, session_id: UUID) -> dict[str, object]:
+    """Return the current logo step status, saved brand logo, and suggested candidates."""
+    store = request.app.state.store
+    session = await store.get_session(session_id)
+    if session is None:
+        raise not_found("Session")
+    _require(session.project_id or "")
+    brief = await store.get_design_brief(session_id)
+    return {
+        "logo_step_shown": brief.logo_step_shown,
+        "logo_confirmed": brief.logo_confirmed,
+        "brand_logo": brief.brand_logo.model_dump(mode="json") if brief.brand_logo else None,
+        "brand_logo_data_url": _brand_logo_data_url(brief.brand_logo, session.project_id),
+        "original_logo_data_url": _brand_logo_data_url(brief.brand_logo, session.project_id, use_original=True),
+        "candidates": [_logo_candidate_payload(item) for item in brief.logo_candidates],
+    }
+
+
+@router.post("/project-design-system/sessions/{session_id}/logo/suggest")
+async def suggest_project_logos(request: Request, session_id: UUID) -> dict[str, object]:
+    """Generate 3 distinct SVG brand logo styles tailored to the project context."""
+    store = request.app.state.store
+    session = await store.get_session(session_id)
+    if session is None:
+        raise not_found("Session")
+    _require(session.project_id or "", DESIGNER_ROLE)
+    brief = await store.get_design_brief(session_id)
+    runs = await store.list_runs(session_id)
+    context_notes = "\n".join(
+        f"- User: {r.prompt}\n  Assistant: {r.assistant_message or ''}"
+        for r in runs[-4:]
+        if r.prompt
+    )
+    prompt = (
+        "You are a senior brand identity designer. Create exactly 3 distinct, original SVG brand logo proposals "
+        "for this project so the user can choose one before generating 3 UI design system previews.\n\n"
+        f"Project name: {brief.product_name or session.title}\n"
+        f"Project description: {brief.product_description or '(not provided)'}\n"
+        f"Platforms: {', '.join(brief.platforms) or 'responsive'}\n"
+        f"Recent design Q&A:\n{context_notes or '(none)'}\n\n"
+        "Requirements for the 3 candidates:\n"
+        "1. Produce 3 genuinely different logo styles: (a) Minimalist Geometric Icon + Wordmark, "
+        "(b) Playful / Organic Emblem + Wordmark, and (c) Bold Monogram Badge / Modern Tech Mark.\n"
+        "2. Each candidate must have a unique short `key` (e.g. 'logo-minimal', 'logo-emblem', 'logo-monogram'), "
+        "concise Vietnamese `name`, `style_label`, short Vietnamese `rationale`, `width` (240), `height` (80), "
+        "and a clean self-contained inline `<svg viewBox=\"0 0 240 80\" ...>`.\n"
+        "3. SVG rules: use clean vector primitives (`<rect>`, `<circle>`, `<path>`, `<polygon>`, `<text>`), "
+        "harmonious colors derived strictly from the product context, transparent background (no full white canvas box), "
+        "explicit `font-family=\"Inter, system-ui, sans-serif\"` on any `<text>`, crisp spacing, and NO `<script>`, "
+        "NO external URLs/images, NO event attributes."
+    )
+    settings = request.app.state.settings
+    result = await request.app.state.llm.structured(
+        prompt=prompt,
+        schema=LogoSuggestionSet,
+        model=settings.effective_designer_model,
+    )
+    sanitized: list[LogoCandidate] = []
+    for idx, item in enumerate(result.candidates[:3], start=1):
+        svg_clean, width, height, _, _, _, _ = sanitize_svg_logo(item.svg)
+        sanitized.append(
+            LogoCandidate(
+                key=item.key or f"logo-style-{idx}",
+                name=item.name,
+                style_label=item.style_label or f"Phong cách {idx}",
+                rationale=item.rationale,
+                svg=svg_clean,
+                width=width,
+                height=height,
+            )
+        )
+    brief.logo_candidates = sanitized
+    brief.logo_step_shown = True
+    await store.save_design_brief(session_id, brief)
+    return {"candidates": [_logo_candidate_payload(item) for item in sanitized]}
+
+
+@router.post("/project-design-system/sessions/{session_id}/logo/upload")
+async def upload_project_logo(
+    request: Request,
+    session_id: UUID,
+    filename: str = Query(..., min_length=1, max_length=240),
+    remove_background: bool = Query(default=True),
+) -> dict[str, object]:
+    """Upload a PNG, SVG, or WebP logo and auto-crop/fit it into the brand logo frame."""
+    store = request.app.state.store
+    session = await store.get_session(session_id)
+    if session is None:
+        raise not_found("Session")
+    _require(session.project_id or "", DESIGNER_ROLE)
+    raw = await request.body()
+    processed = process_uploaded_logo(
+        raw,
+        filename,
+        request.headers.get("content-type", ""),
+        remove_background=remove_background,
+    )
+    original_bytes = (
+        sanitize_svg_keep_viewbox(raw.decode("utf-8", errors="replace"))
+        if processed.ext == "svg"
+        else raw
+    )
+    original_asset_id = save_brand_logo_asset(session.project_id, original_bytes, processed.ext)
+    asset_id = save_brand_logo_asset(session.project_id, processed.data, processed.ext)
+    logo = BrandLogo(
+        source="upload",
+        asset_id=asset_id,
+        original_asset_id=original_asset_id,
+        mime_type=processed.mime_type,
+        name=Path(filename).stem[:120] or "Brand Logo",
+        style_label=processed.ext.upper(),
+        width=processed.width,
+        height=processed.height,
+        original_width=processed.original_width,
+        original_height=processed.original_height,
+        auto_cropped=processed.auto_cropped,
+        background_removed=processed.background_removed,
+        crop_note=processed.crop_note,
+    )
+    brief = await store.get_design_brief(session_id)
+    brief.brand_logo = logo
+    brief.logo_step_shown = True
+    brief.logo_confirmed = False
+    await store.save_design_brief(session_id, brief)
+    return {
+        "logo": logo.model_dump(mode="json"),
+        "data_url": logo_data_url(processed.data, processed.mime_type),
+        "original_data_url": logo_data_url(original_bytes, processed.mime_type),
+    }
+
+
+async def _reprocess_uploaded_logo(
+    request: Request,
+    session_id: UUID,
+    processor: object,
+) -> dict[str, object]:
+    store = request.app.state.store
+    session = await store.get_session(session_id)
+    if session is None:
+        raise not_found("Session")
+    _require(session.project_id or "", DESIGNER_ROLE)
+    brief = await store.get_design_brief(session_id)
+    existing = brief.brand_logo
+    if existing is None or existing.source != "upload":
+        raise AppError(
+            "LOGO_NOT_UPLOADED",
+            "Chưa có logo tải lên",
+            "Vui lòng tải lên tệp logo PNG, SVG hoặc WebP trước khi chỉnh sửa.",
+            422,
+        )
+    source_asset_id = existing.original_asset_id or existing.asset_id
+    original_bytes = read_asset(session.project_id, source_asset_id)
+    if not original_bytes:
+        raise not_found("Original logo asset")
+    ext_hint = existing.style_label.lower() if existing.style_label else "png"
+    processed = processor(original_bytes, f"{existing.name or 'logo'}.{ext_hint}", existing.mime_type)  # type: ignore[operator]
+    new_asset_id = save_brand_logo_asset(session.project_id, processed.data, processed.ext)
+    updated = BrandLogo(
+        source="upload",
+        asset_id=new_asset_id,
+        original_asset_id=source_asset_id,
+        mime_type=processed.mime_type,
+        name=existing.name,
+        style_label=processed.ext.upper(),
+        width=processed.width,
+        height=processed.height,
+        original_width=processed.original_width,
+        original_height=processed.original_height,
+        auto_cropped=processed.auto_cropped,
+        background_removed=processed.background_removed,
+        crop_note=processed.crop_note,
+    )
+    brief.brand_logo = updated
+    brief.logo_step_shown = True
+    brief.logo_confirmed = False
+    await store.save_design_brief(session_id, brief)
+    return {
+        "logo": updated.model_dump(mode="json"),
+        "data_url": logo_data_url(processed.data, processed.mime_type),
+        "original_data_url": logo_data_url(original_bytes, processed.mime_type),
+    }
+
+
+@router.post("/project-design-system/sessions/{session_id}/logo/crop")
+async def crop_project_logo(
+    request: Request,
+    session_id: UUID,
+    body: ManualCropLogo,
+) -> dict[str, object]:
+    """Manually crop the previously uploaded logo from its preserved original asset."""
+    return await _reprocess_uploaded_logo(
+        request,
+        session_id,
+        lambda raw_bytes, fname, mime: crop_logo_manual(
+            raw_bytes,
+            fname,
+            mime,
+            x=body.x,
+            y=body.y,
+            width=body.width,
+            height=body.height,
+            remove_background=body.remove_background,
+        ),
+    )
+
+
+@router.post("/project-design-system/sessions/{session_id}/logo/background")
+async def toggle_project_logo_background(
+    request: Request,
+    session_id: UUID,
+    body: ToggleLogoBackground,
+) -> dict[str, object]:
+    """Toggle automatic uniform-background removal on the uploaded logo."""
+    return await _reprocess_uploaded_logo(
+        request,
+        session_id,
+        lambda raw_bytes, fname, mime: process_uploaded_logo(
+            raw_bytes,
+            fname,
+            mime,
+            remove_background=body.remove_background,
+        ),
+    )
+
+
+@router.post("/project-design-system/sessions/{session_id}/logo/confirm", status_code=status.HTTP_202_ACCEPTED)
+async def confirm_project_logo(
+    request: Request,
+    session_id: UUID,
+    body: ConfirmProjectLogo,
+) -> dict[str, object]:
+    """Confirm the selected/uploaded logo and enqueue generation of the 3 UI style previews."""
+    store = request.app.state.store
+    session = await store.get_session(session_id)
+    if session is None:
+        raise not_found("Session")
+    _require(session.project_id or "", DESIGNER_ROLE)
+    brief = await store.get_design_brief(session_id)
+    if body.source == "agent":
+        candidate = next((c for c in brief.logo_candidates if c.key == body.candidate_key), None)
+        if candidate is None:
+            raise not_found("Logo candidate")
+        svg_bytes = candidate.svg.encode("utf-8")
+        asset_id = save_brand_logo_asset(session.project_id, svg_bytes, "svg")
+        brief.brand_logo = BrandLogo(
+            source="agent",
+            asset_id=asset_id,
+            mime_type="image/svg+xml",
+            name=candidate.name,
+            style_label=candidate.style_label,
+            width=candidate.width,
+            height=candidate.height,
+            original_width=candidate.width,
+            original_height=candidate.height,
+            auto_cropped=False,
+            crop_note=f"Logo đề xuất bởi Agent ({candidate.style_label or candidate.name}).",
+        )
+    else:
+        if brief.brand_logo is None or brief.brand_logo.source != "upload":
+            raise AppError(
+                "LOGO_NOT_UPLOADED",
+                "Chưa có logo tải lên",
+                "Vui lòng tải lên tệp logo PNG, SVG hoặc WebP trước khi xác nhận.",
+                422,
+            )
+
+    brief.logo_confirmed = True
+    brief.logo_step_shown = True
+    brief.style_candidates = []
+    brief.selected_style_key = ""
+    brief.style_name = None
+    brief.style_direction = ""
+    brief.selected_style_contract = {}
+    brief.style_preview_shown = False
+    await store.save_design_brief(session_id, brief)
+
+    platform = (brief.platforms or ["responsive"])[0]
+    screen_hint = brief.screens[0].name if brief.screens else "Project sample"
+    run = await store.create_run(
+        session_id,
+        RunCreate(
+            prompt=(
+                f"Đã xác nhận sử dụng logo \"{brief.brand_logo.name}\". "
+                "Hãy dựng ngay 3 màn hình gợi ý theo 3 hướng phong cách khác nhau và gắn logo này vào phần đầu màn hình."
+            ),
+            screen_name=screen_hint,
+            platform=platform,
+        ),
+        triggered_by=current_user_id(),
+    )
+    await request.app.state.events.emit(
+        run.id,
+        run.revision,
+        "run.created",
+        {"stage": run.stage, "message": "Logo confirmed; generating 3 UI previews"},
+    )
+    request.app.state.runs.start(run.id)
+    return {
+        "logo": brief.brand_logo.model_dump(mode="json"),
+        "data_url": _brand_logo_data_url(brief.brand_logo, session.project_id),
+        "run": run.model_dump(mode="json"),
+    }

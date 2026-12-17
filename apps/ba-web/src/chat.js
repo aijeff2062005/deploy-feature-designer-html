@@ -34,6 +34,7 @@ const SECTIONS = [
       { id: 'FD-F5', label: 'No scope conflict (Scope In vs Out)', severity: 'blocker' },
       { id: 'FD-F4', label: 'Scope Out (Phạm vi ngoại trừ ≥ 1)', severity: 'warning' },
       { id: 'FD-F6', label: 'Continuity (Liên kết & Bàn giao feature)', severity: 'blocker' },
+      { id: 'FD-F7', label: 'Screen Specs (Màn hình & Điều hướng ≥ 1)', severity: 'blocker' },
     ],
   },
   {
@@ -98,12 +99,6 @@ const SECTIONS = [
 
 // ── State ────────────────────────────────────────────────────
 
-SECTIONS[0].flags.push({
-  id: 'FD-F6',
-  label: 'Điểm nối feature tiếp theo',
-  severity: 'blocker',
-});
-
 let activeSectionIndex = 0;
 const activeSectionStorageKey = (id) => `ba.active-section.${id}`;
 let sessionId = '';
@@ -111,6 +106,7 @@ let featureTitle = '';
 let chatHistories = {};    // { sectionId: [{ sender, text }] }
 let sectionStates = {};    // { sectionId: { status, flagValues, data, is_completable } }
 let isSending = false;
+const internalStartTriggeredSections = new Set();
 let pendingEdits = [];     // [{ id, type: 'REMOVE'|'ADD', field: string, value: string, timestamp: number }]
 let dbStateBackup = {};    // Backup data for canceling pending edits
 let receivedStateUpdate = false;
@@ -1304,17 +1300,41 @@ function ensureOpenQuestionsIntro(sectionId) {
   chatHistories[sectionId] = history;
 }
 
+const INTERNAL_START_WAIT_MS = 3000;
+const INTERNAL_START_POLL_MS = 60;
+
 function buildSectionIntro(sectionId) {
-  if (sectionId === 'business_rules') {
-    return 'Chuyển sang **Business Rules**.\n\nHãy nêu các quy tắc nghiệp vụ (điều kiện → kết quả). Cần **ít nhất 2 rules**, mỗi rule nên có nguồn (PO / Policy / System…).';
-  }
-  if (sectionId === 'workflow') {
-    return 'Chuyển sang **Workflow**.\n\nMô tả Main Flow (≥3 bước: Step | Actor | Action | BR | Gateway | Task Type), Alternative Flows, Exception Flows và End States với Source Step / Target tường minh. Actors khớp Feature Definition.';
-  }
-  if (sectionId === 'use_cases') {
-    return 'Chuyển sang **User Stories**.\n\nCung cấp hoặc chỉnh sửa một hay nhiều User Story cùng lúc (dạng *Là …, tôi muốn … để …* + Acceptance Criteria Given / When / Then, Actor ID khớp Feature Definition và gắn mã Business Rule liên quan).';
-  }
   return '';
+}
+
+function scheduleInternalStart(sectionId) {
+  if (!TIER1_IDS.includes(sectionId) || isChatFrozen() || sectionStates[sectionId]?.status === 'locked') {
+    return;
+  }
+  const key = `${sessionId}:${sectionId}`;
+  if (internalStartTriggeredSections.has(key)) return;
+
+  const startedAt = Date.now();
+  const tryStart = () => {
+    if (
+      SECTIONS[activeSectionIndex]?.id !== sectionId ||
+      (chatHistories[sectionId] || []).length > 0 ||
+      isChatFrozen() ||
+      sectionStates[sectionId]?.status === 'locked' ||
+      internalStartTriggeredSections.has(key)
+    ) {
+      return;
+    }
+    if (isSending) {
+      if (Date.now() - startedAt < INTERNAL_START_WAIT_MS) {
+        setTimeout(tryStart, INTERNAL_START_POLL_MS);
+      }
+      return;
+    }
+    internalStartTriggeredSections.add(key);
+    void handleSendWithAction(null, { internalStart: true });
+  };
+  setTimeout(tryStart, 0);
 }
 
 async function loadSectionHistory(sectionId, { refresh = false } = {}) {
@@ -1348,11 +1368,10 @@ async function loadSectionHistory(sectionId, { refresh = false } = {}) {
       chatHistories[sectionId] = local;
     } else {
       chatHistories[sectionId] = [];
-      if (sectionId === 'feature_definition') {
-        // The feature brief lives in session state. Always let the BA Agent
-        // inspect it together with approved project knowledge before replying.
-        // The internal start signal is hidden from the user transcript.
-        setTimeout(() => { void handleSendWithAction(null, { internalStart: true }); }, 0);
+      if (TIER1_IDS.includes(sectionId)) {
+        // The feature brief / prior artifacts live in session state. Let the BA Agent
+        // inspect them with approved project knowledge and propose an initial draft.
+        scheduleInternalStart(sectionId);
       } else if (sectionIntro) {
         chatHistories[sectionId].push({ sender: 'agent', text: sectionIntro });
       }
@@ -1742,7 +1761,8 @@ function renderChecklist() {
 }
 
 const CHOICE_DISMISSED_KEY = 'ba.dismissedChoices.v3';
-const CHOICE_LAST_QUESTION_KEY = 'ba.lastChoiceQuestion.v3';
+const CHOICE_LAST_QUESTION_KEY = 'ba.lastChoiceQuestion.v4';
+const CHOICE_MAX_STORED_ENTRIES = 100;
 
 function readJsonStorage(key, fallback) {
   try {
@@ -1766,17 +1786,42 @@ const sessionDismissedChoiceKeys = new Set();
 const lastAnsweredQuestionBySec = readJsonStorage(CHOICE_LAST_QUESTION_KEY, {});
 let activeChoiceState = { key: '', answers: {}, pendingConfirmText: '', minimized: false };
 
+function choiceSessionKey(secId) {
+  return `${sessionId || ''}:${secId || ''}`;
+}
+
+function getLastAnsweredChoice(secId) {
+  return lastAnsweredQuestionBySec[choiceSessionKey(secId)] || '';
+}
+
+function setLastAnsweredChoice(secId, signature) {
+  if (!secId || !signature) return;
+  const key = choiceSessionKey(secId);
+  delete lastAnsweredQuestionBySec[key];
+  lastAnsweredQuestionBySec[key] = signature;
+  const keys = Object.keys(lastAnsweredQuestionBySec);
+  while (keys.length > CHOICE_MAX_STORED_ENTRIES) {
+    delete lastAnsweredQuestionBySec[keys.shift()];
+  }
+  writeJsonStorage(CHOICE_LAST_QUESTION_KEY, lastAnsweredQuestionBySec);
+}
+
+function clearLastAnsweredChoice(secId) {
+  const key = choiceSessionKey(secId);
+  if (lastAnsweredQuestionBySec[key]) {
+    delete lastAnsweredQuestionBySec[key];
+    writeJsonStorage(CHOICE_LAST_QUESTION_KEY, lastAnsweredQuestionBySec);
+  }
+}
+
 function markChoiceHandled(msgKey, secId, signature, { sessionOnly = false } = {}) {
   if (sessionOnly) {
     sessionDismissedChoiceKeys.add(msgKey);
     return;
   }
   dismissedChoiceKeys.add(msgKey);
-  writeJsonStorage(CHOICE_DISMISSED_KEY, Array.from(dismissedChoiceKeys).slice(-100));
-  if (secId && signature) {
-    lastAnsweredQuestionBySec[secId] = signature;
-    writeJsonStorage(CHOICE_LAST_QUESTION_KEY, lastAnsweredQuestionBySec);
-  }
+  writeJsonStorage(CHOICE_DISMISSED_KEY, Array.from(dismissedChoiceKeys).slice(-CHOICE_MAX_STORED_ENTRIES));
+  setLastAnsweredChoice(secId, signature);
 }
 
 function renderSectionActionBar() {
@@ -1952,19 +1997,25 @@ function renderAgentChoiceCard() {
     isTier1Completed &&
     !hasBlockingReview &&
     !hasConfirmUpdateBatch &&
-    /(?:\bOQ-\d+\b|Open\s+Questions\s*\(OQ\)|câu\s+hỏi\s+tồn\s+đọng)/i.test(lastMsg.text)
+    /(?:\bOQ-\d+\b|Open\s+Questions\s*\(OQ\)|câu\s+hỏi\s+tồn\s+đọng|câu\s+hỏi\s+mở)/i.test(lastMsg.text)
   );
+  if (isCompletedOqOnly) {
+    card.hidden = true;
+    card.innerHTML = '';
+    return;
+  }
   const hasUnresolvedSecFail = !isTier1Completed && (sec.flags || []).some((f) => {
     const st = flagStatusOf(sectionStates[sec.id]?.flagValues?.[f.id]);
     return st === 'FAIL' || st === 'NOT_YET_REASONABLE';
   });
+  const lastAnsweredSig = getLastAnsweredChoice(sec.id);
   if (
     !batch ||
     isProceduralChoicePrompt(batch, lastMsg.text) ||
     (
       hasUnresolvedSecFail &&
       !String(batch?.signature || '').startsWith('fix:') &&
-      lastAnsweredQuestionBySec[sec.id] === batch.signature
+      lastAnsweredSig === batch.signature
     )
   ) {
     batch = extractFeedbackFixChoices(
@@ -1972,6 +2023,7 @@ function renderAgentChoiceCard() {
       isTier1Completed ? [] : sec.flags,
       isTier1Completed ? {} : sectionStates[sec.id]?.flagValues,
       sec.id,
+      sectionStates[sec.id]?.status || '',
     );
   }
   const isFixFallback = String(batch?.signature || '').startsWith('fix:');
@@ -1979,14 +2031,13 @@ function renderAgentChoiceCard() {
   const justSubmittedSameFix = Boolean(
     isFixFallback &&
     prevUserMsg?.sender === 'user' &&
-    lastAnsweredQuestionBySec[sec.id] === batch?.signature
+    lastAnsweredSig === batch?.signature
   );
   if (
     !batch ||
-    isCompletedOqOnly ||
     isProceduralChoicePrompt(batch, lastMsg.text) ||
     justSubmittedSameFix ||
-    ((!isFixFallback || !hasUnresolvedSecFail) && lastAnsweredQuestionBySec[sec.id] === batch.signature)
+    ((!isFixFallback || !hasUnresolvedSecFail) && lastAnsweredSig === batch.signature)
   ) {
     card.hidden = true;
     card.innerHTML = '';
@@ -2072,6 +2123,16 @@ function renderAgentChoiceCard() {
 
   const questions = batch.questions;
   const isBatch = questions.length > 1;
+  const batchTargetSecIds = new Set();
+  if (isBatch) {
+    questions.forEach((q) => {
+      (q.options || []).forEach((opt) => {
+        const t = resolveOptionTargetSection(opt, sec.id);
+        if (t) batchTargetSecIds.add(t);
+      });
+    });
+  }
+  const allowTargetBadge = !isBatch || batchTargetSecIds.size === 1;
   const isOptionalBatch = Boolean(
     isTier1Completed && !hasBlockingReview && lastValidation?.status !== 'failed',
   );
@@ -2102,7 +2163,7 @@ function renderAgentChoiceCard() {
           ${q.options
             .map((opt, oIdx) => {
               const isSel = ans.selected.has(opt.value);
-              const targetSecId = resolveOptionTargetSection(opt, sec.id);
+              const targetSecId = allowTargetBadge ? resolveOptionTargetSection(opt, sec.id) : '';
               const targetSec = targetSecId ? SECTIONS.find((s) => s.id === targetSecId) : null;
               return `
                 <button type="button" class="agent-choice-opt${isSel ? ' is-selected' : ''}" data-q-idx="${qIdx}" data-opt-idx="${oIdx}" aria-pressed="${isSel}">
@@ -2186,25 +2247,53 @@ function renderAgentChoiceCard() {
           return;
         }
       }
-      const targetSecId = selectedOpt ? resolveOptionTargetSection(selectedOpt, sec.id) : '';
-      const targetIdx = targetSecId ? SECTIONS.findIndex((s) => s.id === targetSecId) : -1;
-      if (targetIdx >= 0 && targetIdx !== activeSectionIndex) {
-        const sourceContext = stripAgentChoicesTag(lastMsg?.text || '').trim().slice(0, 6000);
-        const fullCrossMsg = sourceContext
-          ? `${msg}\n\n[Ngữ cảnh cần đồng bộ từ ${sec.num} (${sec.title})]:\n${sourceContext}`
-          : msg;
-        dismissCard();
-        pendingCrossSectionChoiceBySec[targetSecId] = { summary: msg, text: fullCrossMsg, fromSecId: sec.id };
-        if (lastAnsweredQuestionBySec[targetSecId]) {
-          delete lastAnsweredQuestionBySec[targetSecId];
-          writeJsonStorage(CHOICE_LAST_QUESTION_KEY, lastAnsweredQuestionBySec);
+    }
+
+    let resolvedTargetSecId = '';
+    if (!isBatch) {
+      const selectedOpt = singlePrompt.options.find((opt) => getChoiceAnswerState(0).selected.has(opt.value));
+      resolvedTargetSecId = selectedOpt ? resolveOptionTargetSection(selectedOpt, sec.id) : '';
+    } else {
+      const chosenTargets = new Set();
+      let allAnsweredMatchTarget = true;
+      questions.forEach((q, qIdx) => {
+        const ans = getChoiceAnswerState(qIdx);
+        if (!isQuestionAnswered(ans)) return;
+        if (ans.useCustom && ans.customText.trim()) {
+          allAnsweredMatchTarget = false;
+          return;
         }
-        await selectSection(targetIdx);
-        renderAgentChoiceCard();
-        return;
+        const selectedOpts = (q.options || []).filter((opt) => ans.selected.has(opt.value));
+        if (!selectedOpts.length) {
+          allAnsweredMatchTarget = false;
+          return;
+        }
+        selectedOpts.forEach((opt) => {
+          const t = resolveOptionTargetSection(opt, sec.id);
+          if (!t) allAnsweredMatchTarget = false;
+          else chosenTargets.add(t);
+        });
+      });
+      if (allAnsweredMatchTarget && chosenTargets.size === 1) {
+        resolvedTargetSecId = Array.from(chosenTargets)[0];
       }
     }
-    if (!isBatch && isUpdateChoice(msg)) {
+
+    const targetIdx = resolvedTargetSecId ? SECTIONS.findIndex((s) => s.id === resolvedTargetSecId) : -1;
+    if (targetIdx >= 0 && targetIdx !== activeSectionIndex) {
+      const sourceContext = stripAgentChoicesTag(lastMsg?.text || '').trim().slice(0, 6000);
+      const fullCrossMsg = sourceContext
+        ? `${msg}\n\n[Ngữ cảnh cần đồng bộ từ ${sec.num} (${sec.title})]:\n${sourceContext}`
+        : msg;
+      dismissCard();
+      pendingCrossSectionChoiceBySec[resolvedTargetSecId] = { summary: msg, text: fullCrossMsg, fromSecId: sec.id };
+      clearLastAnsweredChoice(resolvedTargetSecId);
+      await selectSection(targetIdx);
+      renderAgentChoiceCard();
+      return;
+    }
+
+    if (batch.isFallbackFix && isUpdateChoice(msg)) {
       activeChoiceState.pendingConfirmText = msg;
       renderAgentChoiceCard();
       return;
@@ -3025,7 +3114,7 @@ function renderWorkspace() {
     const cases = Array.isArray(data.use_cases) ? data.use_cases : [];
     const activeId = activeUserStoryId || (cases[0] && cases[0].id) || null;
     const cards = cases.length === 0
-      ? emptyWorkspaceHint('Chưa có user story. Chat với Agent để thêm một story + AC (một story mỗi lần).')
+      ? emptyWorkspaceHint('Chưa có user story. Chat với Agent để thêm một hoặc nhiều User Story + AC.')
       : cases.map((uc, idx) => {
           const rules = (uc.rule_ids || []).map(r => `<span class="tag-chip chip-amber">${escapeHtml(r)}</span>`).join('');
           const isActive = activeId && uc.id === activeId;
@@ -3436,9 +3525,8 @@ async function handleSendWithAction(action = null, { internalStart = false, from
   if (!internalStart) {
     userScrolledUp = false;
   }
-  if (!internalStart && !fromChoiceCard && sec && lastAnsweredQuestionBySec[sec.id]) {
-    delete lastAnsweredQuestionBySec[sec.id];
-    writeJsonStorage(CHOICE_LAST_QUESTION_KEY, lastAnsweredQuestionBySec);
+  if (!internalStart && !fromChoiceCard && sec) {
+    clearLastAnsweredChoice(sec.id);
   }
   let fullPayloadText = text;
   if (!internalStart && pendingEdits.length > 0) {
@@ -3557,6 +3645,9 @@ async function handleSendWithAction(action = null, { internalStart = false, from
         }
       },
       onCancelled: () => {
+        if (internalStart) {
+          internalStartTriggeredSections.delete(`${sessionId}:${sec.id}`);
+        }
         removeTypingIndicator();
         finishTyping();
         chatHistories[sec.id].push({
@@ -3583,6 +3674,9 @@ async function handleSendWithAction(action = null, { internalStart = false, from
           }
         } catch {
           /* server unreachable — fall through to visible error with retry action */
+        }
+        if (internalStart) {
+          internalStartTriggeredSections.delete(`${sessionId}:${sec.id}`);
         }
         const errMsg = {
           sender: 'agent',

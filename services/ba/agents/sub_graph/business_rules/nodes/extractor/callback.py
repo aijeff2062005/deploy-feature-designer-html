@@ -8,6 +8,7 @@ from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 
+from agents.ba_agent.constants import INTERNAL_START_TOKEN
 from agents.sub_graph.business_rules.merge import merge_business_rules
 from agents.sub_graph.business_rules.schemas import BusinessRulesData
 from callbacks.inject_context import insert_context
@@ -44,6 +45,8 @@ async def br_extractor_inject_callback(
     )
 
     user_text = extract_latest_user_text(callback_context, llm_request)
+    if user_text.lstrip().startswith(INTERNAL_START_TOKEN):
+        return empty_extractor_response(BusinessRulesData().model_dump_json())
     if should_skip_extractor_for_question(user_text):
         return empty_extractor_response(BusinessRulesData().model_dump_json())
 

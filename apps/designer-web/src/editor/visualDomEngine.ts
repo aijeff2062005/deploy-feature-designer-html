@@ -16,6 +16,7 @@ export interface LayerNode {
 
 export interface ElementSelectionPayload {
     veId: string;
+    matchIndex?: number;
     tag: string;
     idAttr: string;
     className: string;
@@ -268,6 +269,79 @@ export const VISUAL_BLOCKS: BlockDefinition[] = [
 ];
 
 const SKIP_TAG_NAMES = new Set(["style", "script", "noscript", "meta", "link"]);
+const ALPINE_SRC_BIND_ATTRS = [":src", "x-bind:src"] as const;
+const JS_STRING_QUOTES = ["'", '"', "`"] as const;
+
+function escapeJsStringLiteral(value: string, quote: string): string {
+    let escaped = value
+        .replace(/\\/g, "\\\\")
+        .replace(/\r/g, "\\r")
+        .replace(/\n/g, "\\n")
+        .split(quote)
+        .join(`\\${quote}`);
+    if (quote === "`") {
+        escaped = escaped.replace(/\$\{/g, "\\${");
+    }
+    return escaped;
+}
+
+interface LiteralMatch {
+    kind: "x-data" | "script";
+    el: Element;
+    start: number;
+    end: number;
+    quote: string;
+}
+
+function collectLiteralMatches(
+    source: string,
+    previousValue: string,
+    kind: LiteralMatch["kind"],
+    el: Element,
+): LiteralMatch[] {
+    const found: LiteralMatch[] = [];
+    for (const quote of JS_STRING_QUOTES) {
+        const needle = `${quote}${escapeJsStringLiteral(previousValue, quote)}${quote}`;
+        let offset = 0;
+        while (offset < source.length) {
+            const idx = source.indexOf(needle, offset);
+            if (idx < 0) break;
+            found.push({ kind, el, start: idx, end: idx + needle.length, quote });
+            offset = idx + needle.length;
+        }
+    }
+    found.sort((a, b) => a.start - b.start);
+    return found;
+}
+
+/** Update a single string literal in Alpine x-data or inline <script> so x-for items retain separate images. */
+function replaceAlpineDataLiteral(
+    fragment: DocumentFragment,
+    previousValue: string,
+    nextValue: string,
+    matchIndex: number,
+): boolean {
+    const matches: LiteralMatch[] = [];
+    for (const el of Array.from(fragment.querySelectorAll("[x-data]"))) {
+        const raw = el.getAttribute("x-data") || "";
+        if (raw) matches.push(...collectLiteralMatches(raw, previousValue, "x-data", el));
+    }
+    for (const el of Array.from(fragment.querySelectorAll("script"))) {
+        const raw = el.textContent || "";
+        if (raw) matches.push(...collectLiteralMatches(raw, previousValue, "script", el));
+    }
+    if (matches.length === 0) return false;
+    const target = matches[matchIndex >= 0 && matchIndex < matches.length ? matchIndex : 0];
+    const source = target.kind === "x-data" ? target.el.getAttribute("x-data") || "" : target.el.textContent || "";
+    const replacement = `${target.quote}${escapeJsStringLiteral(nextValue, target.quote)}${target.quote}`;
+    const updated = source.slice(0, target.start) + replacement + source.slice(target.end);
+    if (target.kind === "x-data") {
+        target.el.setAttribute("x-data", updated);
+    } else {
+        target.el.textContent = updated;
+    }
+    return true;
+}
 
 export interface SourceDocumentState {
     fragment: DocumentFragment;
@@ -623,10 +697,29 @@ export function setElementAttr(
     veId: string,
     attr: string,
     value: string,
+    options?: { previousValue?: string; matchIndex?: number },
 ): MutationResult {
     const el = findElementByVeId(state.fragment, veId);
     if (!el) return { ok: false, structural: false };
     const trimmed = value.trim();
+    const insideTemplate = isInsideTemplate(state.fragment, veId);
+    if (attr === "src") {
+        const hasAlpineSrcBinding = ALPINE_SRC_BIND_ATTRS.some((a) => el.hasAttribute(a));
+        if (hasAlpineSrcBinding) {
+            const prev = options?.previousValue?.trim() || "";
+            if (
+                trimmed &&
+                insideTemplate &&
+                prev &&
+                replaceAlpineDataLiteral(state.fragment, prev, trimmed, options?.matchIndex ?? 0)
+            ) {
+                return { ok: true, structural: true };
+            }
+            for (const bindAttr of ALPINE_SRC_BIND_ATTRS) {
+                el.removeAttribute(bindAttr);
+            }
+        }
+    }
     if (!trimmed) {
         el.removeAttribute(attr);
     } else {
@@ -635,7 +728,7 @@ export function setElementAttr(
     return {
         ok: true,
         structural:
-            isInsideTemplate(state.fragment, veId) ||
+            insideTemplate ||
             attr === "src" ||
             attr === "id" ||
             attr === "data-lucide",

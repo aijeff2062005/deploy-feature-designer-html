@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { ArrowRight, ArrowUp, Check, CircleCheck, ExternalLink, LoaderCircle, Maximize2, MessageCircle, Plus, Sparkles, X } from "lucide-react";
-import { api, type ProjectStyleOption } from "./api";
+import { ArrowRight, ArrowUp, Check, CircleCheck, Crop, Eraser, ExternalLink, LoaderCircle, Maximize2, MessageCircle, Palette, Plus, RefreshCw, Sparkles, Upload, X } from "lucide-react";
+import { api, type ProjectBrandLogo, type ProjectLogoCandidate, type ProjectStyleOption } from "./api";
+import { LogoCropModal, type CropRect } from "./LogoCropModal";
+
+const LOGO_ALLOWED_EXTS = [".png", ".svg", ".webp"] as const;
+const LOGO_ACCEPT = ["image/png", "image/svg+xml", "image/webp", ...LOGO_ALLOWED_EXTS].join(",");
+
+function hasAllowedLogoExtension(filename: string): boolean {
+  const lower = filename.toLowerCase();
+  return LOGO_ALLOWED_EXTS.some((ext) => lower.endsWith(ext));
+}
 
 type ChatMessage = { role: "agent" | "user"; text: string };
 type PreviewSet = { runId: string; options: ProjectStyleOption[] };
@@ -120,13 +129,23 @@ export function ProjectDesignSystemChat({
   const [savingKey, setSavingKey] = useState("");
   const [error, setError] = useState("");
   const [previewSet, setPreviewSet] = useState<PreviewSet | null>(null);
+  const [showLogoStep, setShowLogoStep] = useState(false);
+  const [logoMode, setLogoMode] = useState<"choose" | "agent" | "upload">("choose");
+  const [logoCandidates, setLogoCandidates] = useState<ProjectLogoCandidate[]>([]);
+  const [uploadedLogo, setUploadedLogo] = useState<{ logo: ProjectBrandLogo; dataUrl: string; originalDataUrl: string } | null>(null);
+  const [removeLogoBg, setRemoveLogoBg] = useState(true);
+  const [showCropModal, setShowCropModal] = useState(false);
+  const [confirmedLogo, setConfirmedLogo] = useState<{ logo: ProjectBrandLogo; dataUrl: string | null } | null>(null);
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [logoError, setLogoError] = useState("");
+  const logoFileInputRef = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState<{ version: number; name: string } | null>(null);
   const [showNextPopup, setShowNextPopup] = useState(false);
   const [zoomOption, setZoomOption] = useState<ProjectStyleOption | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); }, [messages, previewSet, busy]);
+  useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); }, [messages, previewSet, showLogoStep, logoCandidates, uploadedLogo, busy]);
   useEffect(() => () => { abortRef.current?.abort(); }, []);
 
   const waitForRun = async (start: Awaited<ReturnType<typeof api.getDesignerRun>>) => {
@@ -151,11 +170,38 @@ export function ProjectDesignSystemChat({
     return run;
   };
 
-  const loadRunPreview = async (runId: string) => {
+  const loadRunOutcomes = async (runId: string) => {
     const events = await api.getDesignerRunEvents(runId);
     const styleEvent = [...events].reverse().find((event) => event.type === "style.previews");
     const options = previewOptions(styleEvent?.payload);
-    return options.length ? { runId, options } : null;
+    const hasLogoSetup = events.some((event) => event.type === "logo.setup");
+    return {
+      preview: options.length ? { runId, options } : null,
+      hasLogoSetup,
+    };
+  };
+
+  const applyLogoState = (state: Awaited<ReturnType<typeof api.getProjectLogoState>>, hasPreview: boolean) => {
+    if (state.candidates?.length) setLogoCandidates(state.candidates);
+    if (state.brand_logo && state.brand_logo.source === "upload" && state.brand_logo_data_url) {
+      setUploadedLogo({
+        logo: state.brand_logo,
+        dataUrl: state.brand_logo_data_url,
+        originalDataUrl: state.original_logo_data_url || state.brand_logo_data_url,
+      });
+      setRemoveLogoBg(Boolean(state.brand_logo.background_removed));
+    }
+    if (state.logo_confirmed && state.brand_logo) {
+      setConfirmedLogo({ logo: state.brand_logo, dataUrl: state.brand_logo_data_url });
+      setShowLogoStep(false);
+    } else if (state.logo_step_shown && !hasPreview) {
+      setShowLogoStep(true);
+      if (state.brand_logo?.source === "upload" && state.brand_logo_data_url) {
+        setLogoMode("upload");
+      } else if (state.candidates?.length) {
+        setLogoMode("agent");
+      }
+    }
   };
 
   const submitAgentMessage = async (content: string, displayText: string) => {
@@ -172,8 +218,15 @@ export function ProjectDesignSystemChat({
       }
       const agentText = run.assistant_message?.trim() || "Mình đã nhận thông tin. Bạn có thể nói thêm điều muốn ưu tiên cho giao diện.";
       setMessages((items) => [...items, { role: "agent", text: agentText }]);
-      const restoredPreview = await loadRunPreview(created.id);
-      if (restoredPreview) setPreviewSet(restoredPreview);
+      const outcomes = await loadRunOutcomes(created.id);
+      if (outcomes.preview) {
+        setPreviewSet(outcomes.preview);
+        setShowLogoStep(false);
+      } else if (outcomes.hasLogoSetup) {
+        setShowLogoStep(true);
+        const logoState = await api.getProjectLogoState(sid).catch(() => null);
+        if (logoState) applyLogoState(logoState, false);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Không gửi được tin nhắn.");
     } finally {
@@ -199,9 +252,14 @@ export function ProjectDesignSystemChat({
         sessionRef.current = session.id;
         setSessionId(session.id);
         if (existing) {
-          const runs = (await api.designerRuns(existing.id)).sort((a, b) => (a.created_at || "").localeCompare(b.created_at || ""));
+          const [runsRaw, logoState] = await Promise.all([
+            api.designerRuns(existing.id),
+            api.getProjectLogoState(existing.id).catch(() => null),
+          ]);
+          const runs = runsRaw.sort((a, b) => (a.created_at || "").localeCompare(b.created_at || ""));
           const restored: ChatMessage[] = [];
           let latestPreview: PreviewSet | null = null;
+          let sawLogoSetup = false;
           for (const [index, item] of runs.entries()) {
             const run = item.status === "queued" || item.status === "running" ? await waitForRun(item) : item;
             if (run.status === "failed" || run.status === "blocked") continue;
@@ -210,12 +268,18 @@ export function ProjectDesignSystemChat({
               : (run.prompt || "");
             if (firstRunLabel) restored.push({ role: "user", text: firstRunLabel });
             if (run.assistant_message?.trim()) restored.push({ role: "agent", text: run.assistant_message.trim() });
-            const runPreview = await loadRunPreview(run.id);
-            if (runPreview) latestPreview = runPreview;
+            const outcomes = await loadRunOutcomes(run.id);
+            if (outcomes.preview) latestPreview = outcomes.preview;
+            if (outcomes.hasLogoSetup) sawLogoSetup = true;
           }
           if (!mounted) return;
           setMessages(restored);
           if (latestPreview) setPreviewSet(latestPreview);
+          if (logoState) {
+            applyLogoState(logoState, !!latestPreview);
+          } else if (sawLogoSetup && !latestPreview) {
+            setShowLogoStep(true);
+          }
           if (wiki.current?.source_session_id === existing.id) {
             setSaved({ version: wiki.current.version, name: wiki.current.baseline?.contract?.name || "Design System" });
           }
@@ -244,6 +308,123 @@ export function ProjectDesignSystemChat({
     if (!text || busy) return;
     setDraft("");
     void submitAgentMessage(text, text);
+  };
+
+  const handleSuggestLogos = async () => {
+    const sid = sessionRef.current;
+    if (!sid || logoBusy || busy) return;
+    setLogoMode("agent");
+    setLogoBusy(true);
+    setLogoError("");
+    try {
+      const res = await api.suggestProjectLogos(sid);
+      setLogoCandidates(res.candidates || []);
+    } catch (cause) {
+      setLogoError(cause instanceof Error ? cause.message : "Agent chưa tạo được gợi ý logo.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleUploadLogoFile = async (file: File | undefined) => {
+    const sid = sessionRef.current;
+    if (!sid || !file || logoBusy || busy) return;
+    if (!hasAllowedLogoExtension(file.name)) {
+      setLogoError("Chỉ hỗ trợ 3 định dạng logo: PNG, SVG hoặc WebP.");
+      return;
+    }
+    setLogoMode("upload");
+    setLogoBusy(true);
+    setLogoError("");
+    try {
+      const res = await api.uploadProjectLogo(sid, file, removeLogoBg);
+      setUploadedLogo({
+        logo: res.logo,
+        dataUrl: res.data_url,
+        originalDataUrl: res.original_data_url || res.data_url,
+      });
+    } catch (cause) {
+      setLogoError(cause instanceof Error ? cause.message : "Không tải được tệp logo.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleToggleLogoBackground = async () => {
+    const sid = sessionRef.current;
+    if (!sid || !uploadedLogo || logoBusy || busy) return;
+    const next = !removeLogoBg;
+    setRemoveLogoBg(next);
+    setLogoBusy(true);
+    setLogoError("");
+    try {
+      const res = await api.toggleProjectLogoBackground(sid, next);
+      setUploadedLogo({
+        logo: res.logo,
+        dataUrl: res.data_url,
+        originalDataUrl: res.original_data_url || uploadedLogo.originalDataUrl,
+      });
+    } catch (cause) {
+      setRemoveLogoBg(!next);
+      setLogoError(cause instanceof Error ? cause.message : "Không xử lý được nền logo.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleManualCropLogo = async (rect: CropRect) => {
+    const sid = sessionRef.current;
+    if (!sid || logoBusy || busy) return;
+    setLogoBusy(true);
+    setLogoError("");
+    try {
+      const res = await api.cropProjectLogo(sid, { ...rect, remove_background: removeLogoBg });
+      setUploadedLogo({
+        logo: res.logo,
+        dataUrl: res.data_url,
+        originalDataUrl: res.original_data_url || uploadedLogo?.originalDataUrl || res.data_url,
+      });
+      setShowCropModal(false);
+    } catch (cause) {
+      setLogoError(cause instanceof Error ? cause.message : "Không cắt được khung logo.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleConfirmLogo = async (source: "agent" | "upload", candidate?: ProjectLogoCandidate) => {
+    const sid = sessionRef.current;
+    if (!sid || logoBusy || busy) return;
+    setLogoBusy(true);
+    setLogoError("");
+    try {
+      const res = await api.confirmProjectLogo(sid, {
+        source,
+        ...(source === "agent" && candidate ? { candidate_key: candidate.key } : {}),
+      });
+      setConfirmedLogo({ logo: res.logo, dataUrl: res.data_url });
+      setShowLogoStep(false);
+      setLogoBusy(false);
+      setBusy(true);
+      const label = source === "agent" && candidate
+        ? `Chọn logo gợi ý "${candidate.name}" (${candidate.style_label})`
+        : `Xác nhận dùng logo tải lên "${res.logo.name}"`;
+      setMessages((items) => [...items, { role: "user", text: label }]);
+      const completed = await waitForRun(res.run);
+      if (completed.status === "failed" || completed.status === "blocked") {
+        throw new Error(completed.error?.message || "Chưa tạo được 3 màn hình gợi ý sau khi chốt logo.");
+      }
+      if (completed.assistant_message?.trim()) {
+        setMessages((items) => [...items, { role: "agent", text: completed.assistant_message!.trim() }]);
+      }
+      const outcomes = await loadRunOutcomes(res.run.id);
+      if (outcomes.preview) setPreviewSet(outcomes.preview);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Không xác nhận được logo.");
+    } finally {
+      setLogoBusy(false);
+      setBusy(false);
+    }
   };
 
   const approve = async (option: ProjectStyleOption) => {
@@ -285,8 +466,185 @@ export function ProjectDesignSystemChat({
             </div>;
           })}
           {busy && <div className="project-ds-thinking"><span className="project-ds-thinking-icon"><Sparkles size={14} /></span><LoaderCircle className="spin" size={15} /><span>{statusText}</span></div>}
+          {showLogoStep && !previewSet && (
+            <section className="project-ds-logo-panel" aria-label="Tạo Logo thương hiệu">
+              <div className="project-ds-gallery-head">
+                <strong>Bước tạo Logo trước khi dựng 3 màn gợi ý</strong>
+                <small>Chọn để Agent đề xuất 3 phong cách logo hoặc tự tải logo (PNG, SVG, WebP) để hệ thống tự căn cắt vừa khung.</small>
+              </div>
+              <div className="project-ds-logo-opts">
+                <button
+                  type="button"
+                  className={`project-ds-logo-opt-card${logoMode === "agent" ? " is-active" : ""}`}
+                  disabled={logoBusy || busy}
+                  onClick={() => {
+                    if (logoCandidates.length === 0) void handleSuggestLogos();
+                    else setLogoMode("agent");
+                  }}
+                >
+                  <span className="project-ds-logo-opt-icon"><Palette size={17} /></span>
+                  <div>
+                    <strong>Agent gợi ý logo</strong>
+                    <small>Tạo 3 phong cách logo phù hợp dự án để chọn</small>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className={`project-ds-logo-opt-card${logoMode === "upload" ? " is-active" : ""}`}
+                  disabled={logoBusy || busy}
+                  onClick={() => { setLogoMode("upload"); setLogoError(""); }}
+                >
+                  <span className="project-ds-logo-opt-icon"><Upload size={17} /></span>
+                  <div>
+                    <strong>Tự tải logo lên</strong>
+                    <small>Nhận PNG, SVG, WebP · Tự cắt khung nếu chưa vừa</small>
+                  </div>
+                </button>
+              </div>
+
+              {logoBusy && (
+                <div className="project-ds-logo-loading">
+                  <LoaderCircle className="spin" size={15} />
+                  <span>{logoMode === "agent" ? "Agent đang thiết kế 3 phong cách logo…" : "Đang xử lý & căn cắt khung logo…"}</span>
+                </div>
+              )}
+
+              {logoMode === "agent" && !logoBusy && logoCandidates.length > 0 && (
+                <div className="project-ds-logo-agent-area">
+                  <div className="project-ds-logo-grid">
+                    {logoCandidates.map((cand, idx) => (
+                      <article className="project-ds-logo-card" key={cand.key}>
+                        <div className="project-ds-logo-card-head">
+                          <span>{idx + 1}</span>
+                          <strong>{cand.name}</strong>
+                          <em>{cand.style_label}</em>
+                        </div>
+                        <div className="project-ds-logo-preview-box">
+                          <img src={cand.data_url} alt={cand.name} />
+                        </div>
+                        <p>{cand.rationale}</p>
+                        <button
+                          type="button"
+                          className="btn primary"
+                          disabled={logoBusy || busy}
+                          onClick={() => void handleConfirmLogo("agent", cand)}
+                        >
+                          <Check size={14} /> Chọn & tạo 3 màn gợi ý
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                  <div className="project-ds-logo-regen-row">
+                    <button type="button" className="btn ghost sm" disabled={logoBusy || busy} onClick={() => void handleSuggestLogos()}>
+                      <RefreshCw size={13} /> Gợi ý 3 phong cách khác
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {logoMode === "upload" && (
+                <div className="project-ds-logo-upload-area">
+                  <input
+                    ref={logoFileInputRef}
+                    type="file"
+                    accept={LOGO_ACCEPT}
+                    style={{ display: "none" }}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      void handleUploadLogoFile(file);
+                    }}
+                  />
+                  {!uploadedLogo ? (
+                    <button
+                      type="button"
+                      className="project-ds-logo-dropzone"
+                      disabled={logoBusy || busy}
+                      onClick={() => logoFileInputRef.current?.click()}
+                    >
+                      <Upload size={22} />
+                      <strong>Chọn tệp logo từ máy</strong>
+                      <span>Hỗ trợ PNG, SVG, WebP (tối đa 5 MB) · Tự động cắt viền thừa & căn khung</span>
+                    </button>
+                  ) : (
+                    <div className="project-ds-logo-uploaded-card">
+                      <div className="project-ds-logo-preview-box is-large">
+                        <img src={uploadedLogo.dataUrl} alt={uploadedLogo.logo.name} />
+                      </div>
+                      <div className="project-ds-logo-upload-meta">
+                        <div className="project-ds-logo-upload-title">
+                          <strong>{uploadedLogo.logo.name}</strong>
+                          <span className="project-ds-logo-crop-pill">
+                            <Crop size={12} /> {uploadedLogo.logo.auto_cropped ? "Đã tự cắt khung" : "Vừa khung chuẩn"}
+                          </span>
+                          {uploadedLogo.logo.background_removed && (
+                            <span className="project-ds-logo-crop-pill">
+                              <Eraser size={12} /> Đã xóa nền
+                            </span>
+                          )}
+                        </div>
+                        <small>{uploadedLogo.logo.crop_note}</small>
+                        <div className="project-ds-logo-upload-actions">
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            disabled={logoBusy || busy}
+                            onClick={() => logoFileInputRef.current?.click()}
+                          >
+                            <Upload size={14} /> Đổi tệp khác
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            disabled={logoBusy || busy}
+                            onClick={() => setShowCropModal(true)}
+                          >
+                            <Crop size={14} /> Tự cắt khung
+                          </button>
+                          {uploadedLogo.logo.style_label !== "SVG" && (
+                            <button
+                              type="button"
+                              className={`btn ghost${removeLogoBg ? " is-active" : ""}`}
+                              disabled={logoBusy || busy}
+                              onClick={() => void handleToggleLogoBackground()}
+                              title="Tự động tách nền đồng màu để logo hòa vào mọi màu nền"
+                            >
+                              <Eraser size={14} /> {removeLogoBg ? "Xóa nền: Bật" : "Xóa nền: Tắt"}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn primary"
+                            disabled={logoBusy || busy}
+                            onClick={() => void handleConfirmLogo("upload")}
+                          >
+                            <Check size={14} /> Xác nhận logo & tạo 3 màn gợi ý
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {logoError && <div className="project-ds-error">{logoError}</div>}
+            </section>
+          )}
           {previewSet && <section className="project-ds-gallery">
-            <div className="project-ds-gallery-head"><strong>Ba hướng giao diện cho project</strong><small>Được dựng từ mô tả và phần bạn vừa xác nhận</small></div>
+            <div className="project-ds-gallery-head">
+              <div className="project-ds-gallery-head-row">
+                <div>
+                  <strong>Ba hướng giao diện cho project</strong>
+                  <small>Được dựng từ mô tả và phần bạn vừa xác nhận</small>
+                </div>
+                {confirmedLogo?.dataUrl && (
+                  <div className="project-ds-confirmed-logo-chip" title={confirmedLogo.logo.crop_note || confirmedLogo.logo.name}>
+                    <img src={confirmedLogo.dataUrl} alt={confirmedLogo.logo.name} />
+                    <span>{confirmedLogo.logo.name}</span>
+                  </div>
+                )}
+              </div>
+            </div>
             <div className="project-ds-options">
               {previewSet.options.map((option, index) => <article className="project-ds-option" key={option.key}>
                 <div className="project-ds-option-title"><span>{String.fromCharCode(65 + index)}</span><strong>{option.name}</strong>{option.recommended && <em>Gợi ý</em>}<button type="button" className="project-ds-zoom-btn" title="Phóng to 1:1" aria-label={`Phóng to ${option.name}`} onClick={() => setZoomOption(option)}><Maximize2 size={13} /></button></div>
@@ -315,6 +673,17 @@ export function ProjectDesignSystemChat({
           </div>
         </footer>
       </section>
+      {showCropModal && uploadedLogo && (
+        <LogoCropModal
+          imageUrl={uploadedLogo.originalDataUrl || uploadedLogo.dataUrl}
+          logoName={uploadedLogo.logo.name}
+          originalWidth={uploadedLogo.logo.original_width}
+          originalHeight={uploadedLogo.logo.original_height}
+          busy={logoBusy}
+          onClose={() => setShowCropModal(false)}
+          onApply={(rect) => void handleManualCropLogo(rect)}
+        />
+      )}
       {zoomOption && (
         <div className="project-ds-zoom-overlay" role="dialog" aria-modal="true" aria-label={`Xem phóng to ${zoomOption.name}`} onClick={() => setZoomOption(null)}>
           <div className="project-ds-zoom-modal" onClick={(event) => event.stopPropagation()}>

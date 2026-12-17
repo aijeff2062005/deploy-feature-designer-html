@@ -7,6 +7,7 @@ import json
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
 
+from agents.sub_graph.shared.choices_prompt import build_section_guidance_block
 from agents.sub_graph.shared.constants import (
     FAIL,
     MISSING_VALUE,
@@ -73,7 +74,8 @@ async def br_discussion_inject_callback(
         f"=== BUSINESS RULES ===\n{json.dumps(rules, ensure_ascii=False)}"
         f"{wf_block}\n\n"
         f"=== CHECKLIST ===\n{json.dumps(checklist, ensure_ascii=False)}\n\n"
-        f"=== OPEN QUESTIONS ===\n"
+        f"{build_section_guidance_block(state, 'business_rules', checklist)}\n\n"
+        f"=== OPEN QUESTIONS (tham khảo — chốt ở SEC-07, KHÔNG tạo Choice Card) ===\n"
         f"{json.dumps(trim_open_items(state.get('open_questions', [])), ensure_ascii=False)}\n\n"
         f"=== ASSUMPTIONS ===\n"
         f"{json.dumps(trim_open_items(state.get('assumptions', [])), ensure_ascii=False)}"

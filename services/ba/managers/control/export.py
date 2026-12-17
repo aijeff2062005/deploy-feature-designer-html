@@ -7,6 +7,10 @@ from typing import Any
 from fastapi import HTTPException
 
 from agents.ba_agent.constants import STATE_FEATURE_STATUS
+from agents.sub_graph.feature_definition.constants import PASS
+from agents.sub_graph.feature_definition.nodes.flags_checker.logic import (
+    validate_screen_specs_contract,
+)
 from managers.control.bpmn import ensure_bpmn_artifact, parse_workflow_steps
 from managers.control.envelope import (
     AGENT_BA,
@@ -149,6 +153,18 @@ async def export_validated_package(
             detail=(
                 f"Export requires feature_status=VALIDATED "
                 f"(or EXPORTED with a current passed validation; current: {status})"
+            ),
+        )
+    fd = (state.get("artifacts") or {}).get("feature_definition") or {}
+    specs_status, specs_detail = validate_screen_specs_contract(
+        fd.get("screen_specs") if isinstance(fd, dict) else None
+    )
+    if specs_status != PASS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Chưa thể Export BA Package: {specs_detail} "
+                "Vui lòng hoàn thiện screen_specs ở Bước 1 (Feature Definition), Validate và thử lại."
             ),
         )
     ensure_bpmn_artifact(state)

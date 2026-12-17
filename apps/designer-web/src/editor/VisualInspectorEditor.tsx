@@ -151,6 +151,33 @@ const BLUR_PRESETS = [
     { label: "Vừa (8px)", value: "blur(8px)" },
     { label: "Mạnh (16px)", value: "blur(16px)" },
 ] as const;
+const IMAGE_FILL_MIME_BY_EXT: Record<string, string> = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+};
+const IMAGE_FILL_ACCEPTED_MIMES = new Set<string>(Object.values(IMAGE_FILL_MIME_BY_EXT));
+const IMAGE_FILL_ACCEPT = [
+    ...Array.from(IMAGE_FILL_ACCEPTED_MIMES),
+    ...Object.keys(IMAGE_FILL_MIME_BY_EXT),
+].join(",");
+
+/** Resolve a supported Image Fill MIME type from File.type or filename extension. */
+function resolveImageFillMime(file: File): string | null {
+    const mime = file.type.toLowerCase();
+    if (IMAGE_FILL_ACCEPTED_MIMES.has(mime)) return mime;
+    const dotIndex = file.name.lastIndexOf(".");
+    if (dotIndex < 0) return null;
+    const ext = file.name.slice(dotIndex).toLowerCase();
+    return IMAGE_FILL_MIME_BY_EXT[ext] ?? null;
+}
+
+/** Ensure a FileReader data URL carries an explicit image MIME type when the OS omitted it. */
+function normalizeImageDataUrl(dataUrl: string, mime: string): string {
+    if (dataUrl.startsWith("data:image/")) return dataUrl;
+    return dataUrl.replace(/^data:[^;]*;/, `data:${mime};`);
+}
 const NO_SCROLL_STYLE_TAG =
     "<style>*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}*{scrollbar-width:none!important;-ms-overflow-style:none!important}</style>";
 
@@ -959,7 +986,7 @@ export function VisualInspectorEditor({
     const sourceStateRef = useRef<SourceDocumentState | null>(null);
     const undoStackRef = useRef<SourceDocumentState[]>([]);
     const redoStackRef = useRef<SourceDocumentState[]>([]);
-    const pendingRestoreRef = useRef<{ veId: string; scrollY: number } | null>(null);
+    const pendingRestoreRef = useRef<{ veId: string; scrollY: number; matchIndex?: number } | null>(null);
     const lastScrollYRef = useRef<number>(0);
     const colorMemoryRef = useRef<Record<string, string>>({});
 
@@ -1077,10 +1104,14 @@ export function VisualInspectorEditor({
     }, [syncUndoRedoFlags]);
 
     const reloadIframeFromSource = useCallback(
-        (restoreVeId = "", restoreScrollY = lastScrollYRef.current) => {
+        (restoreVeId = "", restoreScrollY = lastScrollYRef.current, restoreMatchIndex?: number) => {
             const st = sourceStateRef.current;
             if (!st) return;
-            pendingRestoreRef.current = { veId: restoreVeId, scrollY: restoreScrollY };
+            pendingRestoreRef.current = {
+                veId: restoreVeId,
+                scrollY: restoreScrollY,
+                matchIndex: restoreMatchIndex,
+            };
             setFrameHeight(MOBILE_BASE_HEIGHT);
             const fragWithIds = serializeWithVeIds(st);
             setSrcDoc(composePreviewDocument(baseDocRef.current, fragWithIds, BRIDGE_STYLE_CSS, BRIDGE_SCRIPT_JS));
@@ -1912,7 +1943,13 @@ export function VisualInspectorEditor({
         const st = sourceStateRef.current;
         if (!st || !selected) return;
         pushUndoSnapshot();
-        const res = setElementAttr(st, selected.veId, attr, value);
+        const res = setElementAttr(
+            st,
+            selected.veId,
+            attr,
+            value,
+            attr === "src" ? { previousValue: selected.src, matchIndex: selected.matchIndex } : undefined,
+        );
         if (!res.ok) return;
         setSelected((prev) => {
             if (!prev) return prev;
@@ -1923,7 +1960,7 @@ export function VisualInspectorEditor({
         });
         syncDerivedMeta(constraints, selected.veId);
         if (res.structural) {
-            reloadIframeFromSource(selected.veId, lastScrollYRef.current);
+            reloadIframeFromSource(selected.veId, lastScrollYRef.current, selected.matchIndex);
         } else {
             postToIframe("patch-attr", { veId: selected.veId, attr, value });
         }
@@ -4520,20 +4557,34 @@ export function VisualInspectorEditor({
                                                         onChange={(e) => updateAttribute("src", e.target.value)}
                                                     />
                                                 </div>
-                                                <label className="vi-export-btn" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, cursor: "pointer" }}>
-                                                    <Upload size={12} /> Tải ảnh từ máy
+                                                <label
+                                                    className="vi-export-btn"
+                                                    title="Hỗ trợ định dạng JPG, PNG, WebP"
+                                                    style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, cursor: "pointer" }}
+                                                >
+                                                    <Upload size={12} /> Tải ảnh từ máy (JPG, PNG, WebP)
                                                     <input
                                                         type="file"
-                                                        accept="image/*"
+                                                        accept={IMAGE_FILL_ACCEPT}
                                                         style={{ display: "none" }}
                                                         onChange={(e) => {
                                                             const file = e.target.files?.[0];
+                                                            e.target.value = "";
                                                             if (!file) return;
+                                                            const mime = resolveImageFillMime(file);
+                                                            if (!mime) {
+                                                                setError("Chỉ hỗ trợ ảnh định dạng JPG, PNG hoặc WebP.");
+                                                                return;
+                                                            }
+                                                            setError("");
                                                             const reader = new FileReader();
                                                             reader.onload = () => {
                                                                 if (typeof reader.result === "string") {
-                                                                    updateAttribute("src", reader.result);
+                                                                    updateAttribute("src", normalizeImageDataUrl(reader.result, mime));
                                                                 }
+                                                            };
+                                                            reader.onerror = () => {
+                                                                setError("Không thể đọc tệp ảnh đã chọn.");
                                                             };
                                                             reader.readAsDataURL(file);
                                                         }}
