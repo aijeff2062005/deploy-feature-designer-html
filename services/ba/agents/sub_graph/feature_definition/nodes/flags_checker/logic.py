@@ -29,11 +29,55 @@ FD_SCREEN_SPECS_FLAG_ID = "FD-F7"
 FD_SCREEN_SPECS_FLAG_LABEL = "Danh sách màn hình & điều hướng (Screen Specs)"
 
 
-def validate_screen_specs_contract(raw_specs: Any) -> tuple[str, str]:
+def _continuity_destination_text(continuity: Any) -> str:
+    """Lower-cased text of outgoing handoff destinations, used to spot out-of-feature targets."""
+    if not isinstance(continuity, dict):
+        return ""
+    records = [continuity, *[h for h in (continuity.get("handoffs") or []) if isinstance(h, dict)]]
+    parts: list[str] = []
+    for record in records:
+        for key in (
+            "successor_feature_id",
+            "successor_feature_title",
+            "branch_condition",
+            "exit_state",
+            "deferred_scope",
+        ):
+            value = record.get(key)
+            if isinstance(value, (list, tuple)):
+                parts.extend(str(item) for item in value)
+            elif value:
+                parts.append(str(value))
+    return " ".join(parts).casefold()
+
+
+def _external_target_hint(invalid_targets: list[tuple[str, str]], continuity: Any) -> str:
+    """Explain how to fix navigation targets that do not belong to this feature."""
+    destination_text = _continuity_destination_text(continuity)
+    external = [
+        target for _, target in invalid_targets
+        if destination_text and str(target).strip().casefold() in destination_text
+    ]
+    if external:
+        return (
+            " Đích " + ", ".join(sorted(set(external)))
+            + " có vẻ là màn hình ngoài feature (đã xuất hiện trong phần bàn giao). "
+            "Hãy bỏ đích này khỏi navigation và chỉ ghi nó trong continuity.handoffs."
+        )
+    return (
+        " Nếu đích này thuộc feature khác (ngoài feature), hãy bỏ khỏi navigation và ghi vào "
+        "continuity.handoffs; nếu là màn hình của feature này, hãy khai báo screen_id tương ứng."
+    )
+
+
+def validate_screen_specs_contract(
+    raw_specs: Any, continuity: Any = None
+) -> tuple[str, str]:
     """Validate feature_definition.screen_specs against Designer's navigation contract.
 
     Returns ``(status, detail)`` where ``status`` is one of ``PASS``,
-    ``MISSING_VALUE``, or ``FAIL``.
+    ``MISSING_VALUE``, or ``FAIL``. ``continuity`` is optional and only used to
+    produce a clearer hint when a navigation target is an out-of-feature destination.
     """
     if not isinstance(raw_specs, list) or not raw_specs:
         return (
@@ -76,18 +120,19 @@ def validate_screen_specs_contract(raw_specs: Any) -> tuple[str, str]:
             + " (dùng [] nếu màn hình không có điều hướng nội bộ).",
         )
 
-    invalid_targets = [
-        f"{item.get('screen_id') or item.get('id')} → {target}"
+    invalid_pairs = [
+        (str(item.get("screen_id") or item.get("id")), str(target).strip())
         for item in raw_specs
         for target in item.get("navigation", [])
         if str(target).strip() not in screen_ids
     ]
-    if invalid_targets:
+    if invalid_pairs:
         return (
             FAIL,
             "Đích điều hướng trong screen_specs không khớp screen_id nào của feature: "
-            + ", ".join(invalid_targets)
-            + ".",
+            + ", ".join(f"{src} → {dst}" for src, dst in invalid_pairs)
+            + "."
+            + _external_target_hint(invalid_pairs, continuity),
         )
 
     return PASS, ""
@@ -280,7 +325,9 @@ def check_fd_flags_logic(ctx) -> dict[str, Any]:
         flags["FD-F6"] = _flag(6, "Liên kết giữa các feature", PASS)
 
     # P7: FD-F7 Screen Specs & in-feature navigation contract — logic blocker flag
-    specs_status, specs_detail = validate_screen_specs_contract(fd.get("screen_specs"))
+    specs_status, specs_detail = validate_screen_specs_contract(
+        fd.get("screen_specs"), fd.get("continuity")
+    )
     flags[FD_SCREEN_SPECS_FLAG_ID] = _flag(
         7,
         FD_SCREEN_SPECS_FLAG_LABEL,

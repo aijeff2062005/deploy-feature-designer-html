@@ -73,3 +73,33 @@ def test_legacy_global_wiki_css_is_removed_and_only_semantic_contract_is_applied
     assert "body { color: red" not in result
     assert "!important" not in result
     assert '[data-design-role="action"][data-design-variant="primary"] { color: #123456; }' in result
+
+
+def test_match_selected_style_falls_back_to_project_wiki_baseline() -> None:
+    from app.models import StyleCandidate
+    from app.workflow.designer import _match_selected_style, _norm
+
+    explored_candidates = [
+        StyleCandidate(key="coastal_explorer", name="Ocean Explorer", tagline="Light blue"),
+        StyleCandidate(key="botanical_retreat", name="Tropical Sanctuary", tagline="Green"),
+    ]
+    project_wiki = {
+        "baseline": {
+            "contract": {
+                "key": "precision_suite",
+                "name": "Precision Suite",
+                "tagline": "Crisp slate & cobalt",
+                "direction": "Clean hospitality direction",
+            }
+        }
+    }
+    prompt = _norm('Mình chọn phong cách "Precision Suite" đã kế thừa từ Project Wiki. Hãy tiếp tục lập UI spec.')
+    matched = _match_selected_style(prompt, explored_candidates, project_wiki)
+    assert matched is not None
+    assert matched.key == "precision_suite"
+    assert matched.name == "Precision Suite"
+
+    explored_prompt = _norm('Mình chọn phong cách "Ocean Explorer" cho feature này.')
+    matched_explored = _match_selected_style(explored_prompt, explored_candidates, project_wiki)
+    assert matched_explored is not None
+    assert matched_explored.key == "coastal_explorer"

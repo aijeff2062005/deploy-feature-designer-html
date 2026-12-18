@@ -10,4 +10,5 @@ psycopg[binary,pool]>=3.2,<4
 zstandard>=0.23,<1
 pillow>=10,<12
 ddgs>=7,<11
+json-repair>=0.30,<1
 playwright==1.60.0

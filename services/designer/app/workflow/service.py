@@ -678,6 +678,25 @@ class RunService:
             await self._trace_decision(run_id, run.revision, "retry.resume_point", "no stage-specific resume rule matched", "restart_analysis", {"failed_at": failed_at})
             self.start(run_id)
 
+    async def regenerate_screens(self, run_id: UUID) -> None:
+        run = await self._require_run(run_id)
+        active_task = self.tasks.get(run_id)
+        if run.status in {RunStatus.RUNNING, RunStatus.QUEUED} or (active_task and not active_task.done()):
+            raise AppError("RUN_BUSY", "Run is currently running", "Wait for the active step to finish before regenerating screens.", 409)
+        if not run.specification:
+            raise AppError("SPEC_MISSING", "No specification", "Approve a specification before regenerating screens.", 409)
+        await self._trace_decision(
+            run_id, run.revision, "regenerate_screens.start",
+            "user requested fresh screen generation from specification", "rebuild_all_screens",
+            {"stage": run.stage.value, "status": run.status.value},
+        )
+        await self.store.update_run(run_id, stage=RunStage.ASSEMBLY, status=RunStatus.RUNNING, error=None)
+        await self.events.emit(
+            run_id, run.revision, "stage.changed",
+            {"stage": RunStage.ASSEMBLY.value, "status": RunStatus.RUNNING.value, "message": "Đang tạo lại toàn bộ các màn hình..."},
+        )
+        self._run(run_id, lambda: self.designer.build(run_id, review=True), "rebuild")
+
     async def cancel(self, run_id: UUID) -> None:
         run = await self._require_run(run_id)
         if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.BLOCKED, RunStatus.CANCELLED}:

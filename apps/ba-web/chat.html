@@ -297,6 +297,24 @@
     }
     .bpmn-center-stage[hidden] { display: none; }
     .bpmn-center-mode .chat-stream { display: none; }
+    .assumptions-center-mode .checklist-bar,
+    .assumptions-center-mode .input-dock { display: none; }
+    .assumptions-center-list {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-right: 4px;
+    }
+    .assumptions-center-list .ws-item-card {
+      padding: 14px 16px;
+    }
+    .assumptions-center-list .ws-item-body {
+      font-size: 13.5px;
+      line-height: 1.6;
+    }
     .bpmn-center-heading {
       flex: 0 0 auto;
       color: var(--text-main);

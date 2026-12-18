@@ -228,6 +228,34 @@ def _targeted_edit_layout_drift(
     return drifts[:8]
 
 
+def _match_selected_style(
+    normalized_prompt: str,
+    style_candidates: list[StyleCandidate],
+    project_wiki: dict[str, Any] | None = None,
+) -> StyleCandidate | None:
+    """Match a chosen style against current candidates, falling back to Project Wiki baseline."""
+    selected = next(
+        (
+            item
+            for item in style_candidates
+            if item.key.casefold() in normalized_prompt
+            or item.name.casefold() in normalized_prompt
+        ),
+        None,
+    )
+    if selected is not None:
+        return selected
+    baseline = (project_wiki or {}).get("baseline")
+    contract = baseline.get("contract") if isinstance(baseline, dict) else None
+    if isinstance(contract, dict) and contract.get("key") and contract.get("name"):
+        if (
+            str(contract["key"]).casefold() in normalized_prompt
+            or str(contract["name"]).casefold() in normalized_prompt
+        ):
+            return StyleCandidate.model_validate(contract)
+    return None
+
+
 def _extract_screen_edit_elements(prompt: str) -> tuple[str, list[dict[str, str]]]:
     match = _SCREEN_EDIT_ELEMENTS.match(prompt)
     if not match:
@@ -1162,6 +1190,16 @@ class HtmlDesigner:
             })
             await self.store.set_run_data(run.id, run.revision, "screen_edit_targets", expected_versions)
             await self.store.set_run_data(run.id, run.revision, "screen_edit_elements", selected_elements)
+        elif explore_project_styles and not brief.missing_fields():
+            decision = DesignDecision(
+                brief=brief,
+                intent="start_design",
+                instruction=user_prompt,
+                reply="Mình sẽ tạo 3 hướng giao diện mới để bạn lựa chọn.",
+            )
+            await self._trace_decision(run, "router.intent", "project_style_mode == explore and brief complete", "bypass_router_llm_for_style_previews", {
+                "source": session.source,
+            })
         else:
             decision = await self._llm_call("structured", trace_name="router.decide_intent",
                 prompt=self.prompts.render(
@@ -1195,13 +1233,18 @@ class HtmlDesigner:
                 await self.store.set_run_data(run.id, run.revision, "screen_edit_elements", selected_elements)
         normalized_prompt = "" if screen_edit_match else _norm(run.prompt)
         if re.search(r"\b(chọn|choose|select)\b", normalized_prompt):
-            selected = next((item for item in brief.style_candidates
-                             if item.key.casefold() in normalized_prompt or item.name.casefold() in normalized_prompt), None)
+            selected = _match_selected_style(
+                normalized_prompt, brief.style_candidates, project_wiki
+            )
             if selected:
+                if not any(item.key == selected.key for item in brief.style_candidates):
+                    brief.style_candidates = [*brief.style_candidates, selected]
+                brief.style_preview_shown = True
                 brief.selected_style_key = selected.key
                 brief.style_name = selected.name
                 brief.style_direction = selected.direction or selected.tagline
                 brief.selected_style_contract = selected.model_dump(mode="json")
+                inherited_style = None
                 decision.brief = brief
                 decision.intent = "start_design"
                 decision.reply = f"Đã chọn phong cách {selected.name}. Mình sẽ dùng hướng này để lập UI spec cho các screen đã chốt."

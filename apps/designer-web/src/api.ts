@@ -142,6 +142,8 @@ export const api = {
         }),
     retry: (runId: string) =>
         request<{ status: string }>(`/runs/${runId}/retry`, { method: "POST" }),
+    regenerateScreens: (runId: string) =>
+        request<{ status: string }>(`/runs/${runId}/regenerate-screens`, { method: "POST" }),
     cancel: (runId: string) =>
         request<{ status: string }>(`/runs/${runId}/cancel`, {
             method: "POST",
@@ -311,11 +313,17 @@ export type PrototypeEdge = {
     label?: string | null;
 };
 
+export type PrototypeArchitecture = "linear" | "hub_and_spoke" | "hierarchical" | "tabbed" | "network";
+
 export type ProjectPrototype = {
     project_id: string;
     start_screen_key: string | null;
-    architecture?: "hub_and_spoke" | "linear" | "network";
+    architecture?: PrototypeArchitecture;
     hub_screen_keys?: string[];
+    tab_screen_keys?: string[];
+    feature_layers?: Record<string, number>;
+    is_multi_flow?: boolean;
+    architecture_reason?: string;
     features: PrototypeFeature[];
     screens: PrototypeScreen[];
     edges: PrototypeEdge[];

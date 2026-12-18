@@ -79,6 +79,16 @@ def parse_structured_output(content: str, schema: type[ModelT]) -> ModelT:
                 return schema.model_validate_json(repaired)
             except ValidationError:
                 pass
+        try:
+            from json_repair import repair_json
+
+            candidate = repair_json(repaired, ensure_ascii=False)
+            if isinstance(candidate, str) and candidate.strip():
+                validated = schema.model_validate_json(candidate)
+                logger.info("Recovered malformed structured JSON for %s via json-repair", schema.__name__)
+                return validated
+        except Exception:  # noqa: BLE001 - fall back to primary ValidationError below
+            pass
         log_agent_error(
             "llm_json_parse",
             f"Structured schema validation failed for {schema.__name__}",

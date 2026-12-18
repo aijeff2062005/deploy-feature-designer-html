@@ -18,12 +18,32 @@ import {
     Sun,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, canvasUrl, type ProjectPrototype, type PrototypeEdge, type PrototypeScreen } from "../api";
+import {
+    api,
+    canvasUrl,
+    type ProjectPrototype,
+    type PrototypeArchitecture,
+    type PrototypeEdge,
+    type PrototypeFeature,
+    type PrototypeScreen,
+} from "../api";
 import { projectId as platformProjectId } from "../platform";
 import { useTheme } from "../theme";
 
 type Mode = "player" | "map";
 type MapView = "swimlanes" | "board";
+type BoardLayout = "columns" | "hub_spoke" | "layered" | "tabbed";
+
+const ARCHITECTURE_META: Record<
+    PrototypeArchitecture,
+    { label: string; defaultLayout: BoardLayout; toggleWireLabel: string }
+> = {
+    linear: { label: "Tuyến tính", defaultLayout: "columns", toggleWireLabel: "dây quay lại" },
+    hub_and_spoke: { label: "Hub-and-Spoke", defaultLayout: "hub_spoke", toggleWireLabel: "dây về Hub" },
+    hierarchical: { label: "Phân cấp", defaultLayout: "layered", toggleWireLabel: "dây quay lại" },
+    tabbed: { label: "Đa Tab", defaultLayout: "tabbed", toggleWireLabel: "dây chuyển Tab" },
+    network: { label: "Mạng lưới", defaultLayout: "columns", toggleWireLabel: "dây quay lại" },
+};
 
 const ADJACENT_PAIR_OFFSET_PX = 12;
 const GUTTER_OFFSET_PX = 24;
@@ -255,7 +275,23 @@ export function PrototypeApp() {
     }, [data]);
 
     const hubKeySet = useMemo(() => new Set(data?.hub_screen_keys || []), [data]);
-    const isHubAndSpoke = Boolean(data?.architecture === "hub_and_spoke" && hubKeySet.size > 0);
+    const tabKeySet = useMemo(() => new Set(data?.tab_screen_keys || []), [data]);
+    const architecture: PrototypeArchitecture = data?.architecture ?? "linear";
+    const archMeta = ARCHITECTURE_META[architecture];
+    const effectiveLayout: BoardLayout =
+        archMeta.defaultLayout === "hub_spoke" && hubKeySet.size === 0 ? "columns" : archMeta.defaultLayout;
+    const isHubLayout = effectiveLayout === "hub_spoke";
+    const hasSecondaryWires = useMemo(
+        () =>
+            Boolean(
+                data?.edges.some(
+                    (e) =>
+                        (e.kind === "cross_feature" && e.direction === "back") ||
+                        (effectiveLayout === "tabbed" && tabKeySet.has(e.from_key) && tabKeySet.has(e.to_key)),
+                ),
+            ),
+        [data, effectiveLayout, tabKeySet],
+    );
     const hasHandoffEdges = useMemo(
         () => Boolean(data?.edges.some((e) => e.kind === "handoff")),
         [data],
@@ -291,29 +327,31 @@ export function PrototypeApp() {
 
         // Distribute connection ports evenly along each Hub card's right edge, ordered by target Y.
         const hubPortY = new Map<string, number>();
-        for (const hubKey of hubKeySet) {
-            const hubBox = boxes.get(hubKey);
-            if (!hubBox) continue;
-            const touching = data.edges
-                .map((edge, idx) => ({ edge, idx }))
-                .filter(({ edge }) => {
-                    const other = edge.from_key === hubKey ? edge.to_key : edge.to_key === hubKey ? edge.from_key : "";
-                    return Boolean(other && !hubKeySet.has(other) && boxes.has(other));
-                })
-                .sort((a, b) => {
-                    const oa = a.edge.from_key === hubKey ? a.edge.to_key : a.edge.from_key;
-                    const ob = b.edge.from_key === hubKey ? b.edge.to_key : b.edge.from_key;
-                    const ba = boxes.get(oa)!;
-                    const bb = boxes.get(ob)!;
-                    return ba.cy - bb.cy || ba.cx - bb.cx;
+        if (effectiveLayout === "hub_spoke") {
+            for (const hubKey of hubKeySet) {
+                const hubBox = boxes.get(hubKey);
+                if (!hubBox) continue;
+                const touching = data.edges
+                    .map((edge, idx) => ({ edge, idx }))
+                    .filter(({ edge }) => {
+                        const other = edge.from_key === hubKey ? edge.to_key : edge.to_key === hubKey ? edge.from_key : "";
+                        return Boolean(other && !hubKeySet.has(other) && boxes.has(other));
+                    })
+                    .sort((a, b) => {
+                        const oa = a.edge.from_key === hubKey ? a.edge.to_key : a.edge.from_key;
+                        const ob = b.edge.from_key === hubKey ? b.edge.to_key : b.edge.from_key;
+                        const ba = boxes.get(oa)!;
+                        const bb = boxes.get(ob)!;
+                        return ba.cy - bb.cy || ba.cx - bb.cx;
+                    });
+                const n = touching.length;
+                touching.forEach(({ idx }, pos) => {
+                    const ratio = n === 1
+                        ? 0.5
+                        : HUB_PORT_MIN_RATIO + ((HUB_PORT_MAX_RATIO - HUB_PORT_MIN_RATIO) * pos) / (n - 1);
+                    hubPortY.set(`${idx}:${hubKey}`, hubBox.top + hubBox.h * ratio);
                 });
-            const n = touching.length;
-            touching.forEach(({ idx }, pos) => {
-                const ratio = n === 1
-                    ? 0.5
-                    : HUB_PORT_MIN_RATIO + ((HUB_PORT_MAX_RATIO - HUB_PORT_MIN_RATIO) * pos) / (n - 1);
-                hubPortY.set(`${idx}:${hubKey}`, hubBox.top + hubBox.h * ratio);
-            });
+            }
         }
 
         const next: EdgeCoord[] = [];
@@ -323,8 +361,9 @@ export function PrototypeApp() {
             if (!b1 || !b2) return;
 
             const isBack = edge.direction === "back";
-            const fromIsHub = hubKeySet.has(edge.from_key);
-            const toIsHub = hubKeySet.has(edge.to_key);
+            const useHubRouting = effectiveLayout === "hub_spoke";
+            const fromIsHub = useHubRouting && hubKeySet.has(edge.from_key);
+            const toIsHub = useHubRouting && hubKeySet.has(edge.to_key);
             const sameColumn = Math.abs(b1.left - b2.left) < 40;
             const sameRow = Math.abs(b1.cy - b2.cy) < 40;
             const rightToLeft = b2.right < b1.left - 16;
@@ -398,7 +437,7 @@ export function PrototypeApp() {
             });
         });
         setEdgeCoords(next);
-    }, [mode, mapView, data, boardZoom, hubKeySet]);
+    }, [mode, mapView, data, boardZoom, hubKeySet, effectiveLayout]);
 
     useEffect(() => {
         if (mode !== "map" || mapView !== "board") return;
@@ -408,7 +447,7 @@ export function PrototypeApp() {
             clearTimeout(t);
             window.removeEventListener("resize", measureBoardEdges);
         };
-    }, [mode, mapView, measureBoardEdges, data]);
+    }, [mode, mapView, measureBoardEdges, data, effectiveLayout]);
 
     const onBoardWheel = (e: React.WheelEvent) => {
         e.preventDefault();
@@ -449,7 +488,22 @@ export function PrototypeApp() {
                                 {data.features.length} tính năng · {data.screens.length} màn hình
                             </span>
                         )}
-                        {isHubAndSpoke && <span className="proto-arch-badge">Hub-and-Spoke</span>}
+                        {data && (
+                            <span
+                                className={`proto-arch-badge is-${architecture}`}
+                                title={data.architecture_reason || undefined}
+                            >
+                                {archMeta.label}
+                            </span>
+                        )}
+                        {data?.is_multi_flow && (
+                            <span
+                                className="proto-arch-badge is-multi"
+                                title="Dự án có nhiều cụm tính năng tách rời nhau"
+                            >
+                                Đa luồng
+                            </span>
+                        )}
                     </div>
                 </div>
                 <div className="proto-topbar-right">
@@ -703,12 +757,13 @@ export function PrototypeApp() {
                                                                     const isBackTarget = hoveredBackTargets.has(key);
                                                                     const isSource = hoveredSources.has(key);
                                                                     const isHubCard = hubKeySet.has(key);
+                                                                    const isTabCard = tabKeySet.has(key);
                                                                     const isDimmed = Boolean(hoveredKey && !isHovered && !isTarget && !isBackTarget && !isSource);
                                                                     const outCount = outgoingCountByKey.get(key) || 0;
                                                                     return (
                                                                         <div className="proto-step-slot" key={key}>
                                                                             <div
-                                                                                className={`proto-map-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isHovered ? "is-hovered" : ""} ${isTarget ? "is-target" : ""} ${isBackTarget ? "is-back-target" : ""} ${isDimmed ? "is-dimmed" : ""}`}
+                                                                                className={`proto-map-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isTabCard ? "is-tab" : ""} ${isHovered ? "is-hovered" : ""} ${isTarget ? "is-target" : ""} ${isBackTarget ? "is-back-target" : ""} ${isDimmed ? "is-dimmed" : ""}`}
                                                                                 onMouseEnter={() => setHoveredKey(key)}
                                                                                 onMouseLeave={() => setHoveredKey(null)}
                                                                                 onClick={() => {
@@ -719,6 +774,7 @@ export function PrototypeApp() {
                                                                                 <div className="proto-card-badges">
                                                                                     <span className="proto-card-step">Màn {sIdx + 1}</span>
                                                                                     {isHubCard && <span className="proto-hub-badge">Hub</span>}
+                                                                                    {isTabCard && <span className="proto-tab-badge">Tab</span>}
                                                                                     {isBackTarget && <span className="proto-back-badge">Quay lại</span>}
                                                                                     {isTarget && !isBackTarget && <span className="proto-target-badge">Đích đến</span>}
                                                                                     {!isTarget && !isBackTarget && outCount > 0 && (
@@ -840,9 +896,13 @@ export function PrototypeApp() {
                                             </defs>
                                             {edgeCoords.map((e) => {
                                                 if (e.isBack && e.kind === "internal" && hoveredKey !== e.fromKey) return null;
-                                                const isCrossReturn = e.kind === "cross_feature" && e.isBack;
+                                                const isTabSwitchWire =
+                                                    effectiveLayout === "tabbed" &&
+                                                    tabKeySet.has(e.fromKey) &&
+                                                    tabKeySet.has(e.toKey);
+                                                const isSecondaryWire = (e.kind === "cross_feature" && e.isBack) || isTabSwitchWire;
                                                 const related = !hoveredKey || e.fromKey === hoveredKey || e.toKey === hoveredKey;
-                                                if (isCrossReturn && !showReturnWires && hoveredKey !== e.fromKey && hoveredKey !== e.toKey) {
+                                                if (isSecondaryWire && !showReturnWires && hoveredKey !== e.fromKey && hoveredKey !== e.toKey) {
                                                     return null;
                                                 }
                                                 const stroke =
@@ -871,7 +931,7 @@ export function PrototypeApp() {
                                                         strokeDasharray={
                                                             e.kind === "handoff" ? "6 4" : e.isBack ? "4 4" : undefined
                                                         }
-                                                        opacity={related ? (isCrossReturn && !hoveredKey ? 0.55 : 0.92) : 0.14}
+                                                        opacity={related ? (isSecondaryWire && !hoveredKey ? 0.55 : 0.92) : 0.14}
                                                         markerEnd={marker}
                                                     />
                                                 );
@@ -883,6 +943,7 @@ export function PrototypeApp() {
                                                 const sc = screenByKey.get(key);
                                                 if (!sc) return null;
                                                 const isHubCard = hubKeySet.has(key);
+                                                const isTabCard = tabKeySet.has(key);
                                                 const isTarget = hoveredTargets.has(key);
                                                 const isBackTarget = hoveredBackTargets.has(key);
                                                 return (
@@ -891,7 +952,7 @@ export function PrototypeApp() {
                                                         ref={(el) => {
                                                             boardCardRefs.current[key] = el;
                                                         }}
-                                                        className={`proto-map-card proto-board-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isTarget ? "is-target" : ""} ${isBackTarget ? "is-back-target" : ""}`}
+                                                        className={`proto-map-card proto-board-card ${key === activeKey ? "is-active" : ""} ${isHubCard ? "is-hub" : ""} ${isTabCard ? "is-tab" : ""} ${isTarget ? "is-target" : ""} ${isBackTarget ? "is-back-target" : ""}`}
                                                         onMouseEnter={() => setHoveredKey(key)}
                                                         onMouseLeave={() => setHoveredKey(null)}
                                                         onClick={() => {
@@ -902,6 +963,7 @@ export function PrototypeApp() {
                                                         <div className="proto-card-badges">
                                                             <span className="proto-card-step">Màn {sIdx + 1}</span>
                                                             {isHubCard && <span className="proto-hub-badge">Hub</span>}
+                                                            {isTabCard && <span className="proto-tab-badge">Tab</span>}
                                                             {isBackTarget && <span className="proto-back-badge">Quay lại</span>}
                                                             {isTarget && !isBackTarget && <span className="proto-target-badge">Đích đến</span>}
                                                         </div>
@@ -920,73 +982,98 @@ export function PrototypeApp() {
                                                 );
                                             };
 
-                                            if (!isHubAndSpoke) {
+                                            const renderFeatureLane = (feat: PrototypeFeature, extraClass = "", horizontalRow = false) => (
+                                                <div className={`proto-board-lane ${extraClass}`} key={feat.session_id}>
+                                                    <div className="proto-board-lane-head">
+                                                        <span className="proto-feature-num">{feat.index}</span>
+                                                        <h3>{feat.title}</h3>
+                                                    </div>
+                                                    {horizontalRow ? (
+                                                        <div className="proto-board-spoke-row">
+                                                            {feat.screen_keys.map((key, sIdx) => renderBoardCard(key, sIdx))}
+                                                        </div>
+                                                    ) : (
+                                                        feat.screen_keys.map((key, sIdx) => renderBoardCard(key, sIdx))
+                                                    )}
+                                                </div>
+                                            );
+
+                                            if (effectiveLayout === "hub_spoke") {
+                                                const hubFeatures = data.features.filter((f) =>
+                                                    f.screen_keys.some((k) => hubKeySet.has(k)),
+                                                );
+                                                const spokeFeatures = data.features.filter(
+                                                    (f) => !f.screen_keys.some((k) => hubKeySet.has(k)),
+                                                );
                                                 return (
-                                                    <div className="proto-board-lanes">
-                                                        {data.features.map((feat) => (
-                                                            <div className="proto-board-lane" key={feat.session_id}>
-                                                                <div className="proto-board-lane-head">
-                                                                    <span className="proto-feature-num">{feat.index}</span>
-                                                                    <h3>{feat.title}</h3>
-                                                                </div>
-                                                                {feat.screen_keys.map((key, sIdx) => renderBoardCard(key, sIdx))}
+                                                    <div className="proto-board-lanes is-hub-layout">
+                                                        <div className="proto-board-hubs">
+                                                            {hubFeatures.map((feat) => renderFeatureLane(feat))}
+                                                        </div>
+                                                        <div className="proto-board-spokes">
+                                                            {spokeFeatures.map((feat) => renderFeatureLane(feat, "is-spoke", true))}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            }
+
+                                            if (effectiveLayout === "layered") {
+                                                const layerGroups = new Map<number, PrototypeFeature[]>();
+                                                data.features.forEach((feat, idx) => {
+                                                    const layerIdx = Number(data.feature_layers?.[String(feat.index)] ?? idx);
+                                                    const bucket = layerGroups.get(layerIdx) || [];
+                                                    bucket.push(feat);
+                                                    layerGroups.set(layerIdx, bucket);
+                                                });
+                                                const sortedLayers = Array.from(layerGroups.entries()).sort((a, b) => a[0] - b[0]);
+                                                return (
+                                                    <div className="proto-board-lanes is-layered-layout">
+                                                        {sortedLayers.map(([layerIdx, feats]) => (
+                                                            <div className="proto-board-layer-col" key={layerIdx}>
+                                                                <div className="proto-board-layer-head">Tầng {layerIdx + 1}</div>
+                                                                {feats.map((feat) => renderFeatureLane(feat))}
                                                             </div>
                                                         ))}
                                                     </div>
                                                 );
                                             }
 
-                                            const hubFeatures = data.features.filter((f) =>
-                                                f.screen_keys.some((k) => hubKeySet.has(k)),
-                                            );
-                                            const spokeFeatures = data.features.filter(
-                                                (f) => !f.screen_keys.some((k) => hubKeySet.has(k)),
-                                            );
+                                            if (effectiveLayout === "tabbed") {
+                                                const tabFeatures = data.features.filter((f) =>
+                                                    f.screen_keys.some((k) => tabKeySet.has(k)),
+                                                );
+                                                const auxFeatures = data.features.filter(
+                                                    (f) => !f.screen_keys.some((k) => tabKeySet.has(k)),
+                                                );
+                                                return (
+                                                    <div className="proto-board-lanes is-tabbed-layout">
+                                                        {tabFeatures.map((feat) => renderFeatureLane(feat, "is-tab-lane"))}
+                                                        {auxFeatures.map((feat) => renderFeatureLane(feat))}
+                                                    </div>
+                                                );
+                                            }
 
                                             return (
-                                                <div className="proto-board-lanes is-hub-layout">
-                                                    <div className="proto-board-hubs">
-                                                        {hubFeatures.map((feat) => (
-                                                            <div className="proto-board-lane" key={feat.session_id}>
-                                                                <div className="proto-board-lane-head">
-                                                                    <span className="proto-feature-num">{feat.index}</span>
-                                                                    <h3>{feat.title}</h3>
-                                                                </div>
-                                                                {feat.screen_keys.map((key, sIdx) => renderBoardCard(key, sIdx))}
-                                                            </div>
-                                                        ))}
-                                                    </div>
-                                                    <div className="proto-board-spokes">
-                                                        {spokeFeatures.map((feat) => (
-                                                            <div className="proto-board-lane is-spoke" key={feat.session_id}>
-                                                                <div className="proto-board-lane-head">
-                                                                    <span className="proto-feature-num">{feat.index}</span>
-                                                                    <h3>{feat.title}</h3>
-                                                                </div>
-                                                                <div className="proto-board-spoke-row">
-                                                                    {feat.screen_keys.map((key, sIdx) => renderBoardCard(key, sIdx))}
-                                                                </div>
-                                                            </div>
-                                                        ))}
-                                                    </div>
+                                                <div className="proto-board-lanes">
+                                                    {data.features.map((feat) => renderFeatureLane(feat))}
                                                 </div>
                                             );
                                         })()}
                                     </div>
 
                                     <div className="proto-legend">
-                                        {!isHubAndSpoke && (
+                                        {!isHubLayout && (
                                             <span className="proto-legend-item">
                                                 <span className="proto-legend-line" style={{ background: "#818cf8" }} /> Trong Feature
                                             </span>
                                         )}
                                         <span className="proto-legend-item">
                                             <span className="proto-legend-line" style={{ background: "#34d399" }} />{" "}
-                                            {isHubAndSpoke ? "Từ Hub / Liên kết chéo" : "Liên kết chéo"}
+                                            {isHubLayout ? "Từ Hub / Liên kết chéo" : "Liên kết chéo"}
                                         </span>
                                         <span className="proto-legend-item">
                                             <span className="proto-legend-line" style={{ borderTop: "2px dashed #ef4444" }} />{" "}
-                                            {isHubAndSpoke ? "Quay lại / Về Hub" : "Quay lại"}
+                                            {isHubLayout ? "Quay lại / Về Hub" : "Quay lại"}
                                         </span>
                                         {hasHandoffEdges && (
                                             <span className="proto-legend-item">
@@ -996,14 +1083,14 @@ export function PrototypeApp() {
                                     </div>
 
                                     <div className="proto-map-hud">
-                                        {isHubAndSpoke && (
+                                        {hasSecondaryWires && (
                                             <button
                                                 type="button"
                                                 className={`proto-btn ${showReturnWires ? "is-active" : ""}`}
                                                 onClick={() => setShowReturnWires((v) => !v)}
-                                                title="Bật/tắt toàn bộ dây quay về Hub (mặc định chỉ hiện khi rê chuột)"
+                                                title={`Bật/tắt ${archMeta.toggleWireLabel} (mặc định chỉ hiện khi rê chuột)`}
                                             >
-                                                {showReturnWires ? "Ẩn dây về Hub" : "Hiện dây về Hub"}
+                                                {showReturnWires ? `Ẩn ${archMeta.toggleWireLabel}` : `Hiện ${archMeta.toggleWireLabel}`}
                                             </button>
                                         )}
                                         <button

@@ -396,7 +396,8 @@ async def test_fd_discussion_inject_callback():
 
     assert "=== CURRENT ARTIFACT DATA ===" in injected_text
     assert "=== CHECKLIST ===" in injected_text
-    assert "=== OPEN QUESTIONS ===" in injected_text
+    assert "=== OPEN QUESTIONS (tham khảo" in injected_text
+    assert "=== SECTION STATUS & QUESTION POLICY ===" in injected_text
     assert "=== ASSUMPTIONS ===" in injected_text
     assert "OQ-001" in injected_text
     assert "ASM-01" in injected_text

@@ -292,6 +292,14 @@ export default function App() {
                         setNotice((error as Error).message);
                     }
                 }}
+                onRegenerateScreens={async (runId: string) => {
+                    try {
+                        await api.regenerateScreens(runId);
+                        applyRun(await api.getRun(runId));
+                    } catch (error) {
+                        setNotice((error as Error).message);
+                    }
+                }}
                 onCancel={async () => {
                     if (!activeRun) return;
                     try {

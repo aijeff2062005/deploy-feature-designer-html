@@ -8,7 +8,7 @@ import logging
 import re
 from pathlib import Path
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Query, Request, status
 from platform_core.fastapi import auth_disabled, require_project
@@ -564,13 +564,29 @@ async def suggest_project_logos(request: Request, session_id: UUID) -> dict[str,
         for r in runs[-4:]
         if r.prompt
     )
+    variation_id = uuid4().hex[:8]
+    previous_notes = "\n".join(
+        f"- {c.name} ({c.style_label}): {c.rationale}"
+        for c in (brief.logo_candidates or [])
+        if c.name
+    )
+    regeneration_block = (
+        "\n\nREGENERATION REQUEST — DO NOT REPEAT PREVIOUS CONCEPTS:\n"
+        f"Previous proposals already shown to the user:\n{previous_notes}\n"
+        "Generate 3 completely fresh, visually different logo directions using new icon metaphors, "
+        "geometric/organic shapes, typography proportions, and accent color pairings."
+        if previous_notes
+        else ""
+    )
     prompt = (
         "You are a senior brand identity designer. Create exactly 3 distinct, original SVG brand logo proposals "
         "for this project so the user can choose one before generating 3 UI design system previews.\n\n"
+        f"Variation batch: {variation_id}\n"
         f"Project name: {brief.product_name or session.title}\n"
         f"Project description: {brief.product_description or '(not provided)'}\n"
         f"Platforms: {', '.join(brief.platforms) or 'responsive'}\n"
-        f"Recent design Q&A:\n{context_notes or '(none)'}\n\n"
+        f"Recent design Q&A:\n{context_notes or '(none)'}"
+        f"{regeneration_block}\n\n"
         "Requirements for the 3 candidates:\n"
         "1. Produce 3 genuinely different logo styles: (a) Minimalist Geometric Icon + Wordmark, "
         "(b) Playful / Organic Emblem + Wordmark, and (c) Bold Monogram Badge / Modern Tech Mark.\n"
@@ -591,9 +607,10 @@ async def suggest_project_logos(request: Request, session_id: UUID) -> dict[str,
     sanitized: list[LogoCandidate] = []
     for idx, item in enumerate(result.candidates[:3], start=1):
         svg_clean, width, height, _, _, _, _ = sanitize_svg_logo(item.svg)
+        base_key = item.key or f"logo-style-{idx}"
         sanitized.append(
             LogoCandidate(
-                key=item.key or f"logo-style-{idx}",
+                key=f"{base_key}-{variation_id}",
                 name=item.name,
                 style_label=item.style_label or f"Phong cách {idx}",
                 rationale=item.rationale,

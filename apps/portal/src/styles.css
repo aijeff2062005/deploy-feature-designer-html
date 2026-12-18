@@ -524,6 +524,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--v
 .project-ds-gallery-head { display: flex; flex-direction: column; gap: 4px; margin: 0 0 12px; }
 .project-ds-gallery-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .project-ds-gallery-head-row > div:first-child { display: flex; flex-direction: column; gap: 3px; }
+.project-ds-gallery-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .project-ds-confirmed-logo-chip { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-app); max-width: 220px; }
 .project-ds-confirmed-logo-chip img { max-height: 24px; max-width: 84px; width: auto; object-fit: contain; }
 .project-ds-confirmed-logo-chip span { font-size: 11px; font-weight: 600; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

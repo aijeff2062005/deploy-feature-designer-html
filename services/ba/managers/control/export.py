@@ -157,7 +157,8 @@ async def export_validated_package(
         )
     fd = (state.get("artifacts") or {}).get("feature_definition") or {}
     specs_status, specs_detail = validate_screen_specs_contract(
-        fd.get("screen_specs") if isinstance(fd, dict) else None
+        fd.get("screen_specs") if isinstance(fd, dict) else None,
+        fd.get("continuity") if isinstance(fd, dict) else None,
     )
     if specs_status != PASS:
         raise HTTPException(

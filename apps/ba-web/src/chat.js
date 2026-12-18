@@ -1300,41 +1300,41 @@ function ensureOpenQuestionsIntro(sectionId) {
   chatHistories[sectionId] = history;
 }
 
-const INTERNAL_START_WAIT_MS = 3000;
-const INTERNAL_START_POLL_MS = 60;
+const SECTION_INTRO_CONFIG = {
+  feature_definition: [
+    'Chúng ta sẽ chốt **SEC-01 · Feature Definition** với các nội dung cốt lõi sau:',
+    '',
+    '1. **Goal** — Mục tiêu & giá trị nghiệp vụ của tính năng',
+    '2. **Actors** — Các tác nhân (người dùng / hệ thống) tham gia',
+    '3. **Scope In / Scope Out** — Phạm vi thực hiện và phạm vi loại trừ',
+    '4. **Screen Specs** — Danh sách màn hình & luồng điều hướng trong tính năng',
+    '5. **Continuity** — Điểm bàn giao sang tính năng khác (nếu có)',
+  ].join('\n'),
+  business_rules: [
+    'Chúng ta sẽ chốt **SEC-02 · Business Rules** với các nội dung cốt lõi sau:',
+    '',
+    '1. **Danh sách Business Rules** — Các quy tắc nghiệp vụ dạng *điều kiện → kết quả đo được* (tối thiểu 2 quy tắc)',
+    '2. **Source & Consistency** — Nguồn quy định (nếu có) và đảm bảo khớp với **Scope In**',
+  ].join('\n'),
+  workflow: [
+    'Chúng ta sẽ chốt **SEC-03 · Workflow** với các nội dung cốt lõi sau:',
+    '',
+    '1. **Main Flow** — Luồng xử lý chính (tối thiểu 3 bước) bao phủ **Scope In** và gắn đúng **Actors**',
+    '2. **Alternative & Exception Flows** — Các nhánh rẽ/xử lý lỗi gắn với **Business Rules**',
+    '3. **End States** — Trạng thái kết thúc và điểm bàn giao khớp **Continuity**',
+  ].join('\n'),
+  use_cases: [
+    'Chúng ta sẽ chốt **SEC-04 · User Stories** với các nội dung cốt lõi sau:',
+    '',
+    '1. **User Stories** — Dạng *"Là …, tôi muốn … để …"* bao phủ đầy đủ **Actors** & **Scope In**',
+    '2. **Acceptance Criteria** — Tiêu chí nghiệm thu **Given / When / Then** gắn với **Business Rules**',
+  ].join('\n'),
+};
+
+const dismissedStarterSections = new Set();
 
 function buildSectionIntro(sectionId) {
-  return '';
-}
-
-function scheduleInternalStart(sectionId) {
-  if (!TIER1_IDS.includes(sectionId) || isChatFrozen() || sectionStates[sectionId]?.status === 'locked') {
-    return;
-  }
-  const key = `${sessionId}:${sectionId}`;
-  if (internalStartTriggeredSections.has(key)) return;
-
-  const startedAt = Date.now();
-  const tryStart = () => {
-    if (
-      SECTIONS[activeSectionIndex]?.id !== sectionId ||
-      (chatHistories[sectionId] || []).length > 0 ||
-      isChatFrozen() ||
-      sectionStates[sectionId]?.status === 'locked' ||
-      internalStartTriggeredSections.has(key)
-    ) {
-      return;
-    }
-    if (isSending) {
-      if (Date.now() - startedAt < INTERNAL_START_WAIT_MS) {
-        setTimeout(tryStart, INTERNAL_START_POLL_MS);
-      }
-      return;
-    }
-    internalStartTriggeredSections.add(key);
-    void handleSendWithAction(null, { internalStart: true });
-  };
-  setTimeout(tryStart, 0);
+  return SECTION_INTRO_CONFIG[sectionId] || '';
 }
 
 async function loadSectionHistory(sectionId, { refresh = false } = {}) {
@@ -1368,10 +1368,8 @@ async function loadSectionHistory(sectionId, { refresh = false } = {}) {
       chatHistories[sectionId] = local;
     } else {
       chatHistories[sectionId] = [];
-      if (TIER1_IDS.includes(sectionId)) {
-        // The feature brief / prior artifacts live in session state. Let the BA Agent
-        // inspect them with approved project knowledge and propose an initial draft.
-        scheduleInternalStart(sectionId);
+      if (TIER1_IDS.includes(sectionId) && sectionIntro) {
+        chatHistories[sectionId].push({ sender: 'agent', text: sectionIntro, isLocalIntro: true });
       } else if (sectionIntro) {
         chatHistories[sectionId].push({ sender: 'agent', text: sectionIntro });
       }
@@ -1970,7 +1968,71 @@ function renderAgentChoiceCard() {
     return;
   }
 
-  if (!lastMsg || lastMsg.sender !== 'agent' || sec.id === 'open_questions') {
+  const starterKey = `${sessionId || ''}:${sec.id}`;
+  const showStarterChoices =
+    TIER1_IDS.includes(sec.id) &&
+    !isTier1Completed &&
+    sectionStates[sec.id]?.status !== 'locked' &&
+    messages.length === 1 &&
+    Boolean(messages[0]?.isLocalIntro);
+
+  if (showStarterChoices) {
+    if (dismissedStarterSections.has(starterKey)) {
+      card.hidden = true;
+      card.innerHTML = '';
+      return;
+    }
+    card.hidden = false;
+    card.classList.remove('is-multi', 'is-minimized');
+    card.classList.add('is-single');
+    card.innerHTML = `
+      <div class="agent-choice-head">
+        <div class="agent-choice-title-wrap">
+          <strong>Bạn muốn bắt đầu ${escapeHtml(sec.num)} (${escapeHtml(sec.title)}) theo cách nào?</strong>
+          <small class="agent-choice-confirm-summary">Chọn cách khởi đầu phù hợp — bạn luôn có thể nhắn trực tiếp ở khung bên dưới</small>
+        </div>
+        <div class="agent-choice-head-actions">
+          <button type="button" class="agent-choice-close" aria-label="Ẩn khung lựa chọn" title="Ẩn khung lựa chọn">✕</button>
+        </div>
+      </div>
+      <div class="agent-choice-list" role="radiogroup">
+        <button type="button" class="agent-choice-opt" data-starter-action="proposal">
+          <span class="agent-choice-num">1</span>
+          <span class="agent-choice-label">Để AI đề xuất bản nháp trọn bộ từ thông tin hiện có để tôi duyệt</span>
+          <span class="agent-choice-badge">Đề xuất</span>
+        </button>
+        <button type="button" class="agent-choice-opt" data-starter-action="guided">
+          <span class="agent-choice-num">2</span>
+          <span class="agent-choice-label">Hỏi tôi từng ý ngắn gọn để cùng xây dựng từng bước</span>
+        </button>
+        <button type="button" class="agent-choice-opt" data-starter-action="manual">
+          <span class="agent-choice-num">3</span>
+          <span class="agent-choice-label">Tôi sẽ tự nhập / dán nội dung của mình</span>
+        </button>
+      </div>
+    `;
+    const dismissStarter = () => {
+      dismissedStarterSections.add(starterKey);
+      card.hidden = true;
+      card.innerHTML = '';
+    };
+    card.querySelector('.agent-choice-close')?.addEventListener('click', dismissStarter);
+    card.querySelector('[data-starter-action="proposal"]')?.addEventListener('click', () => {
+      dismissStarter();
+      void handleSendWithAction(null, { internalStart: true, internalStartMode: 'proposal' });
+    });
+    card.querySelector('[data-starter-action="guided"]')?.addEventListener('click', () => {
+      dismissStarter();
+      void handleSendWithAction(null, { internalStart: true, internalStartMode: 'guided' });
+    });
+    card.querySelector('[data-starter-action="manual"]')?.addEventListener('click', () => {
+      dismissStarter();
+      chatInput.focus();
+    });
+    return;
+  }
+
+  if (!lastMsg || lastMsg.sender !== 'agent' || lastMsg.isLocalIntro || sec.id === 'open_questions') {
     card.hidden = true;
     card.innerHTML = '';
     return;
@@ -2634,7 +2696,7 @@ function renderChatMessages() {
 
   // Waiting for the agent (this tab or another sender): keep the typing dots after any re-render.
   if ((isSending || remotePending) && !streamingMsg) {
-    showTypingIndicator();
+    showTypingIndicator('Đang phân tích yêu cầu...', remotePending ? remotePendingStartedAt : 0);
   }
   if (userScrolledUp && chatStream) {
     chatStream.scrollTop = prevScrollTop;
@@ -2667,7 +2729,12 @@ async function watchServerTurn() {
   const server = (res && res.messages) || [];
   const last = server[server.length - 1];
   const turnKey = `${sec.id}:${server.length}`;
-  let pending = Boolean(last && last.sender === 'user');
+  const hasServerRunningFlag = typeof res?.is_running === 'boolean';
+  let pending = hasServerRunningFlag
+    ? Boolean(res.is_running && last && last.sender === 'user')
+    : Boolean(last && last.sender === 'user');
+  const parsedServerStart = res?.active_started_at ? Date.parse(res.active_started_at) : Number.NaN;
+  const serverStartedAtMs = !Number.isNaN(parsedServerStart) ? parsedServerStart : 0;
   if (pending && last.timestamp) {
     const parsedTs = Date.parse(last.timestamp);
     if (!Number.isNaN(parsedTs) && Date.now() - parsedTs > REMOTE_PENDING_TIMEOUT_MS) {
@@ -2678,7 +2745,7 @@ async function watchServerTurn() {
   if (pending && remotePendingTimedOutKey === turnKey) {
     pending = false;
   }
-  if (pending && remotePendingStartedAt && Date.now() - remotePendingStartedAt > REMOTE_PENDING_TIMEOUT_MS) {
+  if (pending && !hasServerRunningFlag && remotePendingStartedAt && Date.now() - remotePendingStartedAt > REMOTE_PENDING_TIMEOUT_MS) {
     pending = false;
     remotePendingTimedOutKey = turnKey;
   }
@@ -2698,16 +2765,8 @@ async function watchServerTurn() {
   if (server.length !== seenServerCount[sec.id]) {
     seenServerCount[sec.id] = server.length;
     remotePendingTimedOutKey = '';
-    remotePendingStartedAt = pending ? Date.now() : 0;
-    const sectionIntro = buildSectionIntro(sec.id);
+    remotePendingStartedAt = pending ? (serverStartedAtMs || Date.now()) : 0;
     const mapped = server.map((m) => ({ sender: m.sender, text: m.text }));
-    if (
-      sectionIntro &&
-      mapped.length > 0 &&
-      !mapped.some((m) => m.sender === 'agent' && m.text.startsWith('Chuyển sang **'))
-    ) {
-      mapped.unshift({ sender: 'agent', text: sectionIntro });
-    }
     chatHistories[sec.id] = mapped;
     const reply = chatHistories[sec.id][chatHistories[sec.id].length - 1];
     remotePending = pending;
@@ -2729,15 +2788,19 @@ async function watchServerTurn() {
     }
     return;
   }
-  if (pending && !remotePendingStartedAt && remotePendingTimedOutKey !== turnKey) {
-    remotePendingStartedAt = Date.now();
+  if (pending && remotePendingTimedOutKey !== turnKey) {
+    if (serverStartedAtMs > 0) {
+      remotePendingStartedAt = serverStartedAtMs;
+    } else if (!remotePendingStartedAt) {
+      remotePendingStartedAt = Date.now();
+    }
   }
   if (!pending) {
     remotePendingStartedAt = 0;
   }
   if (pending !== remotePending) {
     remotePending = pending;
-    if (pending) showTypingIndicator();
+    if (pending) showTypingIndicator('Đang phân tích yêu cầu...', remotePendingStartedAt);
     else removeTypingIndicator();
     renderSectionActionBar();
     renderAgentChoiceCard();
@@ -2910,7 +2973,7 @@ function renderWorkspace() {
   const chatPanel = document.querySelector('main.chat-panel');
   if (centerStage) centerStage.hidden = true;
   if (chatStream) chatStream.hidden = false;
-  if (chatPanel) chatPanel.classList.remove('bpmn-center-mode');
+  if (chatPanel) chatPanel.classList.remove('bpmn-center-mode', 'assumptions-center-mode');
   const sec = SECTIONS[activeSectionIndex];
   const state = sectionStates[sec.id];
   const data = state.data || {};
@@ -3169,18 +3232,31 @@ function renderWorkspace() {
       `).join('');
     }
   } else if (sec.id === 'assumptions') {
-    if (!assumptions.length) {
-      wsEl.innerHTML = emptyWorkspaceHint('Chưa có assumption.');
-    } else {
-      wsEl.innerHTML = assumptions.map((asm) => `
-        <div class="ws-item-card">
-          <div class="ws-item-header">
-            <span class="ws-item-id">${escapeHtml(asm.id || 'ASM')}</span>
+    if (centerStage) centerStage.hidden = false;
+    if (chatStream) chatStream.hidden = true;
+    if (chatPanel) chatPanel.classList.add('bpmn-center-mode', 'assumptions-center-mode');
+    if (centerStage) {
+      centerStage.innerHTML = !assumptions.length
+        ? `<div class="bpmn-center-heading">Giả định thiết kế (Assumptions)</div>${emptyWorkspaceHint('Chưa có assumption.')}`
+        : `
+          <div class="bpmn-center-heading">Giả định thiết kế (${assumptions.length})</div>
+          <div class="assumptions-center-list">
+            ${assumptions.map((asm) => `
+              <div class="ws-item-card">
+                <div class="ws-item-header">
+                  <span class="ws-item-id">${escapeHtml(asm.id || 'ASM')}</span>
+                </div>
+                <div class="ws-item-body">${escapeHtml(asm.statement || '')}</div>
+              </div>
+            `).join('')}
           </div>
-          <div class="ws-item-body">${escapeHtml(asm.statement || '')}</div>
-        </div>
-      `).join('');
+        `;
     }
+    wsEl.innerHTML = emptyWorkspaceHint(
+      assumptions.length
+        ? `Đã hiển thị ${assumptions.length} giả định thiết kế ở khung chính.`
+        : 'Chưa có assumption.',
+    );
   } else if (sec.id === 'bpmn_reference') {
     renderBpmnWorkspace(wsEl, data, state);
   } else if (sec.id === 'ui_touchpoints') {
@@ -3512,7 +3588,7 @@ async function refreshFeatureState() {
   updateGlobalProgress();
 }
 
-async function handleSendWithAction(action = null, { internalStart = false, fromChoiceCard = false, returnToSecId = '' } = {}) {
+async function handleSendWithAction(action = null, { internalStart = false, internalStartMode = 'proposal', fromChoiceCard = false, returnToSecId = '' } = {}) {
   const text = internalStart ? '__INTERNAL_BA_START__' : chatInput.value.trim();
   if (!text || isSending) return;
   if (isChatFrozen() && action !== 'validate') return;
@@ -3552,7 +3628,7 @@ async function handleSendWithAction(action = null, { internalStart = false, from
     renderChatHeader();
   }
 
-  const allowCancel = !internalStart;
+  const allowCancel = true;
   isSending = true;
   activeChatAbortController = allowCancel ? new AbortController() : null;
   setSendBusy(true, { allowCancel });
@@ -3563,7 +3639,7 @@ async function handleSendWithAction(action = null, { internalStart = false, from
   let currentAgentMsg = null;
   let shouldAutoReturnSync = false;
   try {
-    await sendChatMessage(sessionId, fullPayloadText, sec.id, { action, assets: referenceAssets, internalStart, signal: activeChatAbortController?.signal }, {
+    await sendChatMessage(sessionId, fullPayloadText, sec.id, { action, assets: referenceAssets, internalStart, internalStartMode, signal: activeChatAbortController?.signal }, {
       onProgress: (p) => {
         if (p && p.label) updateTypingIndicator(p.label);
       },
@@ -3647,6 +3723,7 @@ async function handleSendWithAction(action = null, { internalStart = false, from
       onCancelled: () => {
         if (internalStart) {
           internalStartTriggeredSections.delete(`${sessionId}:${sec.id}`);
+          dismissedStarterSections.delete(`${sessionId || ''}:${sec.id}`);
         }
         removeTypingIndicator();
         finishTyping();
@@ -3677,6 +3754,7 @@ async function handleSendWithAction(action = null, { internalStart = false, from
         }
         if (internalStart) {
           internalStartTriggeredSections.delete(`${sessionId}:${sec.id}`);
+          dismissedStarterSections.delete(`${sessionId || ''}:${sec.id}`);
         }
         const errMsg = {
           sender: 'agent',
@@ -3764,14 +3842,14 @@ function formatElapsedSeconds(ms) {
   return `${m}m ${rem}s`;
 }
 
-function showTypingIndicator(label = 'Đang phân tích yêu cầu...') {
+function showTypingIndicator(label = 'Đang phân tích yêu cầu...', startedAtMs = 0) {
   const existing = chatStream.querySelector('.typing-row');
   if (existing) {
     updateTypingIndicator(label);
     return;
   }
 
-  typingStartedAt = Date.now();
+  typingStartedAt = startedAtMs > 0 ? startedAtMs : Date.now();
   const row = document.createElement('div');
   row.className = 'message-row typing-row animate-fadeIn';
   row.innerHTML = `
@@ -3787,6 +3865,10 @@ function showTypingIndicator(label = 'Đang phân tích yêu cầu...') {
     </div>
   `;
   row.querySelector('.typing-status-text').textContent = label;
+  const initialElapsedEl = row.querySelector('.typing-elapsed');
+  if (initialElapsedEl) {
+    initialElapsedEl.textContent = formatElapsedSeconds(Date.now() - typingStartedAt);
+  }
   chatStream.appendChild(row);
   scrollChatToBottom(false);
 

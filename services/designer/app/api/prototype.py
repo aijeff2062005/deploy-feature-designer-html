@@ -18,6 +18,9 @@ _STATE_RE = re.compile(r'data-state(?:-hide)?\s*=\s*["\']([^"\']+)["\']', re.I)
 _CONTRACT_RE = re.compile(r"<!--\s*BA_SCREEN_CONTRACT_B64:([A-Za-z0-9_=-]+)\s*-->")
 
 
+PrototypeArchitecture = Literal["linear", "hub_and_spoke", "hierarchical", "tabbed", "network"]
+
+
 class PrototypeFeature(BaseModel):
     index: int
     session_id: str
@@ -52,8 +55,12 @@ class PrototypeEdge(BaseModel):
 class ProjectPrototype(BaseModel):
     project_id: str
     start_screen_key: str | None
-    architecture: Literal["hub_and_spoke", "linear", "network"] = "linear"
+    architecture: PrototypeArchitecture = "linear"
     hub_screen_keys: list[str] = Field(default_factory=list)
+    tab_screen_keys: list[str] = Field(default_factory=list)
+    feature_layers: dict[int, int] = Field(default_factory=dict)
+    is_multi_flow: bool = False
+    architecture_reason: str = ""
     features: list[PrototypeFeature]
     screens: list[PrototypeScreen]
     edges: list[PrototypeEdge]
@@ -120,6 +127,196 @@ def _extract_contract_actions(runs: list[object]) -> dict[str, list[str]]:
             if cleaned:
                 actions_map[sid] = cleaned
     return actions_map
+
+
+def _classify_architecture(
+    features: list[PrototypeFeature],
+    screens: list[PrototypeScreen],
+    edges: list[PrototypeEdge],
+) -> tuple[
+    PrototypeArchitecture,
+    list[str],
+    list[str],
+    dict[int, int],
+    bool,
+    str,
+]:
+    """Classify project flow into 5 standard UX topologies and compute layout hints."""
+    cross_edges = [e for e in edges if e.kind == "cross_feature"]
+    key_to_feature = {sc.key: sc.feature_index for sc in screens}
+    screen_order = {sc.key: idx for idx, sc in enumerate(screens)}
+
+    if not cross_edges:
+        layers = {f.index: i for i, f in enumerate(features)}
+        return (
+            "linear",
+            [],
+            [],
+            layers,
+            False,
+            "Các tính năng đi tuần tự theo thứ tự thiết kế.",
+        )
+
+    screen_out_features: dict[str, set[int]] = {}
+    screen_in_features: dict[str, set[int]] = {}
+    feat_adj_fwd: dict[int, set[int]] = {}
+    feat_in_fwd: dict[int, set[int]] = {}
+    feat_undirected: dict[int, set[int]] = {f.index: set() for f in features}
+    fwd_pairs: set[tuple[int, int]] = set()
+    back_pairs: set[tuple[int, int]] = set()
+    directed_screen_edges: set[tuple[str, str]] = set()
+
+    for edge in cross_edges:
+        sf = key_to_feature.get(edge.from_key)
+        tf = key_to_feature.get(edge.to_key)
+        if sf is None or tf is None or sf == tf:
+            continue
+        directed_screen_edges.add((edge.from_key, edge.to_key))
+        screen_out_features.setdefault(edge.from_key, set()).add(tf)
+        screen_in_features.setdefault(edge.to_key, set()).add(sf)
+        feat_undirected.setdefault(sf, set()).add(tf)
+        feat_undirected.setdefault(tf, set()).add(sf)
+        if edge.direction == "forward":
+            feat_adj_fwd.setdefault(sf, set()).add(tf)
+            feat_in_fwd.setdefault(tf, set()).add(sf)
+            fwd_pairs.add((sf, tf))
+        else:
+            back_pairs.add((sf, tf))
+
+    # Count connected components across features to detect disconnected multi-flow projects.
+    is_multi_flow = False
+    if len(features) > 1:
+        visited: set[int] = set()
+        components = 0
+        for feat in features:
+            if feat.index in visited:
+                continue
+            components += 1
+            stack = [feat.index]
+            while stack:
+                curr = stack.pop()
+                if curr in visited:
+                    continue
+                visited.add(curr)
+                for nxt in feat_undirected.get(curr, set()):
+                    if nxt not in visited:
+                        stack.append(nxt)
+        is_multi_flow = components > 1
+
+    # 1. Tabbed: peer multi-tab navigation (bidirectional links forming a 2-core across >= 2 features).
+    peer_adj: dict[str, set[str]] = {}
+    for u, v in directed_screen_edges:
+        if (v, u) in directed_screen_edges and key_to_feature.get(u) != key_to_feature.get(v):
+            peer_adj.setdefault(u, set()).add(v)
+            peer_adj.setdefault(v, set()).add(u)
+
+    tab_candidates: set[str] = set()
+    if peer_adj:
+        # Iteratively prune degree < 2 nodes so star-shaped Hub-and-Spoke never matches Tabbed.
+        core_adj = {k: set(vs) for k, vs in peer_adj.items()}
+        changed = True
+        while changed:
+            changed = False
+            to_drop = [k for k, vs in core_adj.items() if len(vs) < 2]
+            if to_drop:
+                changed = True
+                for k in to_drop:
+                    for nb in core_adj.pop(k, set()):
+                        if nb in core_adj:
+                            core_adj[nb].discard(k)
+        core_features = {key_to_feature[k] for k in core_adj}
+        if len(core_features) >= 2:
+            tab_candidates = set(core_adj.keys())
+        elif len(features) == 2 and len({key_to_feature[k] for k in peer_adj}) == 2:
+            non_peer_edges = [
+                (edge.from_key, edge.to_key)
+                for edge in cross_edges
+                if (edge.from_key, edge.to_key) not in {(u, v) for u, vs in peer_adj.items() for v in vs}
+            ]
+            if not non_peer_edges:
+                tab_candidates = set(peer_adj.keys())
+
+    if tab_candidates:
+        tab_screen_keys = sorted(tab_candidates, key=lambda k: screen_order.get(k, 0))
+        layers = {f.index: 0 for f in features}
+        return (
+            "tabbed",
+            [],
+            tab_screen_keys,
+            layers,
+            is_multi_flow,
+            f"Có {len(tab_screen_keys)} màn hình gốc đồng cấp chuyển tab qua lại trực tiếp.",
+        )
+
+    # 2. Linear: sequential forward feature chain (loop-back edges allowed).
+    if (
+        feat_adj_fwd
+        and all(len(outs) <= 1 for outs in feat_adj_fwd.values())
+        and all(len(ins) <= 1 for ins in feat_in_fwd.values())
+    ):
+        layers = {f.index: i for i, f in enumerate(features)}
+        return (
+            "linear",
+            [],
+            [],
+            layers,
+            is_multi_flow,
+            "Luồng chính đi tuần tự giữa các tính năng (cho phép quay lại bước trước).",
+        )
+
+    # 3. Hub-and-Spoke: central screen(s) dispatching out to >= 2 independent spoke features.
+    hub_candidates = [
+        sc.key for sc in screens if len(screen_out_features.get(sc.key, set())) >= 2
+    ]
+    if hub_candidates:
+        hub_feature_indices = {key_to_feature[k] for k in hub_candidates}
+        spoke_feature_indices = {f.index for f in features} - hub_feature_indices
+        spoke_to_spoke_fwd = sum(
+            1
+            for u, outs in feat_adj_fwd.items()
+            if u not in hub_feature_indices
+            for v in outs
+            if v not in hub_feature_indices
+        )
+        if len(spoke_feature_indices) >= 2 and spoke_to_spoke_fwd == 0:
+            layers = {
+                f.index: (0 if f.index in hub_feature_indices else 1) for f in features
+            }
+            return (
+                "hub_and_spoke",
+                hub_candidates,
+                [],
+                layers,
+                is_multi_flow,
+                f"Có {len(hub_candidates)} màn hình trung tâm điều phối sang các tính năng nhánh.",
+            )
+
+    # 4. Hierarchical: multi-level forward branching DAG.
+    dag_layers: dict[int, int] = {}
+    for feat in sorted(features, key=lambda item: item.index):
+        preds = feat_in_fwd.get(feat.index, set())
+        dag_layers[feat.index] = max((dag_layers.get(p, 0) + 1 for p in preds), default=0)
+    max_layer = max(dag_layers.values(), default=0)
+    if max_layer >= 1 and len(fwd_pairs) >= len(back_pairs):
+        return (
+            "hierarchical",
+            [],
+            [],
+            dag_layers,
+            is_multi_flow,
+            f"Luồng rẽ nhánh phân cấp qua {max_layer + 1} tầng tính năng.",
+        )
+
+    # 5. Network: fallback for complex multi-directional meshes.
+    layers = {f.index: i for i, f in enumerate(features)}
+    return (
+        "network",
+        [],
+        [],
+        layers,
+        is_multi_flow,
+        "Các tính năng liên kết chéo nhiều chiều tạo thành mạng lưới.",
+    )
 
 
 def build_project_prototype(
@@ -211,8 +408,6 @@ def build_project_prototype(
     edges: list[PrototypeEdge] = []
     seen_edges: set[tuple[str, str, str]] = set()
     cross_feature_pairs: set[tuple[int, int]] = set()
-    cross_out_features: dict[str, set[int]] = {}
-    cross_in_features: dict[str, set[int]] = {}
 
     for sc in screens:
         for target_slug in sc.gotos:
@@ -247,27 +442,21 @@ def build_project_prototype(
             )
             if kind == "cross_feature":
                 cross_feature_pairs.add((sc.feature_index, target_f))
-                cross_out_features.setdefault(sc.key, set()).add(target_f)
-                cross_in_features.setdefault(target_key, set()).add(sc.feature_index)
 
-    hub_screen_keys = [
-        sc.key
-        for sc in screens
-        if len(cross_out_features.get(sc.key, set()) | cross_in_features.get(sc.key, set())) >= 2
-    ]
-    architecture: Literal["hub_and_spoke", "linear", "network"] = (
-        "hub_and_spoke"
-        if hub_screen_keys
-        else ("network" if cross_feature_pairs else "linear")
-    )
+    (
+        architecture,
+        hub_screen_keys,
+        tab_screen_keys,
+        feature_layers,
+        is_multi_flow,
+        architecture_reason,
+    ) = _classify_architecture(features, screens, edges)
 
     # Connect consecutive features ONLY for pure linear projects with no explicit cross-feature links.
-    if architecture == "linear":
+    if architecture == "linear" and not cross_feature_pairs:
         for i in range(len(features) - 1):
             curr = features[i]
             nxt = features[i + 1]
-            if (curr.index, nxt.index) in cross_feature_pairs:
-                continue
             if not curr.exit_screen_key or not nxt.entry_screen_key:
                 continue
             edges.append(
@@ -285,6 +474,10 @@ def build_project_prototype(
         start_screen_key=screens[0].key if screens else None,
         architecture=architecture,
         hub_screen_keys=hub_screen_keys,
+        tab_screen_keys=tab_screen_keys,
+        feature_layers=feature_layers,
+        is_multi_flow=is_multi_flow,
+        architecture_reason=architecture_reason,
         features=features,
         screens=screens,
         edges=edges,

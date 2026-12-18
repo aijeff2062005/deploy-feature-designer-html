@@ -19,6 +19,7 @@ import {
     Minimize2,
     Paperclip,
     ClipboardList,
+    RefreshCw,
     Sparkles,
     Workflow,
     ZoomIn,
@@ -40,7 +41,7 @@ import type { PendingScreenEditProposal } from "./api";
 import { AgentChoiceCard } from "./AgentChoiceCard";
 import { PendingScreenEditsDialog } from "./PendingScreenEditsDialog";
 import { extractAgentChoices, stripAgentChoicesTag } from "./agentChoices";
-import { STARTER_PROMPTS, StyleSelector } from "./ChatControls";
+import { STARTER_PROMPTS } from "./ChatControls";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import type {
     ParsedAttachment,
@@ -202,11 +203,13 @@ function StylePreviewGallery({
     event,
     busy,
     onSelect,
+    onRegenerate,
     selectedStyle,
 }: {
     event: WorkflowEvent;
     busy: boolean;
     onSelect: (option: StylePreviewOption) => void;
+    onRegenerate?: () => Promise<void> | void;
     selectedStyle?: string;
 }) {
     const [dialogIndex, setDialogIndex] = useState<number | null>(null);
@@ -226,7 +229,20 @@ function StylePreviewGallery({
                     <strong>Chọn hướng thiết kế</strong>
                     <p>Ba bản xem trước được tạo theo nội dung và mục đích của dự án.</p>
                 </div>
-                <button type="button" className="style-preview-open-gallery" onClick={() => { setDialogMode("gallery"); setDialogIndex(0); }}><Eye size={15} /> Xem popup 3 hướng</button>
+                <div className="style-preview-heading-actions">
+                    {onRegenerate && (
+                        <button
+                            type="button"
+                            className="style-preview-open-gallery"
+                            disabled={busy}
+                            onClick={() => void onRegenerate()}
+                            title="Tạo lại 3 hướng phong cách mới"
+                        >
+                            <RefreshCw size={14} /> Tạo lại 3 hướng
+                        </button>
+                    )}
+                    <button type="button" className="style-preview-open-gallery" onClick={() => { setDialogMode("gallery"); setDialogIndex(0); }}><Eye size={15} /> Xem popup 3 hướng</button>
+                </div>
             </div>
             <div className="style-preview-context">
                 <span className="style-preview-context-dot" />
@@ -356,6 +372,7 @@ interface Props {
     ) => Promise<void> | void;
     onToggleSidePanel?: () => void;
     onRetry: () => void;
+    onRegenerateScreens?: (runId: string) => Promise<void> | void;
     onCancel: () => void;
 }
 
@@ -604,12 +621,13 @@ export function ChatWorkspace({
     onReview,
     onToggleSidePanel,
     onRetry,
+    onRegenerateScreens,
     onCancel,
 }: Props) {
     const [prompt, setPrompt] = useState("");
     const [screenName, setScreenName] = useState("");
     const [platform, setPlatform] = useState("responsive");
-    const [styleName, setStyleName] = useState("minimal");
+    const styleName = "minimal";
     const [attachments, setAttachments] = useState<ParsedAttachment[]>([]);
     const [attachmentError, setAttachmentError] = useState("");
     const [uploading, setUploading] = useState(false);
@@ -1445,6 +1463,7 @@ export function ChatWorkspace({
                                     event={event}
                                     busy={isAgentWorking}
                                     selectedStyle={selectedStyleForRun(event.run_id)}
+                                    onRegenerate={onExploreProjectStyles}
                                     onSelect={(option) => onSubmit({
                                         prompt: `Mình chọn phong cách "${option.name}" trong preview. Áp dụng hướng này cho các screen đã chốt và tiếp tục tạo UI spec.`,
                                         screenName: run?.screen_name || screenName || "Screen",
@@ -1668,7 +1687,7 @@ export function ChatWorkspace({
                                 </div>
 
                                 <div className="chat-review-actions">
-                                    {reviewRun.stage === "review_final" && (onOpenCanvas || sessionId) && (
+                                    {reviewRun.stage === "review_final" && (onOpenCanvas || sessionId || onRegenerateScreens) && (
                                         <div className="chat-review-utility-actions">
                                             {onOpenCanvas && (
                                                 <button
@@ -1679,6 +1698,26 @@ export function ChatWorkspace({
                                                 >
                                                     <ExternalLink size={15} />
                                                     Mở trang thiết kế
+                                                </button>
+                                            )}
+                                            {onRegenerateScreens && (
+                                                <button
+                                                    className="chat-review-btn secondary"
+                                                    onClick={async () => {
+                                                        if (busy || submittingReview) return;
+                                                        setSubmittingReview(true);
+                                                        try {
+                                                            await onRegenerateScreens(reviewRun.id);
+                                                        } finally {
+                                                            setSubmittingReview(false);
+                                                        }
+                                                    }}
+                                                    disabled={busy || submittingReview}
+                                                    type="button"
+                                                    title="Tạo lại toàn bộ các màn hình từ UI spec hiện tại"
+                                                >
+                                                    <RefreshCw size={15} />
+                                                    Tạo lại các màn hình
                                                 </button>
                                             )}
                                             {sessionId && (
@@ -1970,7 +2009,8 @@ export function ChatWorkspace({
                             </span>
                         </div>
                     )}
-                    <div className="composer-input-area">
+                    <div className="composer-main-row">
+                        <div className="composer-input-area">
                         {mention && (
                             <MentionMenu
                                 files={mentionMatches}
@@ -2022,21 +2062,6 @@ export function ChatWorkspace({
                             maxLength={8000}
                             rows={1}
                         />
-                    </div>
-
-                    <div className="composer-bottom-bar">
-                        <div className="composer-pills-left">
-                            {onOpenCanvas && (
-                                <button className="composer-mini-pill" type="button" onClick={() => onOpenCanvas()}
-                                    title="Mở trang thiết kế ở tab mới">
-                                    <ExternalLink size={14} /> Trang thiết kế
-                                </button>
-                            )}
-
-                            <StyleSelector
-                                value={styleName}
-                                onChange={setStyleName}
-                            />
                         </div>
 
                         <div className="composer-actions-right">

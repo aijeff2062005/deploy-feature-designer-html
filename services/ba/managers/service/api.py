@@ -8,6 +8,7 @@ Routes:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException
@@ -44,7 +45,7 @@ from utils import logging
 logger = logging()
 INTERNAL_START_PROMPT = (
     "Read the user-provided feature brief and any injected approved Project Wiki or project-memory sources, "
-    "then present a clear, structured suggestion/proposal for Feature Definition (Goal, Actors, Scope In, Scope Out, and Continuity if applicable) for the user to review. "
+    "then present a clear, structured suggestion/proposal for Feature Definition (Goal, Actors, Scope In, Scope Out, Screen Specs with screen list and in-feature navigation destinations, and Continuity if applicable) for the user to review. "
     "Do NOT assume or claim that these suggested fields have already been saved into CURRENT ARTIFACT DATA — ask the user to confirm (e.g. apply the proposal) or adjust them, and ask only focused questions for any unclear or missing details. "
     "Do not mention that no context was found and do not invent applicability."
 )
@@ -70,11 +71,39 @@ INTERNAL_START_PROMPTS: dict[str, str] = {
     ),
 }
 
+INTERNAL_START_GUIDED_PROMPTS: dict[str, str] = {
+    SECTION_FEATURE_DEFINITION: (
+        "Read the user-provided feature brief and any injected approved Project Wiki or project-memory sources. "
+        "Do NOT write a full Feature Definition draft yet and do NOT assume or claim anything has been saved into CURRENT ARTIFACT DATA. "
+        "Instead, start a step-by-step guided interview: briefly acknowledge any context you see, then ask only 1-2 concise, focused questions to align on the first step — Goal and Actors (offering brief suggested options when helpful), and note that Scope In/Out, Screen Specs, and Continuity will follow next."
+    ),
+    SECTION_BUSINESS_RULES: (
+        "Read the completed Feature Definition and any injected approved Project Wiki or project-memory sources. "
+        "Do NOT list a full draft of Business Rules yet and do NOT assume or claim anything has been saved into BUSINESS RULES. "
+        "Instead, start a step-by-step guided interview: ask only 1-2 concise, focused questions about the most important policy, validation, or constraint area (measurable condition -> outcome rules) to build the Business Rules step by step."
+    ),
+    SECTION_WORKFLOW: (
+        "Read the completed Feature Definition, Business Rules, and any injected approved Project Wiki or project-memory sources. "
+        "Do NOT write a full Workflow draft yet and do NOT assume or claim anything has been saved into CURRENT WORKFLOW. "
+        "Instead, start a step-by-step guided interview: ask only 1-2 concise, focused questions to clarify the Main Flow first, noting that Alternative/Exception Flows and End States will follow once the Main Flow is aligned."
+    ),
+    SECTION_USE_CASES: (
+        "Read the completed Feature Definition, Business Rules, Workflow, and any injected approved Project Wiki or project-memory sources. "
+        "Do NOT write a full set of User Stories yet and do NOT assume or claim anything has been saved into USER STORIES. "
+        "Instead, start a step-by-step guided interview: ask only 1-2 concise, focused questions to align on the highest-priority User Story ('Là …, tôi muốn … để …') and its key Acceptance Criteria before expanding to the remaining stories."
+    ),
+}
 
-def _internal_start_message(active_section: str | None) -> str:
-    """Build the hidden internal-start prompt for the given Tier-1 section."""
+
+def _internal_start_message(active_section: str | None, mode: str = "proposal") -> str:
+    """Build the hidden internal-start prompt for the given Tier-1 section and mode."""
     section_key = (active_section or DEFAULT_SECTION).strip() or DEFAULT_SECTION
-    prompt = INTERNAL_START_PROMPTS.get(section_key, INTERNAL_START_PROMPT)
+    if mode == "guided":
+        prompt = INTERNAL_START_GUIDED_PROMPTS.get(
+            section_key, INTERNAL_START_GUIDED_PROMPTS[SECTION_FEATURE_DEFINITION]
+        )
+    else:
+        prompt = INTERNAL_START_PROMPTS.get(section_key, INTERNAL_START_PROMPT)
     return f"{INTERNAL_START_TOKEN}\n{prompt}"
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Unify AI Agent - V1"])
@@ -232,7 +261,7 @@ async def chat_message_sync(session_id: str, req: AgentChatRequest):
 
     content = types.Content(
         role="user",
-        parts=[types.Part.from_text(text=(_internal_start_message(req.active_section) if req.internal_start else user_message))],
+        parts=[types.Part.from_text(text=(_internal_start_message(req.active_section, req.internal_start_mode) if req.internal_start else user_message))],
     )
 
     agent_text = ""
@@ -321,28 +350,32 @@ async def chat_message_stream(session_id: str, req: AgentChatRequest):
 
     apply_request_to_session_state(session.state, req)
     state_delta = request_state_delta(req)
-    await persist_control_delta(session_id, {"_chat_last_error": None}, user_id=user_id)
+    active_section_key = (req.active_section or DEFAULT_SECTION).strip() or DEFAULT_SECTION
+    active_started_at = datetime.now(timezone.utc).isoformat()
+    start_delta: dict = {
+        "_chat_last_error": None,
+        "_chat_active_turn": {
+            "section": active_section_key,
+            "started_at": active_started_at,
+        },
+    }
     if req.active_section == SECTION_OPEN_QUESTIONS:
         expected_turn = int(session.state.get("current_turn", 0)) + 1
         # Persist before returning the stream so history polling knows this turn
         # is active and does not synthesize a premature completion message.
-        await persist_control_delta(
-            session_id,
-            {
-                "_oq_stream_active_turn": expected_turn,
-                "_oq_stream_completed_turn": None,
-            },
-            user_id=user_id,
-        )
+        start_delta["_oq_stream_active_turn"] = expected_turn
+        start_delta["_oq_stream_completed_turn"] = None
+    await persist_control_delta(session_id, start_delta, user_id=user_id)
 
     content = types.Content(
         role="user",
-        parts=[types.Part.from_text(text=(_internal_start_message(req.active_section) if req.internal_start else req.user_message))],
+        parts=[types.Part.from_text(text=(_internal_start_message(req.active_section, req.internal_start_mode) if req.internal_start else req.user_message))],
     )
 
     async def event_generator():
         state: dict = {}
         error_message: str | None = None
+        cancelled = False
         emitted_text = False
         stream_ended = False
         last_progress_label: str | None = "Đang phân tích yêu cầu..."
@@ -386,6 +419,7 @@ async def chat_message_stream(session_id: str, req: AgentChatRequest):
             logger.error("V1 Stream Agent graph timed out")
         except asyncio.CancelledError:
             logger.warning("V1 Stream client disconnected; preserving partial state")
+            cancelled = True
             stream_ended = True
             raise
         except Exception as e:  # noqa: BLE001
@@ -452,18 +486,28 @@ async def chat_message_stream(session_id: str, req: AgentChatRequest):
                             logger.warning(
                                 f"Failed to persist OQ sync failure state: {persist_error}"
                             )
+                finish_delta: dict = {"_chat_active_turn": None}
                 if error_message:
-                    state = await persist_control_delta(
+                    finish_delta["_chat_last_error"] = {
+                        "section": active_section_key,
+                        "message": str(error_message)[:500],
+                        "cancelled": False,
+                        "turn": state.get("current_turn"),
+                    }
+                elif cancelled and not emitted_text:
+                    finish_delta["_chat_last_error"] = {
+                        "section": active_section_key,
+                        "message": "Lượt chat đã dừng hoặc mất kết nối.",
+                        "cancelled": True,
+                        "turn": state.get("current_turn"),
+                    }
+                state = await asyncio.shield(
+                    persist_control_delta(
                         session_id,
-                        {
-                            "_chat_last_error": {
-                                "section": req.active_section,
-                                "message": str(error_message)[:500],
-                                "turn": state.get("current_turn"),
-                            }
-                        },
+                        finish_delta,
                         user_id=user_id,
                     )
+                )
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to persist session artifacts: {e}")
 
