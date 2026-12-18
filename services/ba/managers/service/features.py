@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timezone
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
@@ -843,10 +844,15 @@ async def get_chat_history(
             and failed_section == current_section
             and failed_section != SECTION_OPEN_QUESTIONS
         ):
+            notice_text = (
+                "⏹ Lượt chat trước đã dừng hoặc mất kết nối. Nội dung của bạn vẫn được lưu; hãy gửi lại để tiếp tục."
+                if last_error.get("cancelled")
+                else "⚠️ Lượt chat trước đã dừng do lỗi xử lý. Nội dung của bạn vẫn được lưu; hãy gửi lại để thử tiếp."
+            )
             messages.append(
                 ChatMessageItem(
                     sender="agent",
-                    text="⚠️ Lượt chat trước đã dừng do lỗi xử lý. Nội dung của bạn vẫn được lưu; hãy gửi lại để thử tiếp.",
+                    text=notice_text,
                 )
             )
         if section == SECTION_OPEN_QUESTIONS and session is not None:
@@ -866,7 +872,43 @@ async def get_chat_history(
                     )
                 )
 
+    session_state_meta = dict(session.state) if session is not None else {}
+    is_running, active_started_at = _resolve_active_chat_turn(
+        session_state_meta.get("_chat_active_turn"),
+        section=section,
+        has_pending_user=pending_user is not None,
+    )
+
     return ChatHistoryResponse(
         session_id=session_id,
         messages=messages,
+        is_running=is_running,
+        active_started_at=active_started_at,
     )
+
+
+STALE_ACTIVE_TURN_SECONDS = 900
+
+
+def _resolve_active_chat_turn(
+    active_turn_info: object,
+    *,
+    section: str | None,
+    has_pending_user: bool,
+) -> tuple[bool, str | None]:
+    """Return (is_running, started_at) only when a turn is genuinely active for this section."""
+    if (
+        not isinstance(active_turn_info, dict)
+        or not has_pending_user
+        or (section and str(active_turn_info.get("section") or "") != section)
+    ):
+        return False, None
+    raw_started = str(active_turn_info.get("started_at") or "").strip() or None
+    if raw_started:
+        try:
+            started_dt = datetime.fromisoformat(raw_started.replace("Z", "+00:00"))
+            if (datetime.now(timezone.utc) - started_dt).total_seconds() > STALE_ACTIVE_TURN_SECONDS:
+                return False, None
+        except ValueError:
+            pass
+    return True, raw_started

@@ -93,6 +93,7 @@ _LIST_QUESTION_LINE_RE = re.compile(
     re.M,
 )
 _OPTIONAL_LABEL_RE = re.compile(r"\boptional\b|tùy\s*chọn|không\s*bắt\s*buộc", re.I)
+_INTERROGATIVE_ACTION_RE = re.compile(r"\b(?:gì|nào|đâu|thế\s+nào|ra\s+sao)\b", re.I)
 _BARE_GENERIC_OPTION_RE = re.compile(
     r"^(?:phương\s*án\s*\d+|tùy\s*chọn\s*[a-z0-9]+|option\s*\d+|có|không|đồng\s*ý|chấp\s*nhận|từ\s*chối|bỏ\s*qua|khác)$",
     re.I,
@@ -219,7 +220,10 @@ def _is_forbidden_choice_block(
             _FORBIDDEN_CHOICE_TOPIC_RE.search(f"{o.get('label', '')} {o.get('value', '')}")
             or (
                 str(o.get("label") or "").startswith("Đồng ý:")
-                and _CONFIRM_FRAMING_RE.search(str(o.get("label") or ""))
+                and (
+                    _CONFIRM_FRAMING_RE.search(str(o.get("label") or ""))
+                    or _INTERROGATIVE_ACTION_RE.search(str(o.get("label") or ""))
+                )
             )
             for o in opts
         ):
@@ -284,7 +288,7 @@ def ensure_confirmation_choice_card(
         active_section=active_section,
         section_completed=section_completed,
     )
-    if not raw.strip() or _EXISTING_CHOICE_TAG_RE.search(raw):
+    if not raw.strip() or _EXISTING_CHOICE_TAG_RE.search(raw) or section_completed:
         return raw
 
     question = _extract_last_question_sentence(raw)
@@ -294,13 +298,15 @@ def ensure_confirmation_choice_card(
         return raw
     if _OPEN_EDIT_INVITATION_RE.search(question) and not _SAVE_APPLY_ACTION_RE.search(question):
         return raw
-    if section_completed and _is_redundant_save_question(question):
-        return raw
 
     if _CONFIRM_FRAMING_RE.search(question) and _ARTIFACT_ACTION_RE.search(question):
         action = _LEADING_CONFIRM_RE.sub("", question).strip()
         action = _TRAILING_CONFIRM_RE.sub("", action).strip(" .,:;")
-        if len(action) < 6 or _CONFIRM_FRAMING_RE.match(action):
+        if (
+            len(action) < 6
+            or _CONFIRM_FRAMING_RE.match(action)
+            or _INTERROGATIVE_ACTION_RE.search(action)
+        ):
             return raw
 
         label_action = action[0].upper() + action[1:] if len(action) > 1 else action.upper()

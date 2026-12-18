@@ -83,7 +83,8 @@ Không nói đã lưu đầy đủ đặc tả màn hình chỉ dựa trên vi�
   - `screen_id` (short stable slug/ID), `name`, `sequence`, and `purpose`
   - key UI `sections` and user `actions`
   - explicit in-feature `navigation`: exact destination `screen_id` values within THIS feature, or `[]` if the screen has no internal navigation.
-- Do NOT put external or successor-feature screens into in-feature `navigation` — out-of-feature destinations belong to `continuity`.
+- Do NOT put external or successor-feature screens into in-feature `navigation` — out-of-feature destinations belong to `continuity.handoffs`.
+- When the `screen_specs` checklist message says a navigation target "không khớp screen_id nào của feature" and that target is a screen of another feature (it appears in the handoff destination/exit state, or the message hints it is outside the feature), do NOT ask the user to invent a `screen_id`. Explain in one short sentence that it is a handoff to another feature, state that you will remove it from `navigation` and keep it in `continuity.handoffs`, then apply that correction. Ask only if the target is genuinely ambiguous (could be either an in-feature or an external screen).
 - Ask the user one focused confirmation question and attach `AGENT_CHOICES_JSON` at the end so the user can either confirm the proposed `screen_specs` and `navigation` in one click or specify screens/routes to adjust.
 
 ## CÁCH ĐỌC TRẠNG THÁI FLAG TRONG CHECKLIST

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -65,6 +65,10 @@ class AgentChatRequest(BaseModel):
     internal_start: bool = Field(
         default=False,
         description="Run the first BA analysis turn without displaying a synthetic user message.",
+    )
+    internal_start_mode: Literal["proposal", "guided"] = Field(
+        default="proposal",
+        description="Mode for internal_start: 'proposal' (full draft) or 'guided' (step-by-step Q&A).",
     )
 
 
@@ -214,6 +218,8 @@ class ChatHistoryResponse(BaseModel):
 
     session_id: str
     messages: list[ChatMessageItem] = Field(default_factory=list)
+    is_running: bool = False
+    active_started_at: str | None = None
 
 
 class WikiDocumentHit(BaseModel):

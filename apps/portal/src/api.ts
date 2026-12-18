@@ -259,6 +259,11 @@ export const api = {
       `/designer/api/v1/project-design-system/sessions/${encodeURIComponent(sessionId)}/logo/confirm`,
       payload,
     ),
+  regenerateProjectStylePreviews: (sessionId: string) =>
+    modulePost<DesignerChatRun>(
+      `/designer/api/v1/sessions/${encodeURIComponent(sessionId)}/style-previews`,
+      {},
+    ),
   wiki: (projectId: string) => moduleGet<WikiList>(`/ba/api/wiki/pages?project_id=${encodeURIComponent(projectId)}`),
   me: () => call<User>("/me"),
   mockUsers: () => call<MockUser[]>("/auth/mock-users"),

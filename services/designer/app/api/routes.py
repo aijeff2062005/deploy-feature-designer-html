@@ -1208,6 +1208,12 @@ async def retry_run(request: Request, run_id: UUID) -> dict[str, str]:
     return {"status": "accepted"}
 
 
+@router.post("/runs/{run_id}/regenerate-screens", status_code=status.HTTP_202_ACCEPTED)
+async def regenerate_run_screens(request: Request, run_id: UUID) -> dict[str, str]:
+    await request.app.state.runs.regenerate_screens(run_id)
+    return {"status": "accepted"}
+
+
 @router.post("/runs/{run_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
 async def cancel_run(request: Request, run_id: UUID) -> dict[str, str]:
     await request.app.state.runs.cancel(run_id)

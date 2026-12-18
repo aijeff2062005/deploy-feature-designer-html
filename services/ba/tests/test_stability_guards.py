@@ -1677,6 +1677,7 @@ def test_internal_start_validation_and_prompts_for_all_tier1_sections() -> None:
         TIER1_SECTIONS,
     )
     from managers.service.api import (
+        INTERNAL_START_GUIDED_PROMPTS,
         INTERNAL_START_PROMPTS,
         _internal_start_message,
         _validate_chat_input,
@@ -1684,6 +1685,7 @@ def test_internal_start_validation_and_prompts_for_all_tier1_sections() -> None:
     from managers.service.schema import AgentChatRequest, TicketType
 
     prompts = set()
+    guided_prompts = set()
     for section in TIER1_SECTIONS:
         req = AgentChatRequest(
             user_id="user-1",
@@ -1692,6 +1694,7 @@ def test_internal_start_validation_and_prompts_for_all_tier1_sections() -> None:
             active_section=section,
             internal_start=True,
         )
+        assert req.internal_start_mode == "proposal"
         _validate_chat_input("session-1", req)
         msg = _internal_start_message(section)
         assert msg.startswith(f"{INTERNAL_START_TOKEN}\n")
@@ -1699,8 +1702,26 @@ def test_internal_start_validation_and_prompts_for_all_tier1_sections() -> None:
         assert prompt_body == INTERNAL_START_PROMPTS[section]
         prompts.add(prompt_body)
 
+        req_guided = AgentChatRequest(
+            user_id="user-1",
+            ticket_type=TicketType.NEW_FEATURE,
+            user_message=INTERNAL_START_TOKEN,
+            active_section=section,
+            internal_start=True,
+            internal_start_mode="guided",
+        )
+        _validate_chat_input("session-1", req_guided)
+        guided_msg = _internal_start_message(section, "guided")
+        assert guided_msg.startswith(f"{INTERNAL_START_TOKEN}\n")
+        guided_body = guided_msg.split("\n", 1)[1]
+        assert guided_body == INTERNAL_START_GUIDED_PROMPTS[section]
+        assert guided_body != prompt_body
+        guided_prompts.add(guided_body)
+
     assert len(prompts) == 4
+    assert len(guided_prompts) == 4
     assert "Feature Definition" in INTERNAL_START_PROMPTS[SECTION_FEATURE_DEFINITION]
+    assert "Screen Specs" in INTERNAL_START_PROMPTS[SECTION_FEATURE_DEFINITION]
     assert "Business Rules" in INTERNAL_START_PROMPTS[SECTION_BUSINESS_RULES]
     assert "Workflow" in INTERNAL_START_PROMPTS[SECTION_WORKFLOW]
     assert "User Stories" in INTERNAL_START_PROMPTS[SECTION_USE_CASES]
@@ -1937,3 +1958,118 @@ def test_wf_change_review_after_marks_optional_when_completed(monkeypatch) -> No
     out = resp.content.parts[0].text
     assert "AGENT_CHOICES_JSON" not in out
     assert "(Optional) Bạn có muốn bổ sung thêm luồng ngoại lệ nào không?" in out
+
+
+def test_fd_f7_navigation_hint_for_out_of_feature_destination() -> None:
+    from agents.sub_graph.feature_definition.nodes.flags_checker.logic import (
+        validate_screen_specs_contract,
+    )
+
+    specs = [
+        {"screen_id": "scr-a", "name": "A", "navigation": ["scr-b"]},
+        {"screen_id": "scr-b", "name": "B", "navigation": ["scr-a", "ext-screen"]},
+    ]
+    continuity = {
+        "has_successor": True,
+        "handoffs": [
+            {
+                "branch_condition": "Hoàn tất",
+                "successor_feature_title": "Feature 2",
+                "exit_state": "Payload chuyển giao sang màn hình ext-screen",
+            }
+        ],
+    }
+
+    status, detail = validate_screen_specs_contract(specs, continuity)
+    assert status == "FAIL"
+    assert "scr-b → ext-screen" in detail
+    assert "màn hình ngoài feature" in detail
+    assert "continuity.handoffs" in detail
+
+    status_generic, detail_generic = validate_screen_specs_contract(specs)
+    assert status_generic == "FAIL"
+    assert "scr-b → ext-screen" in detail_generic
+    assert "continuity.handoffs" in detail_generic
+    assert "có vẻ là màn hình ngoài feature" not in detail_generic
+
+    fixed = [
+        {"screen_id": "scr-a", "name": "A", "navigation": ["scr-b"]},
+        {"screen_id": "scr-b", "name": "B", "navigation": ["scr-a"]},
+    ]
+    assert validate_screen_specs_contract(fixed, continuity)[0] == "PASS"
+
+
+def test_interrogative_open_questions_and_completed_section_skip_confirm_synthesis() -> None:
+    from agents.sub_graph.shared.choices_prompt import (
+        ensure_confirmation_choice_card,
+        sanitize_agent_choice_cards,
+    )
+
+    for polite_q in (
+        "(Optional) Bạn có muốn tôi hỗ trợ gì thêm cho SEC-04 không?",
+        "Bạn có muốn thêm phần nào khác trước khi kết thúc không?",
+    ):
+        assert "AGENT_CHOICES_JSON" not in ensure_confirmation_choice_card(
+            polite_q, active_section="use_cases", section_completed=False
+        )
+        assert "AGENT_CHOICES_JSON" not in ensure_confirmation_choice_card(
+            polite_q, active_section="use_cases", section_completed=True
+        )
+
+    stale_interrogative_card = (
+        "(Optional) Bạn có muốn tôi hỗ trợ gì thêm cho SEC-04 không?\n\n"
+        '<!-- AGENT_CHOICES_JSON:{"kind":"confirm_update","section":"use_cases","question":"(Optional) Bạn có muốn tôi hỗ trợ gì thêm cho SEC-04 không?","multi":false,"options":[{"label":"Đồng ý: Hỗ trợ gì thêm cho SEC-04","value":"Đồng ý, hãy hỗ trợ gì thêm cho SEC-04."},{"label":"Chưa áp dụng","value":"Không, để tôi tự chỉnh sửa thêm trước khi áp dụng."}]} -->'
+    )
+    assert "AGENT_CHOICES_JSON" not in sanitize_agent_choice_cards(
+        stale_interrogative_card, active_section="use_cases", section_completed=True
+    )
+
+    completed_prose_proposal = (
+        "Bạn thấy bản đề xuất trên đã ổn chưa? Hãy xác nhận để tôi lưu vào artifact."
+    )
+    assert "AGENT_CHOICES_JSON" not in ensure_confirmation_choice_card(
+        completed_prose_proposal, active_section="use_cases", section_completed=True
+    )
+
+
+def test_resolve_active_chat_turn_respects_section_pending_user_and_stale_timeout() -> None:
+    from datetime import datetime, timedelta, timezone
+    from managers.service.features import _resolve_active_chat_turn
+    from managers.service.schema import ChatHistoryResponse
+
+    recent_ts = (datetime.now(timezone.utc) - timedelta(seconds=12)).isoformat()
+    stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=1200)).isoformat()
+
+    assert _resolve_active_chat_turn(
+        {"section": "workflow", "started_at": recent_ts},
+        section="workflow",
+        has_pending_user=True,
+    ) == (True, recent_ts)
+
+    assert _resolve_active_chat_turn(
+        {"section": "workflow", "started_at": recent_ts},
+        section="workflow",
+        has_pending_user=False,
+    ) == (False, None)
+
+    assert _resolve_active_chat_turn(
+        {"section": "workflow", "started_at": recent_ts},
+        section="business_rules",
+        has_pending_user=True,
+    ) == (False, None)
+
+    assert _resolve_active_chat_turn(
+        {"section": "workflow", "started_at": stale_ts},
+        section="workflow",
+        has_pending_user=True,
+    ) == (False, None)
+
+    assert _resolve_active_chat_turn(
+        None,
+        section="workflow",
+        has_pending_user=True,
+    ) == (False, None)
+
+    resp = ChatHistoryResponse(session_id="s1", messages=[])
+    assert resp.is_running is False
+    assert resp.active_started_at is None

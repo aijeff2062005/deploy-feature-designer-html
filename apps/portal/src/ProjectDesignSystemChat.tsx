@@ -427,6 +427,30 @@ export function ProjectDesignSystemChat({
     }
   };
 
+  const handleRegeneratePreviews = async () => {
+    const sid = sessionRef.current;
+    if (!sid || busy || logoBusy || savingKey || saved) return;
+    setBusy(true);
+    setError("");
+    setStatusText("Đang tạo lại 3 màn hình mẫu mới…");
+    try {
+      const run = await api.regenerateProjectStylePreviews(sid);
+      const completed = await waitForRun(run);
+      if (completed.status === "failed" || completed.status === "blocked") {
+        throw new Error(completed.error?.message || "Chưa tạo lại được 3 màn hình mẫu.");
+      }
+      if (completed.assistant_message?.trim()) {
+        setMessages((items) => [...items, { role: "agent", text: completed.assistant_message!.trim() }]);
+      }
+      const outcomes = await loadRunOutcomes(run.id);
+      if (outcomes.preview) setPreviewSet(outcomes.preview);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Không tạo lại được 3 màn hình mẫu.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const approve = async (option: ProjectStyleOption) => {
     if (!sessionId || !previewSet || savingKey) return;
     setSavingKey(option.key);
@@ -536,7 +560,7 @@ export function ProjectDesignSystemChat({
                   </div>
                   <div className="project-ds-logo-regen-row">
                     <button type="button" className="btn ghost sm" disabled={logoBusy || busy} onClick={() => void handleSuggestLogos()}>
-                      <RefreshCw size={13} /> Gợi ý 3 phong cách khác
+                      <RefreshCw size={13} /> Tạo lại 3 logo mẫu
                     </button>
                   </div>
                 </div>
@@ -637,12 +661,37 @@ export function ProjectDesignSystemChat({
                   <strong>Ba hướng giao diện cho project</strong>
                   <small>Được dựng từ mô tả và phần bạn vừa xác nhận</small>
                 </div>
-                {confirmedLogo?.dataUrl && (
-                  <div className="project-ds-confirmed-logo-chip" title={confirmedLogo.logo.crop_note || confirmedLogo.logo.name}>
-                    <img src={confirmedLogo.dataUrl} alt={confirmedLogo.logo.name} />
-                    <span>{confirmedLogo.logo.name}</span>
-                  </div>
-                )}
+                <div className="project-ds-gallery-head-actions">
+                  {confirmedLogo?.dataUrl && (
+                    <div className="project-ds-confirmed-logo-chip" title={confirmedLogo.logo.crop_note || confirmedLogo.logo.name}>
+                      <img src={confirmedLogo.dataUrl} alt={confirmedLogo.logo.name} />
+                      <span>{confirmedLogo.logo.name}</span>
+                    </div>
+                  )}
+                  {!saved && confirmedLogo && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      disabled={busy || logoBusy || !!savingKey}
+                      onClick={() => {
+                        setPreviewSet(null);
+                        setShowLogoStep(true);
+                      }}
+                    >
+                      <Palette size={13} /> Đổi / Tạo lại logo
+                    </button>
+                  )}
+                  {!saved && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      disabled={busy || logoBusy || !!savingKey}
+                      onClick={() => void handleRegeneratePreviews()}
+                    >
+                      <RefreshCw size={13} /> Tạo lại 3 màn hình mẫu
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
             <div className="project-ds-options">
