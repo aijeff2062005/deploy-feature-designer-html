@@ -539,10 +539,20 @@ async def get_project_logo_state(request: Request, session_id: UUID) -> dict[str
         raise not_found("Session")
     _require(session.project_id or "")
     brief = await store.get_design_brief(session_id)
+    brand_logo = brief.brand_logo.model_dump(mode="json") if brief.brand_logo else None
+    if brand_logo and brief.brand_logo and brief.brand_logo.source == "agent" and not brief.brand_logo.candidate_key:
+        logo_bytes = read_asset(session.project_id, brief.brand_logo.asset_id)
+        if logo_bytes:
+            matching_candidate = next(
+                (item for item in brief.logo_candidates if logo_bytes == item.svg.encode("utf-8")),
+                None,
+            )
+            if matching_candidate:
+                brand_logo["candidate_key"] = matching_candidate.key
     return {
         "logo_step_shown": brief.logo_step_shown,
         "logo_confirmed": brief.logo_confirmed,
-        "brand_logo": brief.brand_logo.model_dump(mode="json") if brief.brand_logo else None,
+        "brand_logo": brand_logo,
         "brand_logo_data_url": _brand_logo_data_url(brief.brand_logo, session.project_id),
         "original_logo_data_url": _brand_logo_data_url(brief.brand_logo, session.project_id, use_original=True),
         "candidates": [_logo_candidate_payload(item) for item in brief.logo_candidates],
@@ -794,6 +804,7 @@ async def confirm_project_logo(
         asset_id = save_brand_logo_asset(session.project_id, svg_bytes, "svg")
         brief.brand_logo = BrandLogo(
             source="agent",
+            candidate_key=candidate.key,
             asset_id=asset_id,
             mime_type="image/svg+xml",
             name=candidate.name,

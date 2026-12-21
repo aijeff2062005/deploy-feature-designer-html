@@ -33,7 +33,7 @@ export type ProjectLogoCandidate = {
   width: number; height: number; data_url: string;
 };
 export type ProjectBrandLogo = {
-  source: "agent" | "upload"; asset_id: string; original_asset_id?: string; mime_type: string; name: string; style_label: string;
+  source: "agent" | "upload"; candidate_key?: string | null; asset_id: string; original_asset_id?: string; mime_type: string; name: string; style_label: string;
   width: number; height: number; original_width: number; original_height: number;
   auto_cropped: boolean; background_removed?: boolean; crop_note: string;
 };

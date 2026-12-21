@@ -187,6 +187,7 @@ class LogoCandidate(BaseModel):
 
 class BrandLogo(BaseModel):
     source: Literal["agent", "upload"] = "upload"
+    candidate_key: str | None = Field(default=None, max_length=60)
     asset_id: str = Field(min_length=1, max_length=80)
     original_asset_id: str = ""
     mime_type: str = Field(min_length=1, max_length=120)

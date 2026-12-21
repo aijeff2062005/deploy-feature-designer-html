@@ -193,7 +193,8 @@ export function ProjectDesignSystemChat({
     }
     if (state.logo_confirmed && state.brand_logo) {
       setConfirmedLogo({ logo: state.brand_logo, dataUrl: state.brand_logo_data_url });
-      setShowLogoStep(false);
+      setShowLogoStep(true);
+      setLogoMode(state.brand_logo.source === "upload" ? "upload" : "agent");
     } else if (state.logo_step_shown && !hasPreview) {
       setShowLogoStep(true);
       if (state.brand_logo?.source === "upload" && state.brand_logo_data_url) {
@@ -403,7 +404,6 @@ export function ProjectDesignSystemChat({
         ...(source === "agent" && candidate ? { candidate_key: candidate.key } : {}),
       });
       setConfirmedLogo({ logo: res.logo, dataUrl: res.data_url });
-      setShowLogoStep(false);
       setLogoBusy(false);
       setBusy(true);
       const label = source === "agent" && candidate
@@ -490,7 +490,7 @@ export function ProjectDesignSystemChat({
             </div>;
           })}
           {busy && <div className="project-ds-thinking"><span className="project-ds-thinking-icon"><Sparkles size={14} /></span><LoaderCircle className="spin" size={15} /><span>{statusText}</span></div>}
-          {showLogoStep && !previewSet && (
+          {showLogoStep && (
             <section className="project-ds-logo-panel" aria-label="Tạo Logo thương hiệu">
               <div className="project-ds-gallery-head">
                 <strong>Bước tạo Logo trước khi dựng 3 màn gợi ý</strong>
@@ -500,7 +500,7 @@ export function ProjectDesignSystemChat({
                 <button
                   type="button"
                   className={`project-ds-logo-opt-card${logoMode === "agent" ? " is-active" : ""}`}
-                  disabled={logoBusy || busy}
+                  disabled={logoBusy || busy || !!confirmedLogo}
                   onClick={() => {
                     if (logoCandidates.length === 0) void handleSuggestLogos();
                     else setLogoMode("agent");
@@ -515,7 +515,7 @@ export function ProjectDesignSystemChat({
                 <button
                   type="button"
                   className={`project-ds-logo-opt-card${logoMode === "upload" ? " is-active" : ""}`}
-                  disabled={logoBusy || busy}
+                  disabled={logoBusy || busy || !!confirmedLogo}
                   onClick={() => { setLogoMode("upload"); setLogoError(""); }}
                 >
                   <span className="project-ds-logo-opt-icon"><Upload size={17} /></span>
@@ -550,16 +550,16 @@ export function ProjectDesignSystemChat({
                         <button
                           type="button"
                           className="btn primary"
-                          disabled={logoBusy || busy}
+                          disabled={logoBusy || busy || !!confirmedLogo}
                           onClick={() => void handleConfirmLogo("agent", cand)}
                         >
-                          <Check size={14} /> Chọn & tạo 3 màn gợi ý
+                          <Check size={14} /> {confirmedLogo?.logo.source === "agent" && confirmedLogo.logo.candidate_key === cand.key ? "Đã chọn" : "Chọn & tạo 3 màn gợi ý"}
                         </button>
                       </article>
                     ))}
                   </div>
                   <div className="project-ds-logo-regen-row">
-                    <button type="button" className="btn ghost sm" disabled={logoBusy || busy} onClick={() => void handleSuggestLogos()}>
+                    <button type="button" className="btn ghost sm" disabled={logoBusy || busy || !!confirmedLogo} onClick={() => void handleSuggestLogos()}>
                       <RefreshCw size={13} /> Tạo lại 3 logo mẫu
                     </button>
                   </div>
@@ -612,7 +612,7 @@ export function ProjectDesignSystemChat({
                           <button
                             type="button"
                             className="btn ghost"
-                            disabled={logoBusy || busy}
+                            disabled={logoBusy || busy || !!confirmedLogo}
                             onClick={() => logoFileInputRef.current?.click()}
                           >
                             <Upload size={14} /> Đổi tệp khác
@@ -620,7 +620,7 @@ export function ProjectDesignSystemChat({
                           <button
                             type="button"
                             className="btn ghost"
-                            disabled={logoBusy || busy}
+                            disabled={logoBusy || busy || !!confirmedLogo}
                             onClick={() => setShowCropModal(true)}
                           >
                             <Crop size={14} /> Tự cắt khung
@@ -629,7 +629,7 @@ export function ProjectDesignSystemChat({
                             <button
                               type="button"
                               className={`btn ghost${removeLogoBg ? " is-active" : ""}`}
-                              disabled={logoBusy || busy}
+                              disabled={logoBusy || busy || !!confirmedLogo}
                               onClick={() => void handleToggleLogoBackground()}
                               title="Tự động tách nền đồng màu để logo hòa vào mọi màu nền"
                             >
@@ -639,10 +639,10 @@ export function ProjectDesignSystemChat({
                           <button
                             type="button"
                             className="btn primary"
-                            disabled={logoBusy || busy}
+                            disabled={logoBusy || busy || !!confirmedLogo}
                             onClick={() => void handleConfirmLogo("upload")}
                           >
-                            <Check size={14} /> Xác nhận logo & tạo 3 màn gợi ý
+                            <Check size={14} /> {confirmedLogo?.logo.source === "upload" && confirmedLogo.logo.asset_id === uploadedLogo.logo.asset_id ? "Đã chọn" : "Xác nhận logo & tạo 3 màn gợi ý"}
                           </button>
                         </div>
                       </div>
@@ -668,12 +668,14 @@ export function ProjectDesignSystemChat({
                       <span>{confirmedLogo.logo.name}</span>
                     </div>
                   )}
-                  {!saved && confirmedLogo && (
+                  {confirmedLogo && (
                     <button
                       type="button"
                       className="btn ghost sm"
                       disabled={busy || logoBusy || !!savingKey}
                       onClick={() => {
+                        setSaved(null);
+                        setConfirmedLogo(null);
                         setPreviewSet(null);
                         setShowLogoStep(true);
                       }}
